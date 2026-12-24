@@ -156,6 +156,8 @@ local function publish_file(session, output, bang)
       vim.cmd("edit!")
     end)
     if refreshed then
+      -- This runs in an autocommand, where the reload raises no events of its own.
+      buffer.remember_file(source, session.signature)
       session.source_tick = buffer.changedtick(source)
       buffer.remember_header(source)
     else
@@ -1261,10 +1263,22 @@ function M.edit_file(source, opts)
     return
   end
 
+  local existing, stale, target_err = buffer.file_state(source)
+  if target_err then
+    vim.notify("VaultEdit: " .. target_err, vim.log.levels.ERROR)
+    return
+  end
+  if stale then
+    vim.notify(
+      string.format("VaultEdit: %s %s on disk since it was read; reload it with :edit first", file, stale),
+      vim.log.levels.ERROR
+    )
+    return
+  end
+
   local win = vim.api.nvim_get_current_win()
   local filetype = vim.bo[source].filetype
   local tick = buffer.changedtick(source)
-  local signature = fs.signature(file)
   local context = buffer.capture_context(source)
 
   opts = edit_options(opts)
@@ -1298,6 +1312,21 @@ function M.edit_file(source, opts)
       end
       if buffer.changedtick(source) ~= tick or vim.bo[source].modified then
         vim.notify("The buffer changed before VaultEdit opened; the edit was cancelled", vim.log.levels.ERROR)
+        return
+      end
+      local signature, conflict, late_err = buffer.file_state(source)
+      if existing and not signature then
+        vim.notify(
+          (late_err or file .. " was deleted before VaultEdit opened") .. "; the edit was cancelled",
+          vim.log.levels.ERROR
+        )
+        return
+      end
+      if conflict then
+        vim.notify(
+          file .. " changed on disk before VaultEdit opened; the edit was cancelled; reload it with :edit first",
+          vim.log.levels.ERROR
+        )
         return
       end
       if resume_session(scratch_name, file, false) then

@@ -1877,6 +1877,162 @@ end
     eq(H.read_file(path), H.text(buf) .. "\n")
   end
 
+  for _, how in ipairs({ "after it was opened", "and the warning about it was dismissed" }) do
+    tests["whole Edit asks for a reload before a password when the file changed " .. how] = function()
+      local buf, path, fake = open_vault("whole")
+      H.reset_config(fake, { password_files = false })
+      H.patch(vim.fn, "inputsecret", function()
+        error("no password may be asked for")
+      end)
+      local newer = table.concat(H.envelope("newer"), "\n") .. "\n"
+      H.write_file(path, newer)
+      if how:find("dismissed", 1, true) then
+        dismiss_warning(buf, path)
+      end
+
+      H.command_fails("VaultEdit")
+      yes(H.notification_contains("changed on disk since it was read; reload it with :edit"), H.notification_text())
+      eq(vim.api.nvim_get_current_buf(), buf)
+      eq(H.read_file(path), newer)
+
+      H.reset_config(fake)
+      vim.cmd("silent edit")
+      eq(H.lines(H.open_scratch("VaultEdit", buf)), { "newer" })
+      vim.cmd("silent write")
+    end
+  end
+
+  for _, how in ipairs({ "changed", "deleted", "touched" }) do
+    tests["whole Edit handles a file " .. how .. " during the decryption"] = function()
+      local buf, path, fake = open_vault("whole")
+      vim.env.FAKE_VAULT_GATE = fake.dir .. "/gate"
+      vim.cmd("VaultEdit")
+      H.wait_until(function()
+        return H.calls(fake, "decrypt") == 1
+      end)
+      if how == "changed" then
+        H.write_file(path, outside)
+      elseif how == "deleted" then
+        vim.fn.delete(path)
+      else
+        yes(vim.uv.fs_utime(path, 1, 1))
+      end
+      H.write_file(vim.env.FAKE_VAULT_GATE, "")
+
+      if how == "touched" then
+        H.wait_until(function()
+          return vim.api.nvim_get_current_buf() ~= buf
+        end, "a file that is still the same must open")
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "edited" })
+        vim.cmd("silent write")
+        yes(H.encrypted(buf))
+        return
+      end
+      H.wait_until(function()
+        return H.notification_contains(how .. (how == "changed" and " on disk" or "") .. " before VaultEdit opened")
+      end)
+      eq(vim.api.nvim_get_current_buf(), buf)
+      yes(H.encrypted(buf), "the ciphertext is still in the buffer")
+    end
+  end
+
+  for _, command in ipairs({ "VaultDecrypt", "VaultEdit" }) do
+    tests[command .. " notices that the version saved by whole Edit was taken back"] = function()
+      local buf, path = open_vault("whole")
+      local before = H.read_file(path)
+      local scratch = H.open_scratch("VaultEdit", buf)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+
+      H.write_file(path, before)
+      if command == "VaultEdit" then
+        H.command_fails(command)
+        yes(H.notification_contains("changed on disk since it was read"), H.notification_text())
+      else
+        vim.cmd(command)
+        H.wait_until(function()
+          return H.text(buf) == "edited"
+        end)
+        local message = H.write_fails()
+        yes(message:find("changed on disk before it was decrypted", 1, true), message)
+      end
+      eq(H.read_file(path), before)
+    end
+  end
+
+  tests["whole Edit notices that a save through a linked directory was taken back"] = function()
+    local _, path, before = save_through_linked_directory("whole")
+    H.write_file(path, before)
+    H.command_fails("VaultEdit")
+    yes(H.notification_contains("changed on disk since it was read"), H.notification_text())
+    eq(H.read_file(path), before)
+  end
+
+  tests["whole Edit does not wait for a named pipe that took the place of the file"] = function()
+    local buf, path, fake = open_vault("whole")
+    vim.fn.delete(path)
+    vim.fn.system({ "mkfifo", path })
+    eq(vim.uv.fs_stat(path).type, "fifo", "precondition")
+    -- Lets a read of the pipe end, so that a failure cannot block the suite.
+    local writer = vim.system({ "sh", "-c", ': > "$1"', "sh", path })
+    H.command_fails("VaultEdit")
+    local waiting = not writer:is_closing()
+    writer:kill(9)
+    yes(waiting, "the pipe was opened")
+    yes(H.notification_contains("is not a regular file"), H.notification_text())
+    eq(vim.api.nvim_get_current_buf(), buf)
+    eq(H.calls(fake, "decrypt"), 0)
+  end
+
+  for how, prepare in pairs(current) do
+    -- Edit needs an existing file.
+    if how ~= "does not exist yet" then
+      tests["whole Edit opens and saves when the file " .. how] = function()
+        local buf, path = open_vault("whole")
+        if how == "was saved" then
+          vim.cmd("silent write")
+        else
+          prepare(buf, path)
+        end
+        local source = vim.api.nvim_get_current_buf()
+        local scratch = H.open_scratch("VaultEdit", source)
+        eq(H.lines(scratch), { "old" })
+        vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+        vim.cmd("silent write")
+        no(vim.bo[source].modified)
+      end
+    end
+  end
+
+  ---Inline Edit leaves saving to the user, and so the check to Neovim.
+  for _, seen in ipairs({ false, true }) do
+    local suffix = seen and " and was warned about" or ""
+    tests["saving after inline Edit asks about a file that changed before it" .. suffix] = function()
+      local buf, path = open_vault("inline")
+      modify(buf)
+      H.write_file(path, outside)
+      yes(vim.uv.fs_utime(path, 1, 1))
+      if seen then
+        dismiss_warning(buf, path)
+      end
+      local scratch = H.open_scratch("VaultEdit", buf)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return vim.api.nvim_get_current_buf() == buf
+      end)
+
+      vim.api.nvim_feedkeys(vim.keycode(":write<CR>n"), "xt", false)
+      eq(H.read_file(path), outside, "answering no must keep the outside change")
+      yes(vim.bo[buf].modified)
+      vim.api.nvim_feedkeys(vim.keycode(":write<CR>y"), "xt", false)
+      eq(H.read_file(path), H.text(buf) .. "\n", "precondition: Neovim did ask")
+    end
+  end
+
   ---Decrypt and save in another Neovim, where the plugin's autocommands are not the
   ---first ones. A plugin manager can load it when one of its commands is first
   ---used, and a hook that was there before it can change the file or the buffer.
