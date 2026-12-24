@@ -260,32 +260,59 @@ local function config_from_env()
   return expanded
 end
 
----@param start_dir string|nil
+---Whether every user on the machine can put files in the directory of `path`.
+---@param path string
+---@return boolean
+local function in_world_writable_dir(path)
+  local stat = uv.fs_stat(vim.fs.dirname(path))
+  return stat ~= nil and bit.band(stat.mode, 2) ~= 0
+end
+
+---Find the config file, passing over one that anyone could have written.
+---
+---Ansible refuses a config from a world-writable working directory, because it
+---can name a script to run. It does not refuse one named in `ANSIBLE_CONFIG`,
+---and that is how the choice made here reaches it, so the check has to be made
+---here as well. A file the user named that way is theirs to vouch for.
+---@param start_dir string Searched upward only when it is absolute
 ---@return string|nil path
 ---@return string source
+---@return string|nil ignored The nearest config passed over
 local function find_config(start_dir)
+  local ignored
   local from_env = config_from_env()
   if from_env then
     return from_env, "ANSIBLE_CONFIG"
   end
 
-  if start_dir and start_dir ~= "" then
-    local found = vim.fs.find(CONFIG_NAMES, { upward = true, path = start_dir, type = "file" })
-    if found and found[1] then
-      return vim.fn.fnamemodify(found[1], ":p"), "upward"
+  -- Not `vim.fs.find()`, which expands `$VAR` in the names it returns: the
+  -- directory checked here would not be the one the file is in.
+  local dir = start_dir:sub(1, 1) == "/" and start_dir or nil
+  while dir do
+    for _, name in ipairs(CONFIG_NAMES) do
+      local path = (dir == "/" and "" or dir) .. "/" .. name
+      local stat = uv.fs_stat(path)
+      if stat and stat.type == "file" then
+        if not in_world_writable_dir(path) then
+          return path, "upward", ignored
+        end
+        ignored = ignored or path
+      end
     end
+    local parent = vim.fs.dirname(dir)
+    dir = parent ~= dir and parent or nil
   end
 
   local home = fs.expand("~/.ansible.cfg")
   if uv.fs_stat(home) then
-    return home, "home"
+    return home, "home", ignored
   end
 
   if uv.fs_stat("/etc/ansible/ansible.cfg") then
-    return "/etc/ansible/ansible.cfg", "system"
+    return "/etc/ansible/ansible.cfg", "system", ignored
   end
 
-  return nil, "none"
+  return nil, "none", ignored
 end
 
 ---Settings coming from `ANSIBLE_*` environment variables, which outrank the
@@ -332,6 +359,7 @@ end
 ---@class AnsibleVaultCfg
 ---@field cfg_path string|nil Config file Ansible would read
 ---@field cfg_source string Where the config came from
+---@field ignored string|nil What to tell the user about a config passed over
 ---@field cwd string|nil Directory `ansible-vault` should run in
 ---@field settings table Merged settings, environment winning over the file
 ---@field env_settings table The part of `settings` that came from the environment
@@ -357,12 +385,17 @@ function M.resolve(file_path)
   end
   start_dir = start_dir or vim.fn.getcwd()
 
-  local cfg_path, cfg_source = find_config(start_dir)
+  local cfg_path, cfg_source, ignored = find_config(start_dir)
   -- Settled here, once, while Neovim's working directory is still the one the
   -- path was written against: the child runs somewhere else, and this same path
   -- is what tells it which config to read.
   if cfg_path then
     cfg_path = vim.fn.fnamemodify(cfg_path, ":p")
+  end
+  -- Ansible reads `~/.ansible.cfg` whatever the mode of the home directory, so
+  -- the search can end at the very file it passed over on the way up.
+  if ignored == cfg_path then
+    ignored = nil
   end
 
   local file_settings = cfg_path and file_settings_from(cfg_path) or {}
@@ -393,6 +426,11 @@ function M.resolve(file_path)
   return {
     cfg_path = cfg_path,
     cfg_source = cfg_source,
+    ignored = ignored and string.format(
+      "Ignoring %s: every user can write to its directory. "
+        .. "To use it, run chmod o-w on that directory or set ANSIBLE_CONFIG to the file.",
+      ignored
+    ) or nil,
     cwd = cfg_path and vim.fn.fnamemodify(cfg_path, ":h") or nil,
     settings = settings,
     env_settings = env_settings,

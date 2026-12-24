@@ -1022,6 +1022,87 @@ return function(H, tests)
     yes(resolved.has_credentials)
   end
 
+  ---Anyone could have put that file there, and it can name a script to run.
+  ---Ansible skips it too, but not once the plugin has named it in ANSIBLE_CONFIG.
+  tests["an ansible.cfg anyone could have written is ignored, and said to be"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local outer = H.make_project({ "[defaults]", "vault_identity_list = outer@.vault_pass" })
+    local shared = outer .. "/shared"
+    vim.fn.mkdir(shared .. "/sub", "p")
+    H.write_file(shared .. "/ansible.cfg", "[defaults]\nvault_identity_list = shared@/planted\n")
+    vim.fn.setfperm(shared, "rwxrwxrwx")
+    local buf = H.new_file_buffer(shared .. "/sub", "vault.yml", { "plain: value" })
+
+    eq(complete("VaultEncrypt --encrypt-vault-id "), { "outer" }, "the search goes on above that directory")
+    eq(H.notification_text(), "", "completion must not interrupt with a message")
+
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    yes(H.log_has_line(fake.log, "ENV:ANSIBLE_CONFIG=" .. outer .. "/ansible.cfg"), H.read_file(fake.log))
+    yes(H.notification_contains("Ignoring " .. shared .. "/ansible.cfg"), H.notification_text())
+
+    -- A directory is checked as it is named on disk, whatever its name expands to.
+    vim.env.AVN_TEST_DIR = "other"
+    local odd = outer .. "/$AVN_TEST_DIR"
+    for _, dir in ipairs({ odd, outer .. "/other" }) do
+      vim.fn.mkdir(dir .. "/sub", "p")
+      H.write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = planted@/planted\n")
+    end
+    vim.fn.setfperm(odd, "rwxrwxrwx")
+    local described = credentials.describe(config.values, { file_path = odd .. "/sub/vault.yml" })
+    eq(described.cfg_path, outer .. "/ansible.cfg")
+    yes(described.ignored:find(odd .. "/ansible.cfg", 1, true) ~= nil, described.ignored)
+
+    -- Naming the file is how the user vouches for it, here as in Ansible.
+    H.clear_notifications()
+    vim.env.ANSIBLE_CONFIG = shared .. "/ansible.cfg"
+    eq(complete("VaultEncrypt --encrypt-vault-id "), { "shared" })
+    eq(H.resolve_credentials(nil, { file_path = shared .. "/sub/vault.yml" }).cwd, shared)
+    no(H.notification_contains("Ignoring"), H.notification_text())
+
+    -- So is the one in the home directory, which Ansible reads whatever its mode.
+    vim.env.ANSIBLE_CONFIG = nil
+    vim.env.HOME = shared
+    vim.fn.rename(shared .. "/ansible.cfg", shared .. "/.ansible.cfg")
+    vim.fn.rename(outer .. "/ansible.cfg", outer .. "/unused.cfg")
+    local resolved = credentials.describe(config.values, { file_path = shared .. "/sub/vault.yml" })
+    eq(resolved.cfg_path, shared .. "/.ansible.cfg")
+    eq(resolved.ignored, nil)
+  end
+
+  ---In a Neovim of its own, because what this guards against is a search that
+  ---never ends.
+  tests["the search for ansible.cfg ends when the working directory is gone"] = function()
+    local gone = H.temp_dir()
+    local script = H.temp_dir() .. "/gone.lua"
+    H.write_file(
+      script,
+      string.format(
+        [[
+vim.opt.runtimepath:prepend(%q)
+require("ansible-vault").setup({ vault_ids = "prod@/pass" })
+vim.cmd("cd " .. vim.fn.fnameescape(%q))
+vim.fn.delete(%q, "d")
+assert(vim.fn.getcwd() == "", "precondition: there is no working directory")
+for _, command in ipairs({ "enew", "edit relative.yml" }) do
+  vim.cmd("silent " .. command)
+  assert(vim.deep_equal(vim.fn.getcompletion("VaultEncrypt --encrypt-vault-id ", "cmdline"), { "prod" }))
+end
+io.stdout:write("SEARCH_OK\n")
+]],
+        H.root,
+        gone,
+        gone
+      )
+    )
+    local result = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script }):wait(10000)
+    eq(result.code, 0, "timed out or failed: " .. result.stdout .. result.stderr)
+    yes(result.stdout:find("SEARCH_OK", 1, true))
+  end
+
   ---Every spelling here is one Ansible reads. Missing an identity is not
   ---harmless: ours is then no longer put ahead of it, and Ansible encrypts with
   ---the project's password under the label the user asked for.

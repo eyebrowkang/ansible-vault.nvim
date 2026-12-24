@@ -589,6 +589,10 @@ function M.resolve(config, context, callback)
   local plan = M.plan(config, context)
   local answers = new_answers()
 
+  if plan.cfg.ignored then
+    vim.notify(plan.cfg.ignored, vim.log.levels.WARN)
+  end
+
   local function fail(message)
     vim.notify(message, vim.log.levels.ERROR)
     callback(nil)
@@ -751,6 +755,7 @@ function M.describe(config, context)
     cwd = plan.cwd,
     cfg_path = plan.cfg.cfg_path,
     cfg_source = plan.cfg.cfg_source,
+    ignored = plan.cfg.ignored,
     needs_disambiguation = plan.needs_disambiguation,
     encrypt_label = M.encrypt_label(config, plan, context),
     settings = plan.cfg.settings,

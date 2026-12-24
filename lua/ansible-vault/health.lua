@@ -121,6 +121,9 @@ function M.check()
   else
     health.info("No ansible.cfg found")
   end
+  if resolved.ignored then
+    health.warn(resolved.ignored)
+  end
 
   if resolved.needs_disambiguation then
     health.info(
