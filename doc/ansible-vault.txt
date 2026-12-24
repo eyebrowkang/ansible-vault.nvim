@@ -98,18 +98,25 @@ See |ansible-vault-keymaps| for visual mappings.
 
 An inline range must contain exactly one complete scalar or vault block.
 Truncated blocks, multiple values and neighbouring YAML entries are rejected
-without changing the buffer. For a multiline scalar, select its key and all
-content lines, not its parent: >yaml
+without changing the buffer. If the value starts on the line below `key:`,
+start your selection there. An anchor after `key:` is fine. A tag such as
+`!!str` there prevents encryption because the value cannot also carry `!vault`.
+
+For multiline plaintext, use a literal `|` block and select the line with `|`
+and the entire block body. >yaml
     service:
       "private key": |-
         first line
         second line
 <
-Here, select `"private key"` and its two content lines. In a `|+` block, blank
-lines after the content are part of the value; select them too. Encryption
-keeps the key and replaces only the value. Quoted keys, indentation, list
-prefixes and value content are preserved, including meaningful whitespace and
-newlines.
+Here, select `"private key"` and its two content lines. In a `|+` block, select
+the blank lines at the end too. If you start inside a value, even on a line
+that looks like `key: value`, |:VaultEncrypt| reports where the value begins
+and leaves the buffer unchanged.
+
+Encryption keeps the key and replaces only the value. Quoted keys,
+indentation, list prefixes and value content are preserved, including
+meaningful whitespace and newlines.
 
 Scalar presentation may change. A multiline value is decrypted to a literal
 block, or to one double-quoted line where the blank lines or comments below it

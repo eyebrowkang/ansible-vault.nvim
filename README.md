@@ -117,8 +117,13 @@ password: !vault |
   3132333435...
 ```
 
-Select exactly one complete scalar. For a multiline value, include its key and
-all content lines, but not its parent or neighbouring entries:
+Select exactly one complete scalar. Leave out its parent and neighbouring
+entries. If the value starts on the line below `key:`, start your selection
+there. An anchor after `key:` is fine. A tag such as `!!str` there prevents
+encryption because the value cannot also carry `!vault`.
+
+For multiline plaintext, use a literal `|` block and select the line with `|`
+and the entire block body.
 
 ```yaml
 service:
@@ -128,10 +133,14 @@ service:
 ```
 
 Here, select `"private key"` and the two lines below it. In a `|+` block, select
-the blank lines at the end too. Quoted keys, indentation, list items and value
-content are preserved, including meaningful whitespace and newlines. Scalar
-formatting may change while keeping the same value: a multiline value can come
-back from Decrypt as one double-quoted line.
+the blank lines at the end too. If you start inside a value, even on a line
+that looks like `key: value`, VaultEncrypt reports where the value begins and
+leaves the buffer unchanged.
+
+Quoted keys, indentation, list items and value content are preserved, including
+meaningful whitespace and newlines. Scalar formatting may change while keeping
+the same value. A multiline value can come back from Decrypt as one
+double-quoted line.
 
 To View, Decrypt, Edit or Rekey a value, put the cursor anywhere inside its
 `!vault` block, or select the complete block. Keyless blocks, including list
