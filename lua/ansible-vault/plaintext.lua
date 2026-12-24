@@ -32,6 +32,7 @@ local secure = require("ansible-vault.secure")
 ---@field buf integer The managed buffer
 ---@field kind "plaintext"|"create"|"file"|"inline"
 ---@field write fun(session: AnsibleVaultSession, path: string, bang: boolean): boolean, string|nil
+---@field context? { file_path?: string, header_label?: string }
 ---@field target? string Path this session writes to, for the fixed-target kinds
 ---@field signature? table Baseline for detecting outside changes to `target`
 ---@field epoch? integer Owned by this module; advanced on write and teardown

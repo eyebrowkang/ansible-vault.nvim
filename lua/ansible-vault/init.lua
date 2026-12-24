@@ -410,7 +410,7 @@ local function known_labels()
     add_identities(config.values.vault_ids)
     add(config.values.encrypt_vault_id)
 
-    local cfg = ansible_cfg.resolve(vim.api.nvim_buf_get_name(buf))
+    local cfg = ansible_cfg.resolve(buffer.file_path(buf))
     add_identities(cfg.settings.vault_identity_list)
     add(cfg.settings.vault_encrypt_identity)
   end)

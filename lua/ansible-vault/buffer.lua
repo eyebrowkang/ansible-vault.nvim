@@ -149,6 +149,14 @@ function M.remember_header(buf, content)
   end
 end
 
+---A scratch name is a URI. Only the session knows which project it belongs to.
+---@param buf integer
+---@return string
+function M.file_path(buf)
+  local session = require("ansible-vault.plaintext").get(buf)
+  return session and session.context and session.context.file_path or vim.api.nvim_buf_get_name(buf)
+end
+
 ---Describe which file an operation applies to, so credentials and the encryption
 ---label resolve the way Ansible would resolve them there.
 ---
@@ -161,7 +169,7 @@ function M.capture_context(buf)
   if buf and vim.api.nvim_buf_is_valid(buf) then
     M.remember_header(buf)
 
-    local name = vim.api.nvim_buf_get_name(buf)
+    local name = M.file_path(buf)
     if name ~= "" then
       context.file_path = name
     end

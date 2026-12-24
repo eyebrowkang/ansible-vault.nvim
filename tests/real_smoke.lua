@@ -392,6 +392,42 @@ local function decrypt_inline(buf, pass, dir)
   return plaintext
 end
 
+for _, command in ipairs({ "VaultEdit", "VaultCreate" }) do
+  check("inline encryption inside " .. command .. " uses the target project", function()
+    local dir, other = temp_dir(), temp_dir()
+    local ours = password_file(dir, "pass", "ours")
+    local theirs = password_file(other, "pass", "theirs")
+    write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = target@pass\n")
+    write_file(other .. "/ansible.cfg", "[defaults]\nvault_identity_list = other@pass\n")
+    reset({})
+    if command == "VaultEdit" then
+      local source = open_file(make_vault_file(dir, "vault.yml", "token: value\n", "target", ours))
+      vim.cmd("VaultEdit")
+      wait_until(function()
+        return vim.api.nvim_get_current_buf() ~= source
+      end)
+    else
+      vim.cmd("VaultCreate " .. vim.fn.fnameescape(dir .. "/new.yml"))
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "token: value" })
+    end
+
+    local original = vim.fn.getcwd()
+    vim.cmd("cd " .. vim.fn.fnameescape(other))
+    local labels = vim.fn.getcompletion("VaultEncrypt --encrypt-vault-id ", "cmdline")
+    vim.cmd("1VaultEncrypt")
+    wait_until(function()
+      return lines()[1]:find("!vault", 1, true)
+    end)
+    vim.cmd("cd " .. vim.fn.fnameescape(original))
+    local path = extract_envelope(0, dir)
+    local ok, plaintext = opens_with(ours, path)
+    assert_true(ok, "the target project's password must open the value")
+    assert_eq(plaintext, "value")
+    assert_true(not select(1, opens_with(theirs, path)))
+    assert_eq(labels, { "target" })
+  end)
+end
+
 check("a team/dev label works for whole and inline encryption", function()
   local dir = temp_dir()
   local pass = password_file(dir, "pass", "secret")
