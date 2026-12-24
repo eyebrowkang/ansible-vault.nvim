@@ -2,8 +2,7 @@
 ---
 ---Encrypted output replaces the only copy of a file's ciphertext, so a partial
 ---write is data loss rather than an inconvenience. Every write goes to a sibling
----temporary file, is `fsync`ed, and only then renamed into place, which is the
----sequence a crash cannot interrupt into a truncated file.
+---temporary file, is `fsync`ed where supported, and only then renamed into place.
 ---
 ---Nothing here touches a buffer, so it is safe to call from any code path.
 local M = {}
@@ -11,6 +10,49 @@ local M = {}
 local uv = vim.uv
 
 local DEFAULT_MODE = 384 -- 0600
+
+-- Either operation can be the first to report a delayed write error. Always
+-- close the descriptor, even when the sync failed.
+local function sync_and_close(fd)
+  local synced, sync_err, code = uv.fs_fsync(fd)
+  local closed, close_err = uv.fs_close(fd)
+  -- Some filesystems cannot sync a file or directory at all. A close
+  -- error still matters on those filesystems.
+  code = code or sync_err
+  if not synced and code ~= "ENOTSUP" and code ~= "EINVAL" then
+    return false, sync_err or "failed to sync output"
+  end
+  if not closed then
+    return false, close_err or "failed to close output"
+  end
+  return true, nil
+end
+
+---Prepare a complete file for publication by rename.
+---@param tmp string
+---@param data string
+---@param mode integer
+---@return boolean ok
+---@return string|nil err
+function M.write_temp(tmp, data, mode)
+  local fd, open_err = uv.fs_open(tmp, "wx", mode)
+  if not fd then
+    return false, open_err or "failed to create temporary output file"
+  end
+
+  local written, write_err = uv.fs_write(fd, data)
+  if written ~= #data then
+    uv.fs_close(fd)
+    os.remove(tmp)
+    return false, write_err or "incomplete write to temporary file"
+  end
+
+  local ok, err = sync_and_close(fd)
+  if not ok then
+    os.remove(tmp)
+  end
+  return ok, err
+end
 
 ---Write `data` to `path` atomically, inheriting the existing file's mode.
 ---
@@ -33,22 +75,9 @@ function M.atomic_write(path, data)
     mode = stat.mode % 512
   end
 
-  local fd, open_err = uv.fs_open(tmp, "wx", mode)
-  if not fd then
-    return false, open_err or "failed to create temporary output file"
-  end
-
-  local written, write_err = uv.fs_write(fd, data)
-  if type(written) == "number" and written >= #data then
-    -- Durability matters here: the rename replaces the only copy of the
-    -- ciphertext, so the new contents have to be on disk before it happens.
-    uv.fs_fsync(fd)
-  end
-  uv.fs_close(fd)
-
-  if type(written) ~= "number" or written < #data then
-    os.remove(tmp)
-    return false, write_err or "failed to write encrypted output"
+  local written, write_err = M.write_temp(tmp, data, mode)
+  if not written then
+    return false, write_err
   end
 
   local ok, rename_err = uv.fs_rename(tmp, path)
@@ -57,10 +86,17 @@ function M.atomic_write(path, data)
     return false, rename_err or "failed to replace original file"
   end
 
-  local dir_fd = uv.fs_open(dir, "r", DEFAULT_MODE)
+  -- The rename already happened. A failed directory sync affects crash
+  -- durability, but reporting a failed write would invite a stale retry.
+  local dir_fd, dir_err = uv.fs_open(dir, "r", DEFAULT_MODE)
   if dir_fd then
-    pcall(uv.fs_fsync, dir_fd)
-    uv.fs_close(dir_fd)
+    ok, dir_err = sync_and_close(dir_fd)
+  end
+  if not dir_fd or not ok then
+    vim.notify(
+      "Saved " .. path .. " but could not sync its directory (" .. tostring(dir_err) .. "); check the filesystem",
+      vim.log.levels.WARN
+    )
   end
 
   return true, nil

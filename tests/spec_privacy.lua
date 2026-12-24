@@ -714,6 +714,68 @@ return function(H, tests)
     end
   end
 
+  for _, operation in ipairs({ "fs_fsync", "fs_close" }) do
+    tests["a late write error from " .. operation .. " keeps the original vault"] = function()
+      H.reset_config(H.create_fake_vault())
+      local dir = H.temp_dir()
+      local buf, path = H.new_file_buffer(dir, "vault.yml", H.envelope("plain: mine\n"))
+      local before = H.read_file(path)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return not H.encrypted(buf)
+      end)
+
+      local original = vim.uv[operation]
+      H.patch(vim.uv, operation, function(fd)
+        original(fd)
+        return nil, "ENOSPC"
+      end)
+      local message = H.write_fails()
+      yes(message:find("ENOSPC", 1, true), message)
+      eq(H.read_file(path), before)
+      eq(vim.fn.readdir(dir), { "vault.yml" }, "no temporary plaintext may remain")
+      yes(vim.bo[buf].modified)
+    end
+  end
+
+  for _, code in ipairs({ "ENOTSUP", "EINVAL" }) do
+    tests["unsupported fsync (" .. code .. ") still saves without a directory warning"] = function()
+      H.reset_config(H.create_fake_vault())
+      local buf, path = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("plain: mine\n"))
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return not H.encrypted(buf)
+      end)
+      H.patch(vim.uv, "fs_fsync", function()
+        return nil, code .. ": unsupported", code
+      end)
+      vim.cmd("silent write")
+      eq(H.read_file(path), "plain: mine\n")
+      no(vim.bo[buf].modified)
+      no(H.notified_error(), H.notification_text())
+    end
+  end
+
+  tests["a late write error syncing the directory warns after the save"] = function()
+    H.reset_config(H.create_fake_vault())
+    local buf, path = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("plain: mine\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+    local sync = vim.uv.fs_fsync
+    H.patch(vim.uv, "fs_fsync", function(fd)
+      if vim.uv.fs_fstat(fd).type == "directory" then
+        return nil, "EIO"
+      end
+      return sync(fd)
+    end)
+    vim.cmd("silent write")
+    eq(H.read_file(path), "plain: mine\n")
+    no(vim.bo[buf].modified)
+    yes(H.notified_error() and H.notification_contains("EIO"), H.notification_text())
+  end
+
   tests["the View float refuses every form of write"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
@@ -922,6 +984,45 @@ return function(H, tests)
       return H.lines(buf)[1] == "api_key: value"
     end)
     eq(prompts, 2, "each operation must ask again rather than cache the password")
+  end
+
+  tests["a stale password helper temporary file does not block interactive encryption"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local helper, dir = H.askpass_path()
+    vim.fn.delete(helper)
+    vim.fn.mkdir(dir, "p", 448)
+    H.write_file(helper .. "." .. vim.uv.getpid(), "incomplete")
+    H.patch(vim.fn, "inputsecret", function()
+      return "test-secret"
+    end)
+    local buf = H.new_buffer({ "key: value" })
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf) or H.notified_error()
+    end)
+    yes(H.encrypted(buf), H.notification_text())
+    eq(H.calls(fake, "encrypt"), 1)
+  end
+
+  tests["a short write of the password helper stops before starting the child"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local helper, dir = H.askpass_path()
+    vim.fn.delete(helper)
+    vim.fn.mkdir(dir, "p", 448)
+    local before = vim.fn.readdir(dir)
+    H.patch(vim.fn, "inputsecret", function()
+      return "test-secret"
+    end)
+    local write = vim.uv.fs_write
+    H.patch(vim.uv, "fs_write", function(fd, data)
+      return write(fd, data:sub(1, 1))
+    end)
+    H.new_buffer({ "key: value" })
+    H.command_fails("VaultEncrypt")
+    eq(H.calls(fake), 0)
+    eq(vim.fn.readdir(dir), before, "neither the helper nor its temporary file may remain")
   end
 
   tests["an unavailable password helper fails closed without writing the password"] = function()

@@ -28,6 +28,7 @@
 ---(`prod@prompt`) are served: the child has no terminal to ask from, so the
 ---question is put here and only the answer is passed on.
 local ansible_cfg = require("ansible-vault.ansible_cfg")
+local fs = require("ansible-vault.fs")
 
 local M = {}
 
@@ -218,13 +219,17 @@ local function ensure_askpass(slot)
   local path = string.format("%s/askpass%s.sh", dir, slot == 1 and "" or tostring(slot))
   local tmp = string.format("%s.%d", path, uv.getpid())
 
-  local fd, open_err = uv.fs_open(tmp, "w", DIR_MODE)
-  if not fd then
-    return nil, open_err or ("could not write " .. path)
+  -- A crashed editor may have left this PID's temporary file behind.
+  fs.remove(tmp)
+  local written, write_err = fs.write_temp(tmp, askpass_script(slot), DIR_MODE)
+  if not written then
+    return nil, write_err
   end
-  uv.fs_write(fd, askpass_script(slot))
-  uv.fs_close(fd)
-  uv.fs_chmod(tmp, DIR_MODE)
+  local executable, chmod_err = uv.fs_chmod(tmp, DIR_MODE)
+  if not executable then
+    os.remove(tmp)
+    return nil, chmod_err or ("could not make " .. path .. " executable")
+  end
 
   local renamed, rename_err = uv.fs_rename(tmp, path)
   if not renamed then
