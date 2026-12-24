@@ -221,10 +221,16 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
     stdin = stdin,
   }, function(completed)
     vim.schedule(function()
-      if completed.code == 0 then
-        callback(true, completed.stdout or "")
-      elseif completed.code == 124 then
+      if completed.code == 124 then
         callback(false, string.format("ansible-vault %s timed out after %dms", action, budget or 0))
+      elseif completed.signal ~= 0 then
+        -- A killed child can report exit code zero with only part of the plaintext.
+        callback(
+          false,
+          string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal)
+        )
+      elseif completed.code == 0 then
+        callback(true, completed.stdout or "")
       else
         callback(false, failure_message(action, completed.code, completed.stderr or "", argv, creds))
       end

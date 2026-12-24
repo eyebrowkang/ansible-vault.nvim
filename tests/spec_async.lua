@@ -180,6 +180,27 @@ return function(H, tests)
 
   --- Failure, cancellation, timeout --------------------------------------
 
+  for _, action in ipairs({ "Decrypt", "Rekey" }) do
+    tests["a signal during " .. action .. " discards the child result"] = function()
+      local fake, buf, path = whole_edit_fixture()
+      local before = H.read_file(path)
+      H.write_file(fake.path, "#!/bin/sh\nprintf partial-secret\nkill -TERM $$\n")
+      local command = "Vault" .. action
+      if action == "Rekey" then
+        local new = H.make_password_file(fake.dir, "new-secret", "new pass")
+        command = command .. " --new-vault-password-file " .. vim.fn.fnameescape(new)
+      end
+      vim.cmd(command)
+      H.wait_until(function()
+        return H.notified_error() or H.notification_contains("success")
+      end)
+      yes(H.encrypted(buf), "partial plaintext must not replace the ciphertext")
+      eq(H.read_file(path), before)
+      yes(H.notification_contains("signal"), H.notification_text())
+      no(H.notification_contains("partial-secret"))
+    end
+  end
+
   tests["a CLI timeout fails the write and keeps the edit"] = function()
     local _, source, path = whole_edit_fixture()
     local scratch = H.open_scratch("VaultEdit", source)
