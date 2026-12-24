@@ -18,6 +18,7 @@ ansible-vault-contents	ansible-vault.txt	/*ansible-vault-contents*
 ansible-vault-health	ansible-vault.txt	/*ansible-vault-health*
 ansible-vault-intro	ansible-vault.txt	/*ansible-vault-intro*
 ansible-vault-keymaps	ansible-vault.txt	/*ansible-vault-keymaps*
+ansible-vault-mksession	ansible-vault.txt	/*ansible-vault-mksession*
 ansible-vault-password-scripts	ansible-vault.txt	/*ansible-vault-password-scripts*
 ansible-vault-passwords	ansible-vault.txt	/*ansible-vault-passwords*
 ansible-vault-paths	ansible-vault.txt	/*ansible-vault-paths*
@@ -26,6 +27,7 @@ ansible-vault-requirements	ansible-vault.txt	/*ansible-vault-requirements*
 ansible-vault-scope	ansible-vault.txt	/*ansible-vault-scope*
 ansible-vault-security	ansible-vault.txt	/*ansible-vault-security*
 ansible-vault-session-buffers	ansible-vault.txt	/*ansible-vault-session-buffers*
+ansible-vault-shada	ansible-vault.txt	/*ansible-vault-shada*
 ansible-vault-stability-policy	ansible-vault.txt	/*ansible-vault-stability-policy*
 ansible-vault-troubleshooting	ansible-vault.txt	/*ansible-vault-troubleshooting*
 ansible-vault-vault-id-label	ansible-vault.txt	/*ansible-vault-vault-id-label*

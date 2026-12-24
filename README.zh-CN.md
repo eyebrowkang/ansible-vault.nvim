@@ -179,9 +179,10 @@ require("ansible-vault").setup({
 ```
 
 `password_files` 和 `vault_ids` 都接受字符串或列表。同时设置时，
-`password_files` 优先。也支持可执行的密码脚本。源为 `prompt` 或
-`prompt_ask_vault_pass` 的 vault ID（包括从 Ansible 配置继承的）会在 Neovim 中
-提示输入：每次操作重新提示，每个身份分别提示，不缓存。加密时只询问所用的身份。
+`password_files` 优先。也支持可执行的密码脚本，但脚本不能读取标准输入。源为
+`prompt` 或 `prompt_ask_vault_pass` 的 vault ID（包括从 Ansible 配置继承的）会在
+Neovim 中提示输入：每次操作重新提示，每个身份分别提示，不缓存。加密时只询问所用的
+身份。
 
 可用配置共四项，均可省略：
 
@@ -250,7 +251,14 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 插件防止的是**非预期的明文副本**，不阻止你通过 Decrypt 主动保存明文。
 
 - 受管理的明文 buffer 禁用 swap 文件和持久 undo，保存时不产生 Neovim 备份
-  副本。View/Edit/Create 不创建明文编辑文件，交互式密码不写入文件。
+  副本。View/Edit/Create 不创建明文编辑文件，插件也不会把交互输入的密码写入文件。
+- 复制、**删除或修改**的文字都会进入寄存器，Neovim 退出时会把寄存器写入 ShaDa
+  文件，其中包括被你改掉的旧密码，以及录制宏时在提示中输入的密码。处理机密内容前
+  执行 `:set shada=` 可以避免。详见 `:help ansible-vault-shada`。
+- Decrypt 之后保存的明文沿用密文文件的权限，例如 `0644`，而 `ansible-vault decrypt`
+  会改成 `0600`。如果还有其他人能登录这台机器，请在解密前执行 `:!chmod 600 %:S`。
+- 保存会话前，请先关闭 Create 和 Edit 窗口。恢复这样的会话会打开一个没有保护的空
+  `ansible-vault://` buffer。详见 `:help ansible-vault-mksession`。
 - 保存明文后，当前 buffer 仍受保护。已保存的明文文件以后重新打开就是普通文件，
   不再作为受保护 vault 对待。
 - 开启 `'autowrite'` 或 `'autowriteall'` 后，Decrypt 得到的明文可能不经 `:w` 就被

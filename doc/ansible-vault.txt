@@ -478,6 +478,16 @@ script cannot rely on it for project settings. `home` and `local_tmp` from the
 project are passed on as $ANSIBLE_HOME and $ANSIBLE_LOCAL_TEMP, unless you
 have set those variables yourself.
 
+A script must not read standard input. Ansible passes the text to encrypt or
+decrypt there, so a script that reads it, or runs a program that does, such as
+`ssh`, takes some or all of that text. Encryption can then succeed without an
+error although the text is incomplete or empty. The `ansible-vault` command
+does the same when its input comes from a pipe. To prevent this, start the
+script with: >sh
+    #!/bin/sh
+    exec </dev/null
+<
+
                                             *ansible-vault-paths*
 PATHS
 
@@ -563,8 +573,10 @@ PROTECTED BUFFERS
 - View/Edit/Create do not create plaintext editing files. Whole-file
   Edit/Create saves contain ciphertext; inline Edit saves ciphertext into
   the source buffer only. View refuses all writes.
-- Interactive passwords are not written to files or cached between
-  operations. Error messages do not expose raw command output or passwords.
+- The plugin does not write interactive passwords to files or cache them
+  between operations. A macro you are recording does keep them; see
+  |ansible-vault-shada|. Error messages do not expose raw command output or
+  passwords.
 - Failed encryption and conflicting saves do not overwrite the source or
   discard unsaved edits.
 - A Decrypt save intentionally produces plaintext, including temporary output
@@ -591,6 +603,13 @@ New files are created with mode 0600. A filesystem with fixed permissions can
 ignore that and let other users read them, so check the mount before saving
 plaintext there.
 
+Saving after |:VaultDecrypt| gives the plaintext the permissions the encrypted
+file had. A vault with mode 0644, which is common in a Git checkout, becomes
+plaintext that other users of the machine can read if they can reach its
+directory. The `ansible-vault decrypt` command would leave it with mode 0600.
+To get the same result, restrict the file before you decrypt it: >vim
+    :!chmod 600 %:S
+<
 WRITE RESTRICTIONS
 
 Partial writes, such as `:1write {file}`, and append writes, such as
@@ -649,6 +668,20 @@ Two values with the same key in one file share a buffer name, so only one of
 them can be open at a time. Editing the other reports the number of the open
 buffer; save or close that one first.
 
+SESSION FILES                                  *ansible-vault-mksession*
+
+|:mksession| records an open Create or Edit window by its name, without its
+text. Loading that session opens an empty buffer with the same
+`ansible-vault://` name. The plugin does not manage that buffer: 'swapfile'
+and 'undofile' follow your settings, and `:write` fails with |E212|. Do not
+type secrets into it. Go to the vault file and run |:VaultEdit|, or run
+|:VaultCreate| again; that replaces the empty buffer.
+
+To avoid this, close Create and Edit windows before the session is saved,
+which a session plugin may do each time you quit. Or leave such windows out of
+session files, together with empty windows: >vim
+    :set sessionoptions-=blank
+<
 PERSISTENT UNDO
 
 Persistent undo is disabled in protected plaintext buffers.
@@ -664,13 +697,34 @@ Reloading a buffer after |:VaultDecrypt|, even if you encrypted a range in it
 since, restores both options but clears its undo history. Do not manually
 re-enable persistent undo on a buffer that has held secrets.
 
+REGISTERS AND SHADA                                *ansible-vault-shada*
+
+Text you yank, delete or change goes into registers, so replacing an old
+password with `ciw` or `dd` keeps a copy of the old one. Searches and commands
+such as `:%s/old/new/` are kept in the history. With the default 'shada',
+Neovim writes both to the ShaDa file, unencrypted, when it exits.
+
+A password typed at a prompt while you record a macro becomes part of that
+register, and reaches the ShaDa file in the same way. Stop recording before
+you run a command that asks for a password. If it has already happened, clear
+the register before you quit, for example `:let @a = ''`.
+
+To keep a session's registers and history out of the ShaDa file, start Neovim
+with `nvim -i NONE`, or run this before you work with secrets: >vim
+    :set shada=
+<
+Neovim then saves no history, marks or registers from that session. What an
+earlier session wrote stays in the file; to remove it, quit Neovim and delete
+the file, see |shada-file-name|. To delete one piece of text without keeping
+it in a register, use the black hole register, for example `"_dd` or `"_ciw`.
+
 OUTSIDE THIS PROTECTION
 
 - A deliberately saved plaintext file opened fresh later is an ordinary
   file. It is not automatically recognised or protected as a former vault.
-- Registers, ShaDa and the clipboard can retain yanked text. The plugin
-  does not change global 'shada'; consider `:set shada=` before working
-  with secrets, and review your clipboard settings.
+- Registers and the ShaDa file can keep secrets you yank, delete, change or
+  type; see |ansible-vault-shada|. The plugin does not change global 'shada'.
+  With 'clipboard' set, the same text also reaches the system clipboard.
 - Global 'backup' and 'writebackup' remain unchanged and still apply outside
   managed writes. The health check reports relevant warnings.
 - Other plugins, including language servers and AI completion, can read

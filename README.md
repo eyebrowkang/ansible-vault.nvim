@@ -196,11 +196,11 @@ require("ansible-vault").setup({
 ```
 
 Both `password_files` and `vault_ids` accept a string or a list. If both are set,
-`password_files` takes precedence. Executable password scripts are supported. A
-vault ID whose source is `prompt` or `prompt_ask_vault_pass`, including one
-inherited from your Ansible configuration, is asked for in Neovim: once per
-operation, separately per identity, never cached. Encryption asks only for the
-identity it encrypts with.
+`password_files` takes precedence. Executable password scripts are supported, but
+must not read standard input. A vault ID whose source is `prompt` or
+`prompt_ask_vault_pass`, including one inherited from your Ansible configuration,
+is asked for in Neovim: once per operation, separately per identity, never
+cached. Encryption asks only for the identity it encrypts with.
 
 These are the four available settings, all optional:
 
@@ -280,7 +280,18 @@ save you request with Decrypt.
 
 - Managed plaintext buffers disable swap files and persistent undo, and their
   saves do not create Neovim backup copies. View/Edit/Create do not create
-  plaintext editing files. Interactive passwords are not written to files.
+  plaintext editing files. The plugin does not write interactive passwords to
+  files.
+- Text you yank, **delete or change** goes into registers, and Neovim saves those
+  to its ShaDa file on exit. That includes an old password you replace, and a
+  password typed at a prompt while recording a macro. Run `:set shada=` before
+  working with secrets to prevent this. See `:help ansible-vault-shada`.
+- Plaintext saved after Decrypt keeps the permissions of the encrypted file, for
+  example `0644`, where `ansible-vault decrypt` would leave `0600`. If other users
+  have access to the machine, run `:!chmod 600 %:S` before decrypting.
+- Close Create and Edit windows before saving a session. Restoring one opens an
+  empty `ansible-vault://` buffer without protection. See
+  `:help ansible-vault-mksession`.
 - Protection remains on the current buffer after a plaintext save. A saved
   plaintext file reopened later is an ordinary file, not a protected vault.
 - With `'autowrite'` or `'autowriteall'` on, commands such as `:make` and `:!cmd`
@@ -302,8 +313,8 @@ save you request with Decrypt.
   decrypted buffer to every formatter and linter listening for them.
 - Registers, ShaDa, the clipboard, other plugins (including language servers and
   AI completion), shell commands and terminal recording are outside this
-  protection. Global `'shada'`, `'backup'` and
-  `'writebackup'` settings are not changed. Neither process memory nor OS swap,
+  protection. Global `'shada'`, `'backup'` and `'writebackup'` settings are not
+  changed. Neither process memory nor OS swap,
   core dumps or other system-level copies are protected.
 
 ## Troubleshooting
