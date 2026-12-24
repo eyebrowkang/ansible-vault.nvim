@@ -17,6 +17,7 @@ ansible-vault-contents	ansible-vault.txt	/*ansible-vault-contents*
 ansible-vault-health	ansible-vault.txt	/*ansible-vault-health*
 ansible-vault-intro	ansible-vault.txt	/*ansible-vault-intro*
 ansible-vault-keymaps	ansible-vault.txt	/*ansible-vault-keymaps*
+ansible-vault-password-scripts	ansible-vault.txt	/*ansible-vault-password-scripts*
 ansible-vault-passwords	ansible-vault.txt	/*ansible-vault-passwords*
 ansible-vault-paths	ansible-vault.txt	/*ansible-vault-paths*
 ansible-vault-permissions	ansible-vault.txt	/*ansible-vault-permissions*

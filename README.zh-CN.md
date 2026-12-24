@@ -140,8 +140,9 @@ inline Edit 会保留打开之前源 YAML 中已有的未保存修改。编辑�
 ```
 
 这两个新凭据参数互斥。使用新密码文件默认保留原有 vault 标签；`--new-vault-id`
-可选择新标签。Rekey 不接受 `--encrypt-vault-id`。整文件 Rekey 立即保存文件；
-inline Rekey 只修改源 buffer，由你自行保存。
+可选择新标签。新密码只能来自文件或脚本，不能交互输入。Rekey 不接受
+`--encrypt-vault-id`。整文件 Rekey 立即保存文件；inline Rekey 只修改源 buffer，
+由你自行保存。
 
 ## 密码与配置
 
@@ -179,7 +180,7 @@ require("ansible-vault").setup({
 `password_files` 和 `vault_ids` 都接受字符串或列表。同时设置时，
 `password_files` 优先。也支持可执行的密码脚本。源为 `prompt` 或
 `prompt_ask_vault_pass` 的 vault ID（包括从 Ansible 配置继承的）会在 Neovim 中
-提示输入：每次操作重新提示，每个身份分别提示，不缓存。
+提示输入：每次操作重新提示，每个身份分别提示，不缓存。加密时只询问所用的身份。
 
 可用配置共四项，均可省略：
 
@@ -187,12 +188,16 @@ require("ansible-vault").setup({
 |------|------|--------|
 | `ansible_vault_path` | 可执行文件路径，如 `<env>/bin/ansible-vault` | `nil`：使用 `PATH` |
 | `password_files` | 密码文件或文件列表 | `nil` |
-| `vault_ids` | `label@source` 或身份列表 | `nil` |
-| `encrypt_vault_id` | 用于加密的身份标签 | `nil`：复用适用的原有标签，否则由 Ansible 选择 |
+| `vault_ids` | `label@source`、单独的 `source`，或它们的列表 | `nil` |
+| `encrypt_vault_id` | 用于加密的身份标签 | `nil`：见下文 |
 
-有多个标签时，设置 `encrypt_vault_id` 选择身份。标签请只用 ASCII 字符，不能包含
-`@`、逗号或分号，也不能以 `-` 开头；带非 ASCII 标签的文件，Ansible 可能无法解密。
-未知配置项、错误的值类型和空的凭据字符串会报错，且不改变当前配置。
+未设置 `encrypt_vault_id` 时，标签可以来自原有的文件头、Ansible 的
+`vault_encrypt_identity`，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，
+加密会报错。详见 `:help ansible-vault-vault-id-label`。
+
+标签请只用 ASCII 字符，不能包含 `@`、逗号或分号，也不能以 `-` 开头；带非 ASCII
+标签的文件，Ansible 可能无法解密。未知配置项、错误的值类型和空的凭据字符串会报错，
+且不改变当前配置。
 
 ### 3. 使用已有 Ansible 配置
 
@@ -211,7 +216,8 @@ require("ansible-vault").setup({
 
 通常的凭据优先级为：**命令参数 → `setup()` 密码文件 → `setup()` vault ID →
 Ansible 环境变量/配置 → 交互输入**。命令凭据替换本次操作所用的插件配置选择，
-不会修改 `setup()`。
+不会修改 `setup()`。解密时仍可能用到项目自己的 Ansible 凭据；加密只用选定的凭据，
+它不可用时会停止，不写入任何内容。
 
 **提示输入的例外：** `--ask-vault-password` 要求交互输入。生效的
 `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` 也优先于密码文件和

@@ -14,6 +14,7 @@ TABLE OF CONTENTS                                   *ansible-vault-contents*
    Keymaps ............................ |ansible-vault-keymaps|
 4. Configuration ...................... |ansible-vault-config|
 5. Credentials ........................ |ansible-vault-passwords|
+   Password scripts ................... |ansible-vault-password-scripts|
    Paths .............................. |ansible-vault-paths|
    Ansible configuration discovery .... |ansible-vault-ansible-cfg|
    Vault ID labels .................... |ansible-vault-vault-id-label|
@@ -247,7 +248,9 @@ and Rekey. Other YAML entries are left unchanged.
 :[range]VaultRekey [args]
     Rotate the password using exactly one new-credential argument:
     `--new-vault-password-file {path}` or `--new-vault-id {label@source}`.
-    Old credentials come from the normal sources or command overrides.
+    The new password must come from a file or script; it cannot be typed.
+    Old credentials come from the normal sources or command overrides. If
+    those cannot open the vault, the project's own credentials are tried.
 
     Whole file:
         Requires an encrypted, file-backed buffer with no unsaved changes.
@@ -275,8 +278,9 @@ Six argument types are supported. Use a space between a flag and its value.
 
     --vault-id {label@source}
         All commands. Vault identity; repeatable. Replaces the plugin's
-        configured credential selection. Sources use Ansible's vault-ID
-        syntax, including password files and executable password scripts.
+        configured credential selection. The source is a password file, an
+        executable password script, or `prompt` to be asked. `label@` can be
+        left out; the source then belongs to Ansible's default identity.
 
     --ask-vault-password
         All commands. Request interactive input for this operation instead
@@ -293,8 +297,8 @@ Six argument types are supported. Use a space between a flag and its value.
         --new-vault-id.
 
     --new-vault-id {label@source}
-        Rekey only. New identity; cannot be combined with
-        --new-vault-password-file.
+        Rekey only. New identity, from a file or script but not `prompt`.
+        Cannot be combined with --new-vault-password-file.
 
 Repeated file/ID flags build the list for this operation, rather than retaining
 unused entries from a setup list. If both --vault-password-file and --vault-id
@@ -401,7 +405,8 @@ vault_ids ~
     An identity whose source is `prompt` or `prompt_ask_vault_pass` is asked
     for in Neovim, once per operation and separately per identity; the
     password is never cached. This also applies to such an identity inherited
-    from `vault_identity_list` in your Ansible configuration.
+    from `vault_identity_list` in your Ansible configuration. Encryption asks
+    only for the identity it encrypts with.
     Example with multiple identities: >lua
         require("ansible-vault").setup({
           vault_ids = {
@@ -414,8 +419,7 @@ vault_ids ~
                                       *ansible-vault-config-encrypt_vault_id*
 encrypt_vault_id ~
     String: identity label to encrypt with. Use it to choose among multiple
-    labels. With nil, an applicable existing vault label is reused;
-    otherwise Ansible chooses. See |ansible-vault-vault-id-label|.
+    labels. For the choice made with nil, see |ansible-vault-vault-id-label|.
 
 ==============================================================================
 5. CREDENTIALS                                  *ansible-vault-passwords*
@@ -443,10 +447,29 @@ files and vault IDs, INCLUDING command-line credentials. The environment
 variable `ANSIBLE_ASK_VAULT_PASS` overrides that config setting: a true
 value requests input; false disables the config's request to prompt.
 
-The requested password takes priority, but this is not a promise that
-Ansible's other configured identities are removed. Ansible may still use
-configured identities when decrypting. Command credentials replace the
-plugin's setup selection, not your Ansible configuration.
+READING AND WRITING
+
+Command credentials replace the plugin's setup selection, not your Ansible
+configuration. For decryption, and for the old password of a rekey, the
+selected credentials are tried first and the project's own identities can
+still open the vault. A password file that cannot be read is then skipped with
+a warning.
+
+Encryption uses only the selected credential, and a rekey only the new one. If
+that source cannot be read, the operation stops and nothing is written.
+
+                                        *ansible-vault-password-scripts*
+PASSWORD SCRIPTS
+
+An executable password file is run, and its output is the password. It runs in
+the directory of the discovered `ansible.cfg` or, without one, in the
+directory of the edited file.
+
+When a vault is written in a project whose configuration supplies credentials,
+$ANSIBLE_CONFIG can name an empty configuration instead of the project's, so a
+script cannot rely on it for project settings. `home` and `local_tmp` from the
+project are passed on as $ANSIBLE_HOME and $ANSIBLE_LOCAL_TEMP, unless you
+have set those variables yourself.
 
                                             *ansible-vault-paths*
 PATHS
@@ -473,8 +496,9 @@ The first discovered configuration is used, in this order:
 3. `~/.ansible.cfg`.
 4. `/etc/ansible/ansible.cfg`.
 
-Ansible runs from the discovered config directory. A missing $ANSIBLE_CONFIG
-target does not stop the remaining search.
+The search starts at the target file even when Neovim's working directory is
+in another project. A missing $ANSIBLE_CONFIG target does not stop the
+remaining search.
 
 Supported [defaults] settings and corresponding environment variables:
 
@@ -500,10 +524,13 @@ label, but then refuses to decrypt the result.
 
 For encryption, a command's `--encrypt-vault-id` overrides the setup value.
 Otherwise, the existing header label is reused when the selected credentials
-can supply it; absent an applicable label, Ansible chooses. If multiple
-labels are available, choose one explicitly rather than relying on a default.
-Ansible's `vault_encrypt_identity` / `ANSIBLE_VAULT_ENCRYPT_IDENTITY` can
-supply that default when no encryption label is otherwise selected.
+can supply it. Without either, Ansible's `vault_encrypt_identity` /
+`ANSIBLE_VAULT_ENCRYPT_IDENTITY` can supply the label, and a single available
+identity needs no choice. Several labels with none selected are an error.
+
+If several sources share the selected label, only the first is used. Sources
+listed before it that do not prompt are passed to Ansible as well, because it
+may need them to open an encrypted password file.
 
 Edit preserves the existing label with matching credentials, including a
 plain password file. Decrypt saves plaintext and therefore has no output
@@ -665,7 +692,9 @@ Wrong password source or unexpected prompt ~
 
 Multiple encryption identities ~
     Select the intended label using `encrypt_vault_id` or, for Encrypt,
-    Create and Edit, `--encrypt-vault-id`. For Rekey, provide
+    Create and Edit, `--encrypt-vault-id`. In an Edit or Create buffer that
+    is already open, call `setup()` again with all your settings plus
+    `encrypt_vault_id`, then save again. For Rekey, provide
     `--new-vault-id` instead. Check for unintended Ansible configuration.
     If an error reports a comma in an identity source, use a source path
     without commas.

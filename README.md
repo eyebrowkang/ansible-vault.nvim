@@ -154,7 +154,8 @@ Supply one new credential; the old credential comes from the usual sources:
 ```
 
 These two new-credential flags are mutually exclusive. A new password file keeps
-the existing vault label by default; `--new-vault-id` can choose a new label. Rekey does not
+the existing vault label by default; `--new-vault-id` can choose a new label. The
+new password must come from a file or script; it cannot be typed. Rekey does not
 accept `--encrypt-vault-id`. Whole-file Rekey saves the file immediately; inline
 Rekey changes only the source buffer and leaves you to save it.
 
@@ -197,7 +198,8 @@ Both `password_files` and `vault_ids` accept a string or a list. If both are set
 `password_files` takes precedence. Executable password scripts are supported. A
 vault ID whose source is `prompt` or `prompt_ask_vault_pass`, including one
 inherited from your Ansible configuration, is asked for in Neovim: once per
-operation, separately per identity, never cached.
+operation, separately per identity, never cached. Encryption asks only for the
+identity it encrypts with.
 
 These are the four available settings, all optional:
 
@@ -205,14 +207,18 @@ These are the four available settings, all optional:
 |---------|-------|---------|
 | `ansible_vault_path` | Executable path, e.g. `<env>/bin/ansible-vault` | `nil`: use `PATH` |
 | `password_files` | Password file or list of files | `nil` |
-| `vault_ids` | `label@source` or a list of identities | `nil` |
-| `encrypt_vault_id` | Identity label to encrypt with | `nil`: reuse an applicable existing label, otherwise let Ansible choose |
+| `vault_ids` | `label@source`, or `source` alone, or a list of them | `nil` |
+| `encrypt_vault_id` | Identity label to encrypt with | `nil`: see below |
 
-Choose `encrypt_vault_id` when multiple labels are available. Use ASCII labels
-without `@`, commas or semicolons, and do not start them with `-`; Ansible may
-not decrypt a file with a non-ASCII label. Unknown settings, wrong value types
-and empty credential strings are errors and leave the current configuration
-unchanged.
+Without `encrypt_vault_id`, the label can come from the file's existing header,
+from Ansible's `vault_encrypt_identity`, or from the only identity available. If
+none of these decides between several labels, encryption is an error. See
+`:help ansible-vault-vault-id-label`.
+
+Use ASCII labels without `@`, commas or semicolons, and do not start them with
+`-`; Ansible may not decrypt a file with a non-ASCII label. Unknown settings,
+wrong value types and empty credential strings are errors and leave the current
+configuration unchanged.
 
 ### 3. Use your existing Ansible configuration
 
@@ -234,7 +240,9 @@ the corresponding Ansible settings.
 Normal credential priority is **command arguments → `setup()` password files →
 `setup()` vault IDs → Ansible environment/configuration → interactive prompt**.
 Command credentials replace the plugin's configured selection for that operation;
-they do not change `setup()`.
+they do not change `setup()`. Decryption can still fall back to the project's own
+Ansible credentials. Encryption uses only the selected one, and stops without
+writing if it is unavailable.
 
 **Prompting exception:** `--ask-vault-password` requests interactive input.
 An effective `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` also takes
