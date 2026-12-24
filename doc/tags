@@ -30,6 +30,7 @@ ansible-vault-session-buffers	ansible-vault.txt	/*ansible-vault-session-buffers*
 ansible-vault-shada	ansible-vault.txt	/*ansible-vault-shada*
 ansible-vault-stability-policy	ansible-vault.txt	/*ansible-vault-stability-policy*
 ansible-vault-troubleshooting	ansible-vault.txt	/*ansible-vault-troubleshooting*
+ansible-vault-typed-passwords	ansible-vault.txt	/*ansible-vault-typed-passwords*
 ansible-vault-vault-id-label	ansible-vault.txt	/*ansible-vault-vault-id-label*
 ansible-vault-version-policy	ansible-vault.txt	/*ansible-vault-version-policy*
 ansible-vault.nvim	ansible-vault.txt	/*ansible-vault.nvim*

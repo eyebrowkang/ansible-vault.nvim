@@ -38,8 +38,9 @@ use { "eyebrowkang/ansible-vault.nvim" }
 
 没有配置凭据时，按提示输入 vault 密码。在独立 buffer 中编辑，再用 `:w` 加密保存
 到原文件。成功写入会结束受保护的编辑会话，并返回刷新后的密文 buffer；如需再次编辑
-明文，请重新执行 `:VaultEdit`。如再次提示，请重新输入密码；密码不会被缓存。`:wq`
-和 `:x` 会等待实际保存结果，并且只在成功后关闭。
+明文，请重新执行 `:VaultEdit`。密码不会被缓存，保存时要再输入一次相同的密码；如果它
+解不开原文件，就不会写入，可以重试。`:wq` 和 `:x` 会等待实际保存结果，并且只在
+成功后关闭。
 
 **想把明文保存到磁盘？** 使用 `:VaultDecrypt`，再 `:w`。
 这次写入保存的就是**明文**，不会重新加密、再次询问密码或额外要求确认。
@@ -158,8 +159,11 @@ inline Edit 会保留打开之前源 YAML 中已有的未保存修改。编辑�
 :VaultDecrypt --ask-vault-password
 ```
 
-密码按操作重新获取，不会缓存。打开 Edit 会话和每次尝试 Edit/Create 写入都可能分别
-提示输入；成功的 Create/Edit 写入会结束该会话。Decrypt 之后的保存不需要密码。
+这时只使用输入的密码：输错就会失败，即使项目里有可用的密码。
+
+密码不会缓存。新密码（如 Encrypt、Create 所用的）要输入两遍；用来打开 vault 的密码
+输入一遍，Edit 每次保存时会再问一遍。Encrypt 或 Decrypt 之后的保存不需要密码。
+详见 `:help ansible-vault-typed-passwords`。
 
 ### 2. 使用现有密码文件或 vault ID
 
@@ -180,9 +184,8 @@ require("ansible-vault").setup({
 
 `password_files` 和 `vault_ids` 都接受字符串或列表。同时设置时，
 `password_files` 优先。也支持可执行的密码脚本，但脚本不能读取标准输入。源为
-`prompt` 或 `prompt_ask_vault_pass` 的 vault ID（包括从 Ansible 配置继承的）会在
-Neovim 中提示输入：每次操作重新提示，每个身份分别提示，不缓存。加密时只询问所用的
-身份。
+`prompt` 或 `prompt_ask_vault_pass` 的 vault ID（包括从 Ansible 配置继承的）也按
+上面的方式在 Neovim 中输入，每个身份分别询问。加密时只询问所用的身份。
 
 可用配置共四项，均可省略：
 
@@ -197,9 +200,14 @@ Neovim 中提示输入：每次操作重新提示，每个身份分别提示，�
 `vault_encrypt_identity`，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，
 加密会报错。详见 `:help ansible-vault-vault-id-label`。
 
-标签请只用 ASCII 字符，不能包含 `@`、逗号或分号，也不能以 `-` 开头；带非 ASCII
-标签的文件，Ansible 可能无法解密。未知配置项、错误的值类型和空的凭据字符串会报错，
-且不改变当前配置。
+`encrypt_vault_id` 用于 Encrypt 和 Create，Rekey 使用 `--new-vault-password-file` 时
+也以它为标签。**Edit 沿用原来的密码和标签**，只有
+`:VaultEdit --encrypt-vault-id {label}` 才会更换。再次执行 `setup()` 不影响已经打开
+的 Create 和 Edit buffer。
+
+标签请只用 ASCII 字符，不能包含 `@`、逗号或分号，也不能以 `-` 开头。用非 ASCII
+标签加密会被拒绝，因为 Ansible 解不开这样的文件。未知配置项、错误的值类型和空的
+凭据字符串会报错，且不改变当前配置。
 
 ### 3. 使用已有 Ansible 配置
 
@@ -218,8 +226,8 @@ Neovim 中提示输入：每次操作重新提示，每个身份分别提示，�
 
 通常的凭据优先级为：**命令参数 → `setup()` 密码文件 → `setup()` vault ID →
 Ansible 环境变量/配置 → 交互输入**。命令凭据替换本次操作所用的插件配置选择，
-不会修改 `setup()`。解密时仍可能用到项目自己的 Ansible 凭据；加密只用选定的凭据，
-它不可用时会停止，不写入任何内容。
+不会修改 `setup()`。没有使用 `--ask-vault-password` 时，解密仍可能用到项目自己的
+Ansible 凭据；加密只用选定的凭据，它不可用时会停止，不写入任何内容。
 
 **提示输入的例外：** `--ask-vault-password` 要求交互输入。生效的
 `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` 也优先于密码文件和

@@ -41,8 +41,9 @@ Open an encrypted file and run:
 With no credentials configured, enter the vault password when prompted. Edit in
 the separate buffer, then `:w` to encrypt and save to the original file. A
 successful write ends the protected editing session and returns to the refreshed
-ciphertext buffer; run `:VaultEdit` again for another plaintext edit. Enter the
-password again if prompted; passwords are not cached. `:wq` and `:x` wait for
+ciphertext buffer; run `:VaultEdit` again for another plaintext edit. Passwords
+are not cached, so type the same password again to save. If it does not open the
+original file, nothing is written and you can retry. `:wq` and `:x` wait for
 the real save result and close only after success.
 
 **Want plaintext on disk instead?** Use `:VaultDecrypt`, then `:w`.
@@ -173,10 +174,13 @@ the plugin prompts for a password. To request a prompt for a particular command:
 :VaultDecrypt --ask-vault-password
 ```
 
-Passwords are obtained separately for each operation and are not cached. Opening
-an Edit session and each attempted Edit/Create write can prompt separately; a
-successful Create/Edit write ends that session. Saving after Decrypt does not
-need a password.
+Only the typed password is then used: a wrong one fails, even if the project has
+one that works.
+
+Passwords are not cached. A new password, as for Encrypt or Create, is typed
+twice. One that opens a vault is typed once, and Edit asks for it again on each
+save. Saving after Encrypt or Decrypt does not need a password. See
+`:help ansible-vault-typed-passwords`.
 
 ### 2. Use existing password files or vault IDs
 
@@ -199,8 +203,8 @@ Both `password_files` and `vault_ids` accept a string or a list. If both are set
 `password_files` takes precedence. Executable password scripts are supported, but
 must not read standard input. A vault ID whose source is `prompt` or
 `prompt_ask_vault_pass`, including one inherited from your Ansible configuration,
-is asked for in Neovim: once per operation, separately per identity, never
-cached. Encryption asks only for the identity it encrypts with.
+is typed in Neovim in the same way, separately for each identity. Encryption asks
+only for the identity it encrypts with.
 
 These are the four available settings, all optional:
 
@@ -216,10 +220,15 @@ from Ansible's `vault_encrypt_identity`, or from the only identity available. If
 none of these decides between several labels, encryption is an error. See
 `:help ansible-vault-vault-id-label`.
 
+`encrypt_vault_id` applies to Encrypt and Create, and labels a vault rekeyed with
+`--new-vault-password-file`. **Edit keeps the password and label the vault
+already has**; only `:VaultEdit --encrypt-vault-id {label}` changes them. Calling
+`setup()` again does not affect Create and Edit buffers that are already open.
+
 Use ASCII labels without `@`, commas or semicolons, and do not start them with
-`-`; Ansible may not decrypt a file with a non-ASCII label. Unknown settings,
-wrong value types and empty credential strings are errors and leave the current
-configuration unchanged.
+`-`. Encrypting with a non-ASCII label is refused, because Ansible cannot decrypt
+the result. Unknown settings, wrong value types and empty credential strings are
+errors and leave the current configuration unchanged.
 
 ### 3. Use your existing Ansible configuration
 
@@ -241,9 +250,9 @@ the corresponding Ansible settings.
 Normal credential priority is **command arguments → `setup()` password files →
 `setup()` vault IDs → Ansible environment/configuration → interactive prompt**.
 Command credentials replace the plugin's configured selection for that operation;
-they do not change `setup()`. Decryption can still fall back to the project's own
-Ansible credentials. Encryption uses only the selected one, and stops without
-writing if it is unavailable.
+they do not change `setup()`. Without `--ask-vault-password`, decryption can still
+fall back to the project's own Ansible credentials. Encryption uses only the
+selected one, and stops without writing if it is unavailable.
 
 **Prompting exception:** `--ask-vault-password` requests interactive input.
 An effective `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` also takes

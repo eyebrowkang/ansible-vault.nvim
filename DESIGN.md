@@ -55,7 +55,12 @@ invariants, not preferences.
 - Ciphertext is written **only with the chosen credential**. Reading may fall
   back to the project's other identities, because a wrong password simply fails
   to open the vault. A write that falls back succeeds, and leaves the user with
-  a file the password they named does not open.
+  a file the password they named does not open. The exception on the reading
+  side is `--ask-vault-password`: the user chose to use the password they type,
+  and falling back would hide a typo.
+- Edit **keeps the key and label** the vault had. Changing a value is no request
+  to change who can read it, so defaults do not apply; only an argument on that
+  command does.
 - No history tracking, sidecar metadata or database remembering that a file
   used to be a vault. A plaintext file the user saved and reopens later is
   just a file, and treating it as anything else re-introduces the copy this
