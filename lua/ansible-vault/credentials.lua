@@ -732,12 +732,12 @@ local empty_config
 
 ---@param cfg AnsibleVaultCfg
 ---@param args string[]
----@param answers? AnsibleVaultAnswers
+---@param answers AnsibleVaultAnswers
 ---@param force? boolean Ignore even a project configuration added after opening Edit
 ---@return AnsibleVaultCredentials|nil creds, string|nil err
 local function isolated_credentials(cfg, args, answers, force)
   local settings = cfg.settings
-  local env = answers and answers.env or {}
+  local env = answers.env
   env[ASK_ENV] = "False"
   env.ANSIBLE_CONFIG = ansible_cfg.config_env(cfg).ANSIBLE_CONFIG
   if force or (cfg.cfg_path and cfg.has_credentials) then
@@ -933,17 +933,20 @@ function M.new_credentials(config, context)
     return nil, nil
   end
 
-  local cfg = ansible_cfg.resolve(context and context.file_path or nil)
-  local default_identity = default_label(cfg)
-
-  local identity = args[1] == "--new-vault-id" and args[2] or (default_identity .. "@" .. args[2])
-  local label = vault_id_label(identity, default_identity)
-
-  local label_err = yaml.label_error(default_identity)
+  local plan, label_err = M.plan(config, context)
   if label_err then
     return nil, label_err
   end
-  return isolated_credentials(cfg, { "--vault-id", identity, "--encrypt-vault-id", label })
+
+  local identity = args[1] == "--new-vault-id" and args[2] or (plan.default_identity .. "@" .. args[2])
+  local creds, isolation_err = isolated_credentials(plan.cfg, {}, new_answers(false))
+  if not creds then
+    return nil, isolation_err
+  end
+  creds.plan = plan
+  creds.identities = { identity }
+  creds.encrypt_label = vault_id_label(identity, plan.default_identity)
+  return creds, nil
 end
 
 --- Diagnostics ------------------------------------------------------------

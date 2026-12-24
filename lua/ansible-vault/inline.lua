@@ -443,46 +443,56 @@ function M.rekey_region(buf, region, opts)
 
     new_creds.executable, new_creds.cwd = creds.executable, creds.cwd
 
-    cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)
-      if not ok then
+    -- Before the value is decrypted: a script that fails or takes its time then
+    -- leaves no plaintext waiting in memory.
+    op.load(new_creds, function(err)
+      if err then
         buffer.finish_operation(buf, operation)
-        vim.notify("Rekey failed to decrypt the value: " .. output, vim.log.levels.ERROR)
+        vim.notify("VaultRekey: " .. err, vim.log.levels.ERROR)
         return
       end
 
-      -- The decrypted bytes are the value, trailing newline and all. Trimming
-      -- here would change what the next decrypt returns.
-      local args = vim.deepcopy(new_creds.args)
-      vim.list_extend(args, { "--stdin-name", value_name })
-
-      cli.run("encrypt_string", output, args, function(enc_ok, enc_output)
-        buffer.finish_operation(buf, operation)
-
-        if not enc_ok then
-          -- Nothing was replaced, so the block is still there under its old key.
-          vim.notify("Rekey failed to re-encrypt the value: " .. enc_output, vim.log.levels.ERROR)
-          return
-        end
-        if not buffer.is_valid(buf) or buffer.changedtick(buf) ~= planned_tick then
-          vim.notify("The buffer changed during rekey; the value was left alone", vim.log.levels.ERROR)
+      cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)
+        if not ok then
+          buffer.finish_operation(buf, operation)
+          vim.notify("Rekey failed to decrypt the value: " .. output, vim.log.levels.ERROR)
           return
         end
 
-        local lines, format_err = yaml.format_vault(enc_output, parsed)
-        if not lines then
-          vim.notify("VaultRekey: " .. format_err, vim.log.levels.ERROR)
-          return
-        end
+        -- The decrypted bytes are the value, trailing newline and all. Trimming
+        -- here would change what the next decrypt returns.
+        local args = vim.deepcopy(new_creds.args)
+        vim.list_extend(args, { "--stdin-name", value_name })
 
-        local replaced, err = replace_region(buf, region, lines)
-        if not replaced then
-          vim.notify("Failed to update the value: " .. tostring(err), vim.log.levels.ERROR)
-          return
-        end
+        cli.run("encrypt_string", output, args, function(enc_ok, enc_output)
+          buffer.finish_operation(buf, operation)
 
-        vim.notify(value_name .. " rekeyed successfully", vim.log.levels.INFO)
-      end, opts, new_creds)
-    end, opts, creds)
+          if not enc_ok then
+            -- Nothing was replaced, so the block is still there under its old key.
+            vim.notify("Rekey failed to re-encrypt the value: " .. enc_output, vim.log.levels.ERROR)
+            return
+          end
+          if not buffer.is_valid(buf) or buffer.changedtick(buf) ~= planned_tick then
+            vim.notify("The buffer changed during rekey; the value was left alone", vim.log.levels.ERROR)
+            return
+          end
+
+          local lines, format_err = yaml.format_vault(enc_output, parsed)
+          if not lines then
+            vim.notify("VaultRekey: " .. format_err, vim.log.levels.ERROR)
+            return
+          end
+
+          local replaced, replace_err = replace_region(buf, region, lines)
+          if not replaced then
+            vim.notify("Failed to update the value: " .. tostring(replace_err), vim.log.levels.ERROR)
+            return
+          end
+
+          vim.notify(value_name .. " rekeyed successfully", vim.log.levels.INFO)
+        end, opts, new_creds)
+      end, opts, creds)
+    end)
   end, opts, context, "rekey")
 end
 

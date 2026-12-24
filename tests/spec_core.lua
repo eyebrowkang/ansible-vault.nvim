@@ -1450,6 +1450,80 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.lines(buf), input, "a failed second stage must leave the original block")
   end
 
+  for name, read in pairs({ all = "cat", part = "dd bs=1 count=6 2>/dev/null" }) do
+    tests["inline Rekey keeps the whole value when the new password script reads input: " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass", "[vault]", "username = alice" })
+      local script = root .. "/new-pass"
+      H.write_file(
+        script,
+        "#!/bin/sh\n" .. read .. " >/dev/null\ngrep -q '^username = alice' \"$ANSIBLE_CONFIG\" && echo rotated\n"
+      )
+      vim.fn.setfperm(script, "rwx------")
+      local buf = H.new_file_buffer(root, "vars.yml", H.inline("SECRETTEXT"))
+      local before = H.text(buf)
+      vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(script))
+      H.wait_until(function()
+        return H.text(buf) ~= before or H.notified_error()
+      end)
+      eq(H.notified_error(), false, H.notification_text())
+      vim.cmd(
+        "VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(H.make_password_file(fake.dir, "rotated", "new"))
+      )
+      H.wait_until(function()
+        return H.lines(buf)[1]:find("SECRETTEXT", 1, true) or H.notified_error()
+      end)
+      eq(H.text(buf), "password: SECRETTEXT")
+    end
+  end
+
+  tests["inline Rekey can run again after its new password script failed"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local script = fake.dir .. "/new-pass"
+    H.write_file(script, "#!/bin/sh\nexit 1\n")
+    vim.fn.setfperm(script, "rwx------")
+    local buf = H.new_buffer(H.inline("value"))
+    local before = H.lines(buf)
+    H.command_fails("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(script))
+    yes(H.notification_contains("Could not load a vault password"), H.notification_text())
+    eq(H.lines(buf), before)
+    eq(H.calls(fake), 0, "nothing should be decrypted without the new password")
+
+    H.write_file(script, "#!/bin/sh\necho rotated\n")
+    vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(script))
+    H.wait_until(function()
+      return H.notification_contains("rekeyed successfully")
+    end)
+    no(vim.deep_equal(H.lines(buf), before))
+  end
+
+  for _, disruption in ipairs({ "changed", "closed" }) do
+    tests["inline Rekey leaves a buffer alone that was " .. disruption .. " while the script ran"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local script = fake.dir .. "/new-pass"
+      H.write_file(script, "#!/bin/sh\nsleep 0.3\necho rotated\n")
+      vim.fn.setfperm(script, "rwx------")
+      local buf = H.new_buffer(H.inline("value"))
+      vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(script))
+      local expected
+      if disruption == "changed" then
+        vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "# newer" })
+        expected = H.lines(buf)
+      else
+        vim.api.nvim_buf_delete(buf, { force = true })
+      end
+      H.wait_until(function()
+        return H.notification_contains("the value was left alone")
+      end)
+      if expected then
+        eq(H.lines(buf), expected)
+      end
+    end
+  end
+
   tests["Rekey rejects a wrong --ask-vault-password even when the project password works"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })

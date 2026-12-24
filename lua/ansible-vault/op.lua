@@ -69,6 +69,7 @@ end
 ---
 ---For inline rekey, which decrypts and re-encrypts as two separate runs and must
 ---not let the first run's secret pool decide what the second one encrypts with.
+---`M.load` has to complete them.
 ---Returns `nil, nil` when no rekey target was configured or named.
 ---@param opts? table
 ---@param context? { file_path?: string, header_label?: string }

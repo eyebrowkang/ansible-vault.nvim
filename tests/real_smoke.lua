@@ -1232,6 +1232,39 @@ for _, kind in ipairs({ "file", "inline" }) do
   end
 end
 
+for _, source in ipairs({ "file", "encrypted file", "script that reads input" }) do
+  check("inline Rekey to a new password from a " .. source, function()
+    local dir = temp_dir()
+    local old = password_file(dir, "old", "old-secret")
+    local new = password_file(dir, "new", "new-secret")
+    local target = new
+    if source == "encrypted file" then
+      target = make_vault_file(dir, "wrapped", "new-secret\n", nil, old)
+    elseif source == "script that reads input" then
+      target = dir .. "/script"
+      write_file(target, "#!/bin/sh\ndd bs=1 count=6 of=/dev/null 2>/dev/null\necho new-secret\n")
+      vim.fn.setfperm(target, "rwx------")
+    end
+    local path = make_vault_file(dir, "vault.yml", "SECRETTEXT", "prod", old)
+    write_file(path, "token: !vault |\n  " .. read_file(path):gsub("\n", "\n  ") .. "\n")
+    reset({ password_files = old })
+    local buf = open_file(path)
+    if source == "encrypted file" then
+      -- Only the new password may be in reach here, so nothing can open the file.
+      check_refused("VaultRekey --new-vault-password-file " .. target, buf)
+      return
+    end
+    vim.cmd("VaultRekey --new-vault-password-file " .. target)
+    wait_until(function()
+      return #notifications > 0
+    end)
+    assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+    local result = extract_envelope(buf, dir)
+    assert_rotated(result, old, new, "SECRETTEXT", source)
+    assert_eq(read_file(result):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;prod")
+  end)
+end
+
 for _, source in ipairs({ "ansible.cfg", "setup" }) do
   for _, command in ipairs({ "VaultEncrypt", "VaultEdit" }) do
     check(command .. " with an encrypted password file from " .. source, function()
