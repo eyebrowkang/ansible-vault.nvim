@@ -171,7 +171,8 @@ and Rekey. Other YAML entries are left unchanged.
 
     An existing file requires `:VaultCreate!`; it is not overwritten before
     saving. A path already open in another buffer is refused even with `!`.
-    The target directory must already exist.
+    The target directory must already exist. For symbolic links, see
+    |ansible-vault-permissions|.
 
     `:write {other-file}` and `:saveas` cannot redirect this buffer's output.
     `:wq` and `:x` wait for encryption and saving; failure leaves the buffer
@@ -496,13 +497,30 @@ PROTECTED BUFFERS
 - Interactive passwords are not written to files or cached between
   operations. Error messages do not expose raw command output or passwords.
 - Failed encryption and conflicting saves do not overwrite the source or
-  discard unsaved edits. Existing file permissions are preserved; new files
-  written by the plugin are created with mode 0600.
+  discard unsaved edits.
 - A Decrypt save intentionally produces plaintext, including temporary output
   used during that save. The current buffer remains protected afterwards.
   Encrypting only a range does not remove its protection. Successful
   whole-buffer encryption restores ordinary writing, but persistent undo
   may remain disabled as described below.
+
+LINKS AND PERMISSIONS                        *ansible-vault-permissions*
+
+These rules apply to Create, whole-file Edit and Rekey, and saves after
+|:VaultDecrypt|.
+
+A symbolic link stays a link: the file it points to is updated. A link whose
+target is missing is refused, even with `!`. Fix the link first.
+
+An existing file keeps its read, write and execute permissions, and its owner
+and group where possible. If the group cannot be restored, group access is
+removed. An ACL is not kept, and its mask becomes the group permissions, which
+can give the owning group access it did not have before. Check the
+permissions after saving a file that had an ACL.
+
+New files are created with mode 0600. A filesystem with fixed permissions can
+ignore that and let other users read them, so check the mount before saving
+plaintext there.
 
 WRITE RESTRICTIONS
 
