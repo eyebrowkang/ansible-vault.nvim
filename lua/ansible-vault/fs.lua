@@ -264,6 +264,10 @@ function M.signature(path)
   if not stat then
     return nil, stat_err
   end
+  -- Reading a named pipe would block Neovim, and a rename would replace it.
+  if stat.type ~= "file" then
+    return nil, path .. " is not a regular file"
+  end
   -- Even two names for the same inode are different rename destinations.
   stat.path = resolved
   return stat

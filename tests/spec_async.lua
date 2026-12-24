@@ -1598,6 +1598,379 @@ end
     no(vim.bo[buf].modified)
   end
 
+  --- External change before decryption ------------------------------------
+
+  ---A file with a vault in it, open in a buffer that does not reload by itself.
+  local function open_vault(scope, name)
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local input = H.envelope("old")
+    if scope == "inline" then
+      input = { "before: keep" }
+      vim.list_extend(input, H.inline("old"))
+    end
+    local buf, path = H.new_file_buffer(fake.dir, name or "vault.yml", input)
+    vim.bo[buf].autoread = false
+    vim.cmd("normal! G")
+    return buf, path, fake
+  end
+
+  local function decrypt(buf)
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf):find("old", 1, true) ~= nil
+    end, "the value was not decrypted")
+  end
+
+  local function modify(buf)
+    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "mine: 1" })
+  end
+
+  local outside = "someone: else\n"
+
+  ---Have Neovim warn about an outside change, and keep the buffer as it is.
+  local function dismiss_warning(buf, path)
+    -- Neovim goes by the time alone, and a test is faster than its resolution.
+    yes(vim.uv.fs_utime(path, 1, 1))
+    vim.v.warningmsg = ""
+    vim.cmd("silent! checktime " .. buf)
+    local expected = vim.bo[buf].modified and "W12" or "W11"
+    yes(vim.v.warningmsg:find(expected, 1, true), "precondition: Neovim warned: " .. vim.v.warningmsg)
+  end
+
+  ---How a file can change without its buffer following, up to the decryption.
+  local stale = {
+    ["after it was opened"] = function(buf, path)
+      H.write_file(path, outside)
+      decrypt(buf)
+    end,
+    ["after it was saved"] = function(buf, path)
+      local modified = vim.bo[buf].modified
+      vim.cmd("silent write")
+      if modified then
+        modify(buf)
+      end
+      H.write_file(path, outside)
+      decrypt(buf)
+    end,
+    ["and the warning about it was dismissed"] = function(buf, path)
+      H.write_file(path, outside)
+      dismiss_warning(buf, path)
+      decrypt(buf)
+    end,
+    ["and a plugin repeated the events for it"] = function(buf, path)
+      H.write_file(path, outside)
+      vim.cmd("doautocmd BufReadPost")
+      vim.cmd("doautocmd BufWritePost")
+      decrypt(buf)
+    end,
+    ["during the decryption"] = function(buf, path, fake)
+      vim.env.FAKE_VAULT_GATE = fake.dir .. "/gate"
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.calls(fake, "decrypt") == 1
+      end)
+      H.write_file(path, outside)
+      H.write_file(vim.env.FAKE_VAULT_GATE, "")
+      H.wait_until(function()
+        return H.text(buf):find("old", 1, true) ~= nil
+      end)
+    end,
+  }
+
+  for _, scope in ipairs({ "whole", "inline" }) do
+    -- Only a whole file has to be left alone to be decrypted.
+    local modified = scope == "inline"
+    local label = scope .. " Decrypt" .. (modified and " with unsaved changes" or "")
+    for how, change in pairs(stale) do
+      tests[label .. " does not hide that the file changed " .. how] = function()
+        local buf, path, fake = open_vault(scope)
+        if modified then
+          modify(buf)
+        end
+        change(buf, path, fake)
+
+        local message = H.write_fails()
+        yes(message:find("changed on disk before it was decrypted; use :w!", 1, true), message)
+        eq(H.read_file(path), outside, "the outside change must survive an ordinary :w")
+        yes(H.text(buf):find("old", 1, true), "the decrypted text is still there")
+
+        vim.cmd("silent write!")
+        eq(vim.trim(H.read_file(path)), H.text(buf))
+        modify(buf)
+        vim.cmd("silent write")
+        eq(vim.trim(H.read_file(path)), H.text(buf), "once overwritten, the conflict is over")
+      end
+    end
+  end
+
+  tests["inline Decrypt notices a change of the same size to a file with unsaved changes"] = function()
+    local buf, path = open_vault("inline")
+    modify(buf)
+    local other = H.read_file(path):gsub("before: keep", "before: them")
+    H.write_file(path, other)
+    yes(vim.uv.fs_utime(path, 1, 1))
+    decrypt(buf)
+    H.write_fails()
+    eq(H.read_file(path), other)
+  end
+
+  ---Neovim follows a link to a directory for the buffer's name, but not for the
+  ---name it reports a save under.
+  local function save_through_linked_directory(scope)
+    local buf, path = open_vault(scope)
+    vim.cmd("bwipeout " .. buf)
+    local dir = vim.fn.fnamemodify(path, ":h")
+    yes(vim.uv.fs_symlink(dir, dir .. "-link"))
+    buf = H.open_file(dir .. "-link/vault.yml")
+    vim.bo[buf].autoread = false
+    local before = H.read_file(path)
+    vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "" })
+    vim.cmd("silent write")
+    no(H.read_file(path) == before, "precondition: the save changed the file")
+    vim.fn.search("ANSIBLE_VAULT")
+    return buf, path, before
+  end
+
+  for _, scope in ipairs({ "whole", "inline" }) do
+    tests[scope .. " Decrypt after a save through a linked directory needs no bang"] = function()
+      local buf, path = save_through_linked_directory(scope)
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "" })
+      decrypt(buf)
+      vim.cmd("silent write")
+      no(H.read_file(path):find("ANSIBLE_VAULT", 1, true), "the plaintext was saved")
+    end
+
+    tests[scope .. " Decrypt notices that a save through a linked directory was taken back"] = function()
+      local buf, path, before = save_through_linked_directory(scope)
+      H.write_file(path, before)
+      decrypt(buf)
+      local message = H.write_fails()
+      yes(message:find("changed on disk before it was decrypted", 1, true), message)
+      eq(H.read_file(path), before)
+    end
+  end
+
+  ---A final newline that was only added or removed is let through, nothing else is.
+  for name, change in pairs({
+    ["a blank line at the end"] = { "$", "\r\n" },
+    ["another line ending on the last line"] = { "\r\n$", "\n" },
+    ["a space at the end"] = { "\r\n$", " \r\n" },
+  }) do
+    tests["inline Decrypt with unsaved changes notices " .. name] = function()
+      local buf, path = open_vault("inline")
+      H.write_file(path, (H.read_file(path):gsub("\n", "\r\n")))
+      vim.cmd("silent edit")
+      modify(buf)
+      local other = H.read_file(path):gsub(change[1], change[2], 1)
+      H.write_file(path, other)
+      vim.cmd("normal! G")
+      decrypt(buf)
+      H.write_fails()
+      eq(H.read_file(path), other)
+    end
+  end
+
+  ---What leaves the buffer up to date with the file, and must not be reported.
+  local current = {
+    ["is just opened"] = function() end,
+    ["was saved"] = function(buf)
+      modify(buf)
+      vim.api.nvim_buf_set_lines(buf, 0, 1, false, {})
+      vim.cmd("silent write")
+    end,
+    ["changed and was read again"] = function(_, path)
+      H.write_file(path, H.read_file(path) .. "\n")
+      vim.cmd("silent edit")
+    end,
+    ["changed and was reloaded by Neovim"] = function(buf, path)
+      H.write_file(path, H.read_file(path) .. "\n")
+      yes(vim.uv.fs_utime(path, 1, 1))
+      vim.bo[buf].autoread = true
+      vim.cmd("silent checktime " .. buf)
+      eq(H.lines(buf)[#H.lines(buf)], "", "precondition: the buffer was reloaded")
+    end,
+    ["was only touched"] = function(_, path)
+      yes(vim.uv.fs_utime(path, 1, 1))
+    end,
+    ["only changed its permissions"] = function(_, path)
+      vim.fn.setfperm(path, "rw-r-----")
+    end,
+    ["was replaced by an identical one"] = function(_, path)
+      H.write_file(path .. ".new", H.read_file(path))
+      yes(vim.uv.fs_rename(path .. ".new", path))
+    end,
+    ["was opened through a symlink"] = function(_, path)
+      yes(vim.uv.fs_symlink(path, path .. ".link.yml"))
+      vim.cmd("silent edit " .. vim.fn.fnameescape(path .. ".link.yml"))
+    end,
+    ["has CRLF line endings"] = function(_, path)
+      H.write_file(path, (H.read_file(path):gsub("\n", "\r\n")))
+      vim.cmd("silent edit")
+      eq(vim.bo.fileformat, "dos", "precondition")
+    end,
+    ["has no final newline"] = function(_, path)
+      H.write_file(path, (H.read_file(path):gsub("\n$", "")))
+      vim.cmd("silent edit")
+      no(vim.bo.endofline, "precondition")
+    end,
+    ["was given its final newline by a save"] = function(_, path)
+      H.write_file(path, (H.read_file(path):gsub("\n$", "")))
+      vim.cmd("silent edit")
+      vim.cmd("silent write")
+      eq(H.read_file(path):sub(-1), "\n", "precondition")
+    end,
+    ["was given its final CRLF by a save"] = function(_, path)
+      H.write_file(path, (H.read_file(path):gsub("\n", "\r\n"):gsub("\r\n$", "")))
+      vim.cmd("silent edit ++ff=dos")
+      vim.cmd("silent write")
+      eq(H.read_file(path):sub(-2), "\r\n", "precondition")
+    end,
+    ["does not exist yet"] = function(buf, path)
+      local lines = H.lines(buf)
+      vim.cmd("silent edit " .. vim.fn.fnameescape(path .. ".new.yml"))
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+    end,
+  }
+
+  for _, scope in ipairs({ "whole", "inline" }) do
+    -- Only a whole file has to be left alone to be decrypted.
+    local modified = scope == "inline"
+    local label = scope .. " Decrypt" .. (modified and " with unsaved changes" or "")
+    for how, prepare in pairs(current) do
+      tests[label .. " saves without a bang when the file " .. how] = function()
+        local buf, path = open_vault(scope)
+        prepare(buf, path)
+        buf = vim.api.nvim_get_current_buf()
+        if modified then
+          modify(buf)
+        end
+        vim.fn.search("ANSIBLE_VAULT")
+        decrypt(buf)
+        vim.cmd("silent write")
+        no(vim.bo[buf].modified)
+        yes(H.read_file(vim.api.nvim_buf_get_name(buf)):find("old", 1, true), "the plaintext was saved")
+      end
+    end
+  end
+
+  tests["inline Decrypt saves a file in another encoding without a bang"] = function()
+    local buf, path = open_vault("inline")
+    H.write_file(path, "# caf\233\n" .. H.read_file(path))
+    vim.cmd("silent edit ++enc=latin1")
+    vim.cmd("normal! G")
+    decrypt(buf)
+    vim.cmd("silent write")
+    no(vim.bo[buf].modified)
+  end
+
+  tests["a value encrypted and decrypted again before a save needs no bang"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local buf, path = H.new_file_buffer(fake.dir, "vars.yml", { "password: old" })
+    vim.cmd("1VaultEncrypt")
+    H.wait_until(function()
+      return H.text(buf):find("ANSIBLE_VAULT", 1, true) ~= nil
+    end)
+    decrypt(buf)
+    vim.cmd("silent write")
+    eq(H.read_file(path), H.text(buf) .. "\n")
+  end
+
+  ---Decrypt and save in another Neovim, where the plugin's autocommands are not the
+  ---first ones. A plugin manager can load it when one of its commands is first
+  ---used, and a hook that was there before it can change the file or the buffer.
+  for name, case in pairs({
+    ["a plugin loaded after the file changed"] = { late = "outside", refused = "may have changed" },
+    ["a plugin loaded late"] = { late = "nothing" },
+    ["a plugin loaded after unsaved changes"] = { late = "modify", refused = "may have changed" },
+    ["a hook that changed the file it read"] = { hook = "BufReadPost", action = "outside", refused = "changed" },
+    ["a hook that changed the file it saved"] = { hook = "BufWritePost", action = "outside", refused = "changed" },
+    ["a hook that changed the text it read"] = { hook = "BufReadPost", action = "modify" },
+    ["a hook that hid its change to the text it read"] = { hook = "BufReadPost", action = "modify_unnoticed" },
+  }) do
+    tests["Decrypt gets along with " .. name] = function()
+      local fake = H.create_fake_vault()
+      local config = H.reset_config(fake)
+      local path = fake.dir .. "/vars.yml"
+      H.write_file(path, table.concat(H.inline("old"), "\n") .. "\n")
+
+      local job = vim.fn.jobstart(
+        { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE" },
+        { rpc = true }
+      )
+      local ok, result = pcall(
+        vim.rpcrequest,
+        job,
+        "nvim_exec_lua",
+        [[
+          local root, config, path, case = ...
+          vim.o.autoread = false
+          local actions = {
+            nothing = function() end,
+            modify = function()
+              vim.api.nvim_buf_set_lines(0, 0, 0, false, { "mine: 1" })
+            end,
+            modify_unnoticed = function()
+              vim.api.nvim_buf_set_lines(0, 0, 0, false, { "mine: 1" })
+              vim.bo.modified = false
+            end,
+            outside = function()
+              vim.fn.writefile({ "someone: else" }, path, "a")
+            end,
+          }
+          local function load()
+            vim.opt.runtimepath:prepend(root)
+            vim.cmd("runtime plugin/ansible-vault.lua")
+            require("ansible-vault").setup(config)
+          end
+
+          if case.hook then
+            vim.api.nvim_create_autocmd(case.hook, { once = true, callback = actions[case.action] })
+            load()
+          end
+          vim.cmd("silent edit " .. vim.fn.fnameescape(path))
+          if case.hook == "BufWritePost" then
+            vim.cmd("silent write")
+          end
+          if case.late then
+            actions[case.late]()
+            load()
+          end
+
+          vim.cmd("normal! G")
+          vim.cmd("VaultDecrypt")
+          vim.wait(5000, function()
+            return vim.fn.search("old", "nw") > 0
+          end, 10)
+          local saved, message = pcall(vim.cmd, "silent write")
+          return { saved = saved, message = tostring(message) }
+        ]],
+        { H.root, config, path, case }
+      )
+      vim.fn.jobstop(job)
+      yes(ok, result)
+      eq(result.saved, not case.refused, result.message)
+      if case.refused then
+        local expected = " " .. case.refused .. " on disk before it was decrypted; use :w!"
+        yes(result.message:find(expected, 1, true), result.message)
+        yes(H.read_file(path):find("ANSIBLE_VAULT", 1, true), "nothing may be written")
+      end
+    end
+  end
+
+  tests["a decrypted buffer is not written over something that is not a file"] = function()
+    local buf, path = open_vault("whole")
+    vim.fn.delete(path)
+    vim.fn.mkdir(path)
+    decrypt(buf)
+    for _, command in ipairs({ "silent write", "silent write!" }) do
+      local message = H.write_fails(command)
+      yes(message:find("is not a regular file", 1, true), message)
+    end
+    eq(vim.fn.isdirectory(path), 1)
+  end
+
   --- Closing and reopening a session --------------------------------------
 
   ---A session of one kind, and a way to run the command that opened it again.

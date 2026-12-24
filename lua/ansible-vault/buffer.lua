@@ -13,6 +13,7 @@
 ---this is named for what it does rather than looking like a plain getter.
 local M = {}
 
+local fs = require("ansible-vault.fs")
 local secure = require("ansible-vault.secure")
 local yaml = require("ansible-vault.yaml")
 
@@ -52,6 +53,134 @@ function M.bytes(buf)
   local eol = ({ dos = "\r\n", mac = "\r" })[vim.bo[buf].fileformat] or "\n"
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   return table.concat(lines, eol) .. (vim.bo[buf].endofline and eol or "")
+end
+
+---What the file of each buffer was when Neovim last read or wrote it: a digest of
+---its text, its signature, or both. The file is unchanged if either still matches.
+---
+---Neovim keeps a record like this for its own check before a write, but a decrypted
+---buffer is not written by Neovim, and nothing lets a plugin read that record.
+---@type table<integer, { name: string, digest?: string, signature?: table, reading?: boolean }>
+local seen = {}
+
+---Copying the text of a large buffer would be noticed each time one is opened.
+local MAX_DIGEST_SIZE = 1024 * 1024
+
+---@param data string
+---@return string
+local function digest(data)
+  -- With 'fixendofline' a save adds a final newline that the buffer does not show.
+  if data:sub(-1) ~= "\n" then
+    data = data .. (data:find("\r\n", 1, true) and "\r\n" or "\n")
+  end
+  return vim.fn.sha256(data)
+end
+
+---Remember the file a buffer was just read from or written to.
+---
+---The digest is of the buffer's text, not of the file: by now a hook such as a
+---formatter may have written the file again. It also tells a file that was only
+---touched from one that changed. The signature is for what cannot be compared as
+---text, such as a buffer that a hook changed, and for files without a vault, which
+---are not worth a digest.
+---@param buf integer
+---@param signature? table
+function M.remember_file(buf, signature)
+  -- A hook changed the text already, so it is no longer what the file has.
+  if vim.bo[buf].modified then
+    return
+  end
+
+  local encoding = vim.bo[buf].fileencoding
+  local size = vim.api.nvim_buf_get_offset(buf, vim.api.nvim_buf_line_count(buf))
+  local sum
+  if (encoding == "" or encoding == "utf-8") and not vim.bo[buf].bomb and size <= MAX_DIGEST_SIZE then
+    local text = M.bytes(buf)
+    sum = text:find("$ANSIBLE_VAULT;", 1, true) and digest(text)
+  end
+  if sum or signature then
+    seen[buf] = { name = vim.api.nvim_buf_get_name(buf), digest = sum or nil, signature = signature }
+  end
+end
+
+local group = vim.api.nvim_create_augroup("ansible_vault_seen_files", { clear = true })
+vim.api.nvim_create_autocmd("BufReadPre", {
+  group = group,
+  desc = "Remember the file an Ansible Vault command may find changed",
+  callback = function(event)
+    local name = vim.api.nvim_buf_get_name(event.buf)
+    seen[event.buf] = { name = name, signature = fs.signature(name), reading = true }
+  end,
+})
+vim.api.nvim_create_autocmd("BufReadPost", {
+  group = group,
+  desc = "Remember the file an Ansible Vault command may find changed",
+  callback = function(event)
+    -- Plugins repeat this event for buffers that are already open. Only a real
+    -- read has `BufReadPre` before it.
+    local known = seen[event.buf]
+    if not known or known.reading then
+      M.remember_file(event.buf, known and known.signature)
+    end
+  end,
+})
+vim.api.nvim_create_autocmd("BufWritePost", {
+  group = group,
+  desc = "Remember the file an Ansible Vault command may find changed",
+  callback = function(event)
+    -- `:w {other}` says nothing about the buffer's own file. That file can still
+    -- go by two names here, when it was opened through a link to its directory.
+    local written, own = fs.signature(event.match), fs.signature(vim.api.nvim_buf_get_name(event.buf))
+    if not written or not own or written.path ~= own.path then
+      return
+    end
+    M.remember_file(event.buf, written)
+    -- A hook may have changed the file since the write. Not so for a read, where
+    -- the signature is from before it.
+    local known = seen[event.buf]
+    if known and known.digest then
+      known.signature = nil
+    end
+  end,
+})
+vim.api.nvim_create_autocmd("BufWipeout", {
+  group = group,
+  desc = "Forget the file of a buffer that is gone",
+  callback = function(event)
+    seen[event.buf] = nil
+  end,
+})
+
+---Snapshot a buffer's file, and tell whether the buffer is still based on it.
+---
+---Has to run before decrypted text replaces what was read from the file. A file
+---that is gone is no conflict: saving overwrites nobody's work.
+---@param buf integer
+---@return table|nil signature
+---@return "changed"|"may have changed"|nil conflict
+---@return string|nil err
+function M.file_state(buf)
+  local name = M.is_valid(buf) and vim.api.nvim_buf_get_name(buf) or ""
+  if name == "" then
+    return nil
+  end
+
+  -- First, so that a change made while this compares is found by the next check.
+  local signature, err = fs.signature(name)
+  if not signature then
+    return nil, nil, err
+  end
+
+  local data = fs.read_file(signature.path) or ""
+  if not vim.bo[buf].modified and data == M.bytes(buf) then
+    return signature
+  end
+  local known = seen[buf]
+  if not known or known.name ~= name then
+    return signature, "may have changed"
+  end
+  local same = known.digest == digest(data) or fs.same_signature(known.signature, signature)
+  return signature, not same and "changed" or nil
 end
 
 ---Split raw bytes into buffer lines, reporting how they ended.

@@ -35,6 +35,7 @@ local secure = require("ansible-vault.secure")
 ---@field context? { file_path?: string, header_label?: string }
 ---@field target? string Path this session writes to, for the fixed-target kinds
 ---@field signature? table Baseline for detecting outside changes to `target`
+---@field conflict? string How `target` differed from the buffer before that baseline
 ---@field epoch? integer Owned by this module; advanced on write and teardown
 ---@field writing? boolean Whether the BufWriteCmd handler is running
 ---@field autocmds? integer[] Installed by manage
@@ -398,6 +399,10 @@ local function write_plaintext(session, path, bang)
     return false, target_err
   end
   if own and path == session.target then
+    if session.conflict and not bang then
+      return false,
+        string.format("%s %s on disk before it was decrypted; use :w! to overwrite it anyway", path, session.conflict)
+    end
     if not bang and not fs.same_signature(session.signature, current) then
       return false, path .. " changed on disk since it was decrypted; use :w! to overwrite it anyway"
     end
@@ -427,7 +432,7 @@ local function write_plaintext(session, path, bang)
       pcall(vim.api.nvim_buf_set_name, buf, path)
     end
     session.target = path
-    session.signature = fs.signature(path)
+    session.signature, session.conflict = fs.signature(path), nil
     -- Only the buffer's own file being saved means the buffer is saved. `:w
     -- {other}` copies the text elsewhere and leaves this buffer unsaved.
     if buffer.is_valid(buf) then
@@ -445,8 +450,10 @@ end
 ---The buffer stays managed afterwards: writing it out does not make the remaining
 ---decrypted content in it any less decrypted.
 ---@param buf integer
+---@param signature? table From `buffer.file_state`, before the plaintext went in
+---@param conflict? string From `buffer.file_state` as well
 ---@return boolean secured
-function M.enter(buf)
+function M.enter(buf, signature, conflict)
   if not buffer.is_valid(buf) then
     return false
   end
@@ -465,7 +472,8 @@ function M.enter(buf)
     buf = buf,
     kind = "plaintext",
     target = target,
-    signature = target and fs.signature(target) or nil,
+    signature = signature,
+    conflict = conflict,
     write = write_plaintext,
   })
 

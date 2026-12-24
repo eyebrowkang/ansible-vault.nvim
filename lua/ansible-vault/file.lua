@@ -98,9 +98,10 @@ function M.decrypt(target, opts)
         return
       end
 
+      local signature, conflict = buffer.file_state(target)
       -- `replace_lines` hardens the buffer before the plaintext lands in it.
       if buffer.replace_lines(target, tick, output, "Buffer decrypted successfully") then
-        plaintext.enter(target)
+        plaintext.enter(target, signature, conflict)
       end
     end, opts, creds)
   end, opts, context)

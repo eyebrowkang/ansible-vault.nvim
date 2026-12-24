@@ -359,6 +359,7 @@ function M.decrypt_region(buf, region, opts)
       local blank_width, indent = following_lines(buf, region.end_row)
       local replacement = yaml.format_plaintext(output, parsed, last_eol, blank_width, indent)
 
+      local signature, conflict = buffer.file_state(buf)
       -- Hardened before the plaintext is spliced in, so it never reaches the swap
       -- file this buffer would otherwise keep. Clearing the undo history is part
       -- of the same rule: an undone decrypt must not leave the value recoverable
@@ -369,7 +370,7 @@ function M.decrypt_region(buf, region, opts)
         return
       end
 
-      plaintext.enter(buf)
+      plaintext.enter(buf, signature, conflict)
       vim.notify(string.format("%s decrypted in place", parsed.var_name or "Value"), vim.log.levels.INFO)
     end, opts, creds)
   end, opts, context)
