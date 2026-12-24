@@ -1078,7 +1078,8 @@ end
 ---
 ---Nothing is created on disk until the first `:w`, and that write is ciphertext.
 ---A buffer already visiting the path is left alone rather than emptied: the point
----is a new file, not a blank slate over someone's work.
+---is a new file, not a blank slate over someone's work. Running the command again
+---goes back to that buffer and saves it with the new command's settings.
 ---@param opts table
 function M.create(opts)
   local name = opts and opts.positionals and opts.positionals[1]
@@ -1114,11 +1115,8 @@ function M.create(opts)
     return
   end
 
-  local scratch_name = SCHEME .. path
-  if resume_session(scratch_name, path, false) then
-    return
-  end
-
+  -- Before going back to an open buffer as well: a command that cannot be saved
+  -- must not replace the settings of one that can.
   local context = { file_path = path }
   local snapshot = session_settings(opts)
   if not snapshot then
@@ -1126,6 +1124,15 @@ function M.create(opts)
   end
   opts = { snapshot = snapshot }
   if refuse_unsavable("VaultCreate", opts, context) then
+    return
+  end
+
+  local scratch_name = SCHEME .. path
+  if resume_session(scratch_name, path, false) then
+    local session = plaintext.get(buffer_named(scratch_name))
+    if session and session.kind == "create" then
+      session.opts, session.context = opts, context
+    end
     return
   end
 

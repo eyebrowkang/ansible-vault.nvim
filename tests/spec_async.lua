@@ -2607,6 +2607,47 @@ end
     end
   end
 
+  tests["repeating VaultCreate keeps the text and uses the new command's settings"] = function()
+    local fake = H.create_fake_vault()
+    local dev = H.make_password_file(fake.dir, "dev-secret", "dev")
+    local prod = H.make_password_file(fake.dir, "prod-secret", "prod")
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev } })
+    local path = fake.dir .. "/new.yml"
+    local target = vim.fn.fnameescape(path)
+    vim.cmd("VaultCreate " .. target)
+    local scratch = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "draft" })
+    vim.fn.delete(dev)
+    H.write_fails()
+
+    H.command_fails("VaultCreate --encrypt-vault-id missing " .. target)
+    eq(vim.api.nvim_get_current_buf(), scratch)
+    eq(H.lines(scratch), { "draft" })
+    H.write_file(dev, "dev-secret\n")
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev, "prod@" .. prod } })
+    vim.cmd("enew")
+    H.command_fails("VaultCreate " .. target)
+    yes(H.notification_contains("Multiple vault IDs"), H.notification_text())
+
+    vim.cmd("VaultCreate --encrypt-vault-id prod " .. target)
+    eq(vim.api.nvim_get_current_buf(), scratch)
+    eq(H.lines(scratch), { "draft" })
+    save_and_close(scratch, "draft")
+    eq(H.read_file(path):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;prod")
+  end
+
+  tests["a refused VaultCreate leaves the open buffer with its first settings"] = function()
+    local fake = H.create_fake_vault()
+    local dev = H.make_password_file(fake.dir, "dev-secret", "dev")
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev } })
+    local path = fake.dir .. "/new.yml"
+    vim.cmd("VaultCreate " .. vim.fn.fnameescape(path))
+    local scratch = vim.api.nvim_get_current_buf()
+    H.command_fails("VaultCreate --encrypt-vault-id missing " .. vim.fn.fnameescape(path))
+    save_and_close(scratch, "draft")
+    eq(H.read_file(path):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;dev")
+  end
+
   for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt", "VaultCreate" }) do
     tests[command .. " refuses the project's only label when it is not ASCII"] = function()
       local fake = H.create_fake_vault()
