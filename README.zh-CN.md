@@ -115,8 +115,9 @@ service:
     second line
 ```
 
-这里应选中 `"private key"` 及其下两行。带引号的 key、缩进、列表项和值的内容会
-保留，包括有意义的空白和换行。标量的呈现格式可能变化，但值不变。
+这里应选中 `"private key"` 及其下两行。`|+` 块末尾的空行也属于值，要一起选中。
+带引号的 key、缩进、列表项和值的内容会保留，包括有意义的空白和换行。标量的呈现
+格式可能变化，但值不变，例如多行值解密后可能写成一行双引号字符串。
 
 要 View、Decrypt、Edit 或 Rekey 一个值，把光标放在 `!vault` block 内任意位置，
 或选中完整 block。没有 key 的 block（包括列表项）也支持这四个命令。
@@ -189,8 +190,9 @@ require("ansible-vault").setup({
 | `vault_ids` | `label@source` 或身份列表 | `nil` |
 | `encrypt_vault_id` | 用于加密的身份标签 | `nil`：复用适用的原有标签，否则由 Ansible 选择 |
 
-有多个标签时，设置 `encrypt_vault_id` 选择身份。未知配置项或错误的值类型会报错，
-且不改变当前配置。
+有多个标签时，设置 `encrypt_vault_id` 选择身份。标签请只用 ASCII 字符，不能包含
+`@`、逗号或分号，也不能以 `-` 开头；带非 ASCII 标签的文件，Ansible 可能无法解密。
+未知配置项、错误的值类型和空的凭据字符串会报错，且不改变当前配置。
 
 ### 3. 使用已有 Ansible 配置
 

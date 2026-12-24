@@ -103,11 +103,16 @@ content lines, not its parent: >yaml
         first line
         second line
 <
-Here, select `"private key"` and its two content lines. Encryption keeps the
-key and replaces only the value. Quoted keys, indentation, list prefixes and
-value content are preserved, including meaningful whitespace and newlines.
-Scalar presentation may change; decryption can use a literal block scalar
-for a multiline value. Select the complete result to encrypt it again.
+Here, select `"private key"` and its two content lines. In a `|+` block, blank
+lines after the content are part of the value; select them too. Encryption
+keeps the key and replaces only the value. Quoted keys, indentation, list
+prefixes and value content are preserved, including meaningful whitespace and
+newlines.
+
+Scalar presentation may change. A multiline value is decrypted to a literal
+block, or to one double-quoted line where the blank lines or comments below it
+would change the value of a block. Select the complete result to encrypt it
+again.
 
 Keyless `!vault` blocks, including list items, support Decrypt, View, Edit
 and Rekey. Other YAML entries are left unchanged.
@@ -371,7 +376,8 @@ setup(opts) ~
     })
 <
     Unknown keys and wrong value types are errors and leave the current
-    configuration unchanged.
+    configuration unchanged. So are empty strings in `password_files` and
+    `vault_ids`, and lists of them that are not numbered 1, 2, 3 and so on.
 
                                     *ansible-vault-config-ansible_vault_path*
 ansible_vault_path ~
@@ -487,6 +493,10 @@ VAULT ID LABELS
 A format 1.2 vault records its identity label in the header:
 
     $ANSIBLE_VAULT;1.2;AES256;prod
+
+A label cannot contain `@`, commas, semicolons or control characters, or start
+with `-`. Use ASCII only: ansible-core 2.21 can encrypt with a non-ASCII
+label, but then refuses to decrypt the result.
 
 For encryption, a command's `--encrypt-vault-id` overrides the setup value.
 Otherwise, the existing header label is reused when the selected credentials

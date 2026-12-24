@@ -125,9 +125,11 @@ service:
     second line
 ```
 
-Here, select `"private key"` and the two lines below it. Quoted keys, indentation,
-list items and value content are preserved, including meaningful whitespace and
-newlines. Scalar formatting may change while keeping the same value.
+Here, select `"private key"` and the two lines below it. In a `|+` block, select
+the blank lines at the end too. Quoted keys, indentation, list items and value
+content are preserved, including meaningful whitespace and newlines. Scalar
+formatting may change while keeping the same value: a multiline value can come
+back from Decrypt as one double-quoted line.
 
 To View, Decrypt, Edit or Rekey a value, put the cursor anywhere inside its
 `!vault` block, or select the complete block. Keyless blocks, including list
@@ -206,8 +208,11 @@ These are the four available settings, all optional:
 | `vault_ids` | `label@source` or a list of identities | `nil` |
 | `encrypt_vault_id` | Identity label to encrypt with | `nil`: reuse an applicable existing label, otherwise let Ansible choose |
 
-Choose `encrypt_vault_id` when multiple labels are available. Unknown settings
-and wrong value types are errors and leave the current configuration unchanged.
+Choose `encrypt_vault_id` when multiple labels are available. Use ASCII labels
+without `@`, commas or semicolons, and do not start them with `-`; Ansible may
+not decrypt a file with a non-ASCII label. Unknown settings, wrong value types
+and empty credential strings are errors and leave the current configuration
+unchanged.
 
 ### 3. Use your existing Ansible configuration
 
