@@ -20,6 +20,7 @@
 ---fails silently rather than loudly when it is forgotten.
 local M = {}
 
+local ansible_cfg = require("ansible-vault.ansible_cfg")
 local config = require("ansible-vault.config")
 local credentials = require("ansible-vault.credentials")
 local fs = require("ansible-vault.fs")
@@ -196,6 +197,14 @@ local function failure_message(action, exit_code, stderr, argv, creds)
   return string.format("ansible-vault %s failed: %s", action, summary)
 end
 
+---@param creds AnsibleVaultCredentials|nil
+---@return string
+function M.load_error(creds)
+  local label = creds and creds.encrypt_label
+  local source = label and string.format(" for vault ID '%s'", label) or ""
+  return "Could not load a vault password" .. source .. ". Check the password file or script and retry"
+end
+
 ---Spawn `ansible-vault` and hand the result to `callback`.
 ---
 ---`vim.system` enforces the timeout itself and reports exit code 124 when it
@@ -264,9 +273,7 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
           string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal)
         )
       elseif skipped and completed.code ~= 0 then
-        local label = creds and creds.encrypt_label
-        local source = label and string.format(" for vault ID '%s'", label) or ""
-        callback(false, "Could not load a vault password" .. source .. ". Check the password file or script and retry")
+        callback(false, M.load_error(creds))
       elseif completed.code == 0 then
         -- A successful write with a pinned label can only have skipped
         -- another label. Reads (including the old side of rekey) still warn.
@@ -288,6 +295,58 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   end
 
   return result
+end
+
+---Whether Ansible takes a password script for a client, by the rule of its
+---`script_is_client`: the dots a name starts with do not begin an extension.
+---@param source string
+---@return boolean
+local function is_password_client(source)
+  local name = vim.fs.basename(source):gsub("^%.+", ""):gsub("%.[^.]*$", "")
+  return vim.endswith(name, "-client")
+end
+
+---Turn one source into something `ansible-vault` can read by itself.
+---
+---Only a password script needs work. The child sees a config stripped of the
+---project's credentials, and it would run the script with that. So the script is
+---run here, once per operation even if it fails, with the project's own config,
+---and a helper repeats its answer. Password files stay for Ansible to read.
+---
+---As in Ansible, only a password client receives the vault id, and only when
+---there is one. Neither output stream is ever reported.
+---@param identity string `label@source`, or a bare source
+---@param creds AnsibleVaultCredentials
+---@param callback fun(identity: string|nil) The identity to pass on, or nil on failure
+function M.load_identity(identity, creds, callback)
+  local by_identity = creds.answers.by_identity
+  local label, source = ansible_cfg.split_vault_id(identity)
+  if by_identity[identity] ~= nil then
+    return callback(by_identity[identity] or nil)
+  end
+  if not credentials.is_password_script(source) then
+    return callback(identity)
+  end
+
+  local argv = { source }
+  if label and label ~= "" and is_password_client(source) then
+    vim.list_extend(argv, { "--vault-id", label })
+  end
+  local ok = pcall(
+    vim.system,
+    argv,
+    { cwd = creds.cwd, env = ansible_cfg.config_env(creds.plan.cfg), timeout = timeout() },
+    vim.schedule_wrap(function(completed)
+      local succeeded = completed.code == 0 and completed.signal == 0
+      local helper = succeeded and credentials.store_password(creds.answers, completed.stdout)
+      by_identity[identity] = helper and (label or "") .. "@" .. helper or false
+      callback(by_identity[identity] or nil)
+    end)
+  )
+  if not ok then
+    by_identity[identity] = false
+    callback(nil)
+  end
 end
 
 ---Run `ansible-vault` over content piped on stdin.

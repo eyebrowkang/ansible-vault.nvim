@@ -1118,11 +1118,11 @@ return function(H, tests)
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
-    local buf = H.new_file_buffer(root .. "/group_vars/prod", "vault.yml", { "plain: value" })
+    local buf = H.new_file_buffer(root .. "/group_vars/prod", "vault.yml", H.envelope("plain: value", "cfgsecret"))
 
-    vim.cmd("VaultEncrypt")
+    vim.cmd("VaultDecrypt")
     H.wait_until(function()
-      return H.encrypted(buf)
+      return H.text(buf) == "plain: value"
     end)
     -- Passing a flag on top of ansible.cfg is what makes ansible-vault fail with
     -- "The vault-ids default,default are available to encrypt".
@@ -1149,6 +1149,10 @@ return function(H, tests)
     H.wait_until(function()
       return H.encrypted(buf)
     end, "a project .ansible.cfg must be enough to encrypt with, as the health report claims")
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf) == "plain: value"
+    end)
     -- Ansible reads `ansible.cfg` from its working directory but `.ansible.cfg`
     -- only from $HOME, so running the child in the right directory is not enough.
     yes(H.log_has_line(fake.log, "ENV:ANSIBLE_CONFIG=" .. root .. "/.ansible.cfg"), "the child must be told the path")

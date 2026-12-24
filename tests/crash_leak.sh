@@ -396,7 +396,28 @@ vim.cmd("silent write")
 '
 expect_absent "the shortened file holds no plaintext" "$SECRET" "$WORK/vault.yml"
 
-# 13. An interactive password must not be written anywhere, and the helper script
+# 13. Killed while a password script still runs. The plaintext on screen was asked
+#     to be encrypted, so nothing may put it on disk any more: not a write, and
+#     not the swap file, which Neovim syncs by itself.
+for encrypt in VaultEncrypt 1VaultEncrypt; do
+  run_scenario "$encrypt, killed while the password script runs" '
+local script = WORK .. "/script"
+vim.fn.writefile({ "#!/bin/sh", "exec sleep 5" }, script)
+vim.fn.setfperm(script, "rwx------")
+require("ansible-vault").setup({ ansible_vault_path = "'"$VAULT_BIN"'", password_files = script })
+vim.fn.writefile({ "api_key: none" }, WORK .. "/plain.yml")
+vim.cmd("silent edit " .. WORK .. "/plain.yml")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "api_key: " .. SECRET })
+vim.cmd("'"$encrypt"'")
+for _, write in ipairs({ "write", "noautocmd write", "wall" }) do
+  pcall(vim.cmd, "silent " .. write)
+end
+assert(holds_secret(0), "the encryption must still be waiting")
+'
+  expect_absent "no write saved the plaintext meanwhile" "$SECRET" "$WORK/plain.yml"
+done
+
+# 14. An interactive password must not be written anywhere, and the helper script
 #     that carries it must contain no secret of its own.
 echo "  interactive password residue:"
 IWORK="$BASE/interactive"

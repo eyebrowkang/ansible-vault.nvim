@@ -1113,6 +1113,57 @@ for _, kind in ipairs({ "missing", "empty", "script", "multiple", "ambiguous", "
   end)
 end
 
+for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt" }) do
+  check("no write saves plaintext while a password script runs: " .. command, function()
+    local dir = temp_dir()
+    local script = dir .. "/slow"
+    write_file(script, "#!/bin/sh\nsleep 0.5\necho secret\n")
+    vim.fn.setfperm(script, "rwx------")
+    reset({ password_files = script })
+    local path = dir .. "/vars.yml"
+    write_file(path, "token: old\n")
+    local buf = open_file(path)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "token: PRIVATE" })
+    vim.cmd("split")
+    vim.cmd(command)
+    for _, write in ipairs({ "write", "wall", "wq" }) do
+      assert_true(not pcall(vim.cmd, "silent " .. write), ":" .. write .. " must be refused")
+      assert_eq(read_file(path), "token: old\n", ":" .. write)
+    end
+    wait_until(function()
+      return table.concat(lines(buf), "\n"):find("$ANSIBLE_VAULT;", 1, true) ~= nil
+    end)
+    vim.cmd("silent wq")
+    local result = command == "VaultEncrypt" and path or extract_envelope(buf, dir)
+    assert_true(not read_file(path):find("PRIVATE", 1, true))
+    assert_true(select(1, opens_with(password_file(dir, "pass", "secret"), result)))
+  end)
+end
+
+---Ansible runs the same script itself here, so the two have to agree on which
+---names make it a client.
+for _, name in ipairs({ "vault-client", "vault-client.py", ".vault-client", ".vault-client.sh", "a.b/vault-client" }) do
+  check("a password script gets its vault id when Ansible would pass it: " .. name, function()
+    local dir = temp_dir()
+    local script = dir .. "/" .. name
+    vim.fn.mkdir(vim.fs.dirname(script), "p")
+    write_file(script, '#!/bin/sh\n[ "$*" = "--vault-id prod" ] && echo client || echo plain\n')
+    vim.fn.setfperm(script, "rwx------")
+    reset({ vault_ids = "prod@" .. script })
+    local path = dir .. "/vars.yml"
+    write_file(path, "token: keep\n")
+    local buf = open_file(path)
+    vim.cmd("VaultEncrypt")
+    wait_until(function()
+      return lines(buf)[1] == "$ANSIBLE_VAULT;1.2;AES256;prod"
+    end)
+    vim.cmd("silent write")
+    local native = run_vault({ "decrypt", "--vault-id", "prod@" .. script, "--output", "-", path })
+    assert_eq({ native.code, native.stdout }, { 0, "token: keep\n" }, native.stderr)
+    assert_true(select(1, opens_with(password_file(dir, "pass", "client"), path)))
+  end)
+end
+
 check("a selected project label cannot fall back to another file with the same label", function()
   local dir = temp_dir()
   password_file(dir, "other", "other-secret")
@@ -1276,7 +1327,7 @@ check("credential failure when saving Edit leaves the original and the edit inta
   local scratch = vim.api.nvim_get_current_buf()
   vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
   local ok, err = pcall(vim.cmd, "silent write")
-  assert_true(not ok and tostring(err):find("password", 1, true), tostring(err))
+  assert_true(not ok and tostring(err):find("nothing was written", 1, true), tostring(err))
   assert_eq(read_file(path), original)
   assert_eq(lines(scratch), { "edited" })
   assert_true(vim.bo[scratch].modified)

@@ -61,8 +61,12 @@ function M.encrypt(target, opts)
     if not creds then
       return finish(false)
     end
-    local args = op.with_encrypt_vault_id(creds.args, opts, creds, context)
-    cli.run("encrypt", content, args, finish, opts, creds)
+    op.load(creds, function(err)
+      if err then
+        return finish(false, err)
+      end
+      cli.run("encrypt", content, creds.args, finish, opts, creds)
+    end)
   end, opts, context, "encrypt")
 end
 

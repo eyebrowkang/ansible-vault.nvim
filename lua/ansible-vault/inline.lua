@@ -290,10 +290,15 @@ function M.encrypt_region(buf, region, opts)
     if not creds then
       return finish(false)
     end
-    local args = op.with_encrypt_vault_id(creds.args, opts, creds, context)
-    table.insert(args, "--stdin-name")
-    table.insert(args, parsed.var_name or "encrypted_string")
-    cli.run("encrypt_string", parsed.content, args, finish, opts, creds)
+    op.load(creds, function(err)
+      if err then
+        return finish(false, err)
+      end
+      local args = vim.deepcopy(creds.args)
+      table.insert(args, "--stdin-name")
+      table.insert(args, parsed.var_name or "encrypted_string")
+      cli.run("encrypt_string", parsed.content, args, finish, opts, creds)
+    end)
   end, opts, context, "encrypt")
 end
 
@@ -399,10 +404,6 @@ end
 ---The second stage runs under credentials built for the *new* identity alone.
 ---Reusing the old ones would let an `ansible.cfg` entry with the same label win
 ---the lookup and silently re-encrypt with the old password.
----
----The program and the directory are settled before the first stage, because
----`:cd` or a new PATH in between would hand the plaintext to another program, or
----have it read another `ansible.cfg`.
 ---@param buf integer
 ---@param region AnsibleVaultRegion
 ---@param opts? table
@@ -430,12 +431,6 @@ function M.rekey_region(buf, region, opts)
   end
 
   local planned_tick = buffer.changedtick(buf)
-  local cwd = vim.fn.getcwd()
-  local executable, executable_err = cli.executable(opts)
-  if not executable then
-    vim.notify("VaultRekey: " .. executable_err, vim.log.levels.ERROR)
-    return
-  end
 
   op.credentials(function(creds)
     if not creds then
@@ -446,10 +441,7 @@ function M.rekey_region(buf, region, opts)
       return
     end
 
-    for _, stage in ipairs({ creds, new_creds }) do
-      stage.executable = executable
-      stage.cwd = stage.cwd or cwd
-    end
+    new_creds.executable, new_creds.cwd = creds.executable, creds.cwd
 
     cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)
       if not ok then

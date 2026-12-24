@@ -319,16 +319,8 @@ local function write_session(session, path, bang)
   end
 
   local handle
-  op.credentials(function(creds)
-    if not current() then
-      return
-    end
-    if not creds then
-      settle(false, "no vault credentials were available; nothing was written")
-      return
-    end
-
-    local args = op.with_encrypt_vault_id(creds.args, session.opts, creds, session.context)
+  local function encrypt(creds)
+    local args = vim.deepcopy(creds.args)
     if session.stdin_name then
       table.insert(args, "--stdin-name")
       table.insert(args, session.stdin_name)
@@ -348,9 +340,27 @@ local function write_session(session, path, bang)
       end
       settle(session.publish(session, output, bang))
     end, session.opts, creds)
+  end
+
+  local sources = 0
+  op.credentials(function(creds)
+    if not creds then
+      return settle(false, "the vault write could not start; nothing was written")
+    end
+    sources = #creds.identities
+    op.load(creds, function(load_err)
+      if not current() then
+        return
+      end
+      if load_err then
+        return settle(false, "nothing was written: " .. load_err)
+      end
+      encrypt(creds)
+    end)
   end, session.opts, session.context, session.kind == "create" and "encrypt" or "save")
 
-  local finished = vim.wait(wait_budget(), function()
+  -- Each source can be a script, which runs before the encryption does.
+  local finished = vim.wait(wait_budget() * (sources + 1), function()
     return done
   end, 20)
 

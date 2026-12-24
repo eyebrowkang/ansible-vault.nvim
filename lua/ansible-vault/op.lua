@@ -8,16 +8,61 @@
 ---the effective configuration through to it.
 local M = {}
 
+local cli = require("ansible-vault.cli")
 local config = require("ansible-vault.config")
 local credentials = require("ansible-vault.credentials")
 
+---Load the source a write encrypts with, which completes `args`.
+---
+---This can take as long as a password script does, so a buffer with plaintext in
+---it has to be protected before. As in Ansible, a source that was only there to
+---open the selected one may fail.
+---@param creds AnsibleVaultCredentials
+---@param callback fun(err: string|nil)
+function M.load(creds, callback)
+  local loaded = {}
+  local function load(index)
+    cli.load_identity(creds.identities[index], creds, function(identity)
+      if identity then
+        table.insert(loaded, identity)
+      end
+      if index < #creds.identities then
+        return load(index + 1)
+      end
+      if not identity then
+        return callback(cli.load_error(creds))
+      end
+      creds.loaded, creds.args = loaded, credentials.write_flags(creds, loaded)
+      callback(nil)
+    end)
+  end
+  load(1)
+end
+
 ---Resolve credentials for an operation, prompting only if nothing supplies them.
----@param callback fun(creds: AnsibleVaultCredentials|nil)
+---
+---`callback` runs before this returns: it runs no script, which `M.load` does for
+---a write. The program and the directory are settled here too, because `:cd`,
+---`setup()` or a new PATH while a script runs would hand the plaintext to another
+---program, or have it read another `ansible.cfg`.
+---@param callback fun(creds: AnsibleVaultCredentials|nil) nil once the failure is reported
 ---@param opts? table
 ---@param context? { file_path?: string, header_label?: string }
 ---@param action? "encrypt"|"save"|"rekey"
 function M.credentials(callback, opts, context, action)
-  credentials.resolve(config.effective(opts), context or {}, callback, action)
+  local executable, err = cli.executable(opts)
+  if not executable then
+    vim.notify(err, vim.log.levels.ERROR)
+    return callback(nil)
+  end
+
+  local cwd = vim.uv.cwd()
+  credentials.resolve(config.effective(opts), context or {}, function(creds)
+    if creds then
+      creds.executable, creds.cwd = executable, creds.cwd or cwd
+    end
+    callback(creds)
+  end, action)
 end
 
 ---Credentials that encrypt with a rekey's target identity and nothing else.
@@ -30,39 +75,6 @@ end
 ---@return AnsibleVaultCredentials|nil creds, string|nil err
 function M.new_credentials(opts, context)
   return credentials.new_credentials(config.effective(opts), context or {})
-end
-
----Append `--encrypt-vault-id` when a specific identity must be named: because the
----user configured one, because the file's own 1.2 header records one that would
----otherwise be lost, or because Ansible's config contributes a second identity and
----leaving the choice implicit is an error.
----
----Correct for `encrypt` and `encrypt_string`, whose secret pool is built from the
----ids actually passed to them. NOT correct for `rekey` — see
----`credentials.rekey_args`.
----@param args string[]
----@param opts? table
----@param creds? AnsibleVaultCredentials
----@param context? table
----@return string[]
-function M.with_encrypt_vault_id(args, opts, creds, context)
-  local effective = config.effective(opts)
-  local result = vim.deepcopy(args or {})
-
-  local label
-  if creds and creds.plan then
-    -- Pin the resolved label even when earlier identities are needed to
-    -- unlock its password file and only one of those identities loads.
-    label = creds.encrypt_label or credentials.encrypt_label(effective, creds.plan, context)
-  elseif config.is_nonempty_string(effective.encrypt_vault_id) then
-    label = effective.encrypt_vault_id
-  end
-
-  if config.is_nonempty_string(label) then
-    table.insert(result, "--encrypt-vault-id")
-    table.insert(result, label)
-  end
-  return result
 end
 
 return M

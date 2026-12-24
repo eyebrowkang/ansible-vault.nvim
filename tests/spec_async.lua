@@ -11,6 +11,7 @@ return function(H, tests)
   local eq, yes, no = H.assert_eq, H.assert_true, H.assert_false
 
   local cli = require("ansible-vault.cli")
+  local vault = require("ansible-vault")
 
   local function slow(seconds, action)
     vim.env.FAKE_VAULT_SLEEP = tostring(seconds)
@@ -424,7 +425,7 @@ return function(H, tests)
 
   --- Saving while the encryption is still running --------------------------
 
-  ---Keep ansible-vault from finishing until `open_gate`.
+  ---Keep ansible-vault, or a `waiting_script`, from finishing until `open_gate`.
   ---Unlike a fixed delay, that is neither too short on a busy machine nor waste.
   local function close_gate()
     vim.env.FAKE_VAULT_GATE = vim.fn.tempname()
@@ -433,6 +434,18 @@ return function(H, tests)
   ---@param gate? string An earlier value of $FAKE_VAULT_GATE
   local function open_gate(gate)
     H.write_file(gate or vim.env.FAKE_VAULT_GATE, "")
+  end
+
+  ---A password file that is a script, which waits for the same gate.
+  local function waiting_script(dir)
+    local script = dir .. "/slow-pass"
+    H.write_file(
+      script,
+      '#!/bin/sh\ni=0\nwhile [ -n "$FAKE_VAULT_GATE" ] && [ ! -e "$FAKE_VAULT_GATE" ] && [ $i -lt 500 ]; do\n'
+        .. '  sleep 0.02; i=$((i + 1))\ndone\n[ -z "$FAKE_VAULT_FAIL" ] && echo secret\n'
+    )
+    vim.fn.setfperm(script, "rwx------")
+    return script
   end
 
   ---Headless Neovim keeps no swap file unless it is told to.
@@ -447,7 +460,8 @@ return function(H, tests)
   ---Open a file and leave it with an unsaved secret, ready for an Encrypt that
   ---does not finish before `open_gate`.
   ---@param scope "whole"|"range"|"decrypted"
-  local function encrypting_fixture(scope)
+  ---@param waits_for "ansible-vault"|"password script" What is slow
+  local function encrypting_fixture(scope, waits_for)
     enable_swap_and_undo()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
@@ -461,6 +475,9 @@ return function(H, tests)
       end)
     end
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: secret" })
+    if waits_for == "password script" then
+      H.reset_config(fake, { password_files = waiting_script(fake.dir) })
+    end
     close_gate()
     return buf, path
   end
@@ -486,12 +503,20 @@ return function(H, tests)
     eq(vim.fn.swapname(buf) ~= "", expected)
   end
 
-  for _, scope in ipairs({ "whole", "range", "decrypted" }) do
+  for _, case in ipairs({
+    { "whole", "ansible-vault" },
+    { "range", "ansible-vault" },
+    { "decrypted", "ansible-vault" },
+    { "whole", "password script" },
+    { "range", "password script" },
+    { "decrypted", "password script" },
+  }) do
+    local scope, waits_for = unpack(case)
     local encrypt = scope == "range" and "1VaultEncrypt" or "VaultEncrypt"
-    local suffix = " (" .. scope .. ")"
+    local suffix = " (" .. scope .. ", waiting for the " .. waits_for .. ")"
 
     tests["no write saves plaintext while Encrypt is running" .. suffix] = function()
-      local buf, path = encrypting_fixture(scope)
+      local buf, path = encrypting_fixture(scope, waits_for)
       vim.cmd(encrypt)
       assert_no_write_lands(path)
       local err = H.write_fails()
@@ -509,7 +534,7 @@ return function(H, tests)
     end
 
     tests["a failed Encrypt gives writing back" .. suffix] = function()
-      local buf, path = encrypting_fixture(scope)
+      local buf, path = encrypting_fixture(scope, waits_for)
       vim.cmd("silent write")
       vim.env.FAKE_VAULT_FAIL = "1"
       vim.cmd(encrypt)
@@ -524,12 +549,49 @@ return function(H, tests)
       vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "more: text" })
       vim.cmd("silent write")
       eq(H.read_file(path), "plain: secret\nmore: text\n")
+
+      vim.env.FAKE_VAULT_FAIL = nil
+      vim.cmd(encrypt)
+      H.wait_until(function()
+        return H.text(buf):find("$ANSIBLE_VAULT;", 1, true) ~= nil
+      end, "the same command must work once its cause is gone")
+    end
+
+    tests["Encrypt drops its result when the buffer changes meanwhile" .. suffix] = function()
+      local buf, path = encrypting_fixture(scope, waits_for)
+      vim.cmd(encrypt)
+      vim.api.nvim_buf_set_lines(buf, 0, 0, false, { "newer: text" })
+      open_gate()
+      H.wait_until(function()
+        return H.notification_contains("the buffer changed")
+      end)
+      eq(H.lines(buf), { "newer: text", "plain: secret" })
+      assert_swap_and_undo(buf, scope ~= "decrypted")
+      vim.cmd("silent write")
+      eq(H.read_file(path), "newer: text\nplain: secret\n", "writing must be allowed again")
+    end
+
+    tests["Encrypt survives its buffer being closed meanwhile" .. suffix] = function()
+      local buf, path = encrypting_fixture(scope, waits_for)
+      local before = H.read_file(path)
+      vim.cmd(encrypt)
+      vim.cmd("bwipeout!")
+      open_gate()
+      H.wait_until(function()
+        return H.notification_contains("no longer exists")
+      end)
+      no(vim.api.nvim_buf_is_valid(buf))
+      eq(H.read_file(path), before)
+      H.open_file(path)
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "opened: again" })
+      vim.cmd("silent write")
+      eq(H.read_file(path), "opened: again\n")
     end
 
     ---In a child, because a quit that is wrongly accepted ends Neovim. The file is
     ---unchanged on purpose: Neovim quits an unmodified buffer even after its write
     ---was refused, and `:x` does not try to write one at all.
-    for _, command in ipairs({ "wq", "x", "wqa" }) do
+    for _, command in ipairs(waits_for == "ansible-vault" and { "wq", "x", "wqa" } or { "wq" }) do
       tests[":" .. command .. " right after Encrypt does not quit with plaintext" .. suffix] = function()
         local fake = H.create_fake_vault()
         H.reset_config(fake)
@@ -551,7 +613,7 @@ end
 ]],
             H.root,
             fake.path,
-            H.make_password_file(fake.dir)
+            waits_for == "password script" and waiting_script(fake.dir) or H.make_password_file(fake.dir)
           )
         )
         close_gate()
@@ -574,7 +636,7 @@ end
   for _, scope in ipairs({ "whole", "range" }) do
     tests["an Encrypt of a closed buffer leaves the next one of that file alone (" .. scope .. ")"] = function()
       local encrypt = scope == "range" and "1VaultEncrypt" or "VaultEncrypt"
-      local buf, path = encrypting_fixture(scope)
+      local buf, path = encrypting_fixture(scope, "ansible-vault")
       local first = vim.env.FAKE_VAULT_GATE
       vim.cmd(encrypt)
       vim.cmd("bdelete!")
@@ -655,6 +717,107 @@ end
       vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: newer" })
       vim.cmd("silent write")
       eq(H.read_file(path), "plain: newer\n")
+    end
+  end
+
+  for _, command in ipairs({ "VaultEdit", "VaultCreate" }) do
+    tests["no write of " .. command .. " saves plaintext while its password script runs"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local dir = H.temp_dir()
+      local source, path = H.new_file_buffer(dir, "vault.yml", H.envelope("plain: old\n"))
+      if command == "VaultCreate" then
+        path = dir .. "/new.yml"
+        command = command .. " " .. vim.fn.fnameescape(path)
+      end
+      H.reset_config(fake, { password_files = waiting_script(fake.dir) })
+      local scratch = H.open_scratch(command, source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: PRIVATE" })
+      close_gate()
+      local before, during, tried = vim.fn.filereadable(path) == 1 and H.read_file(path), nil, 0
+      vim.defer_fn(function()
+        for _, write in ipairs({ "write", "noautocmd write", "wall" }) do
+          tried = tried + (pcall(vim.cmd, "silent " .. write) and 0 or 1)
+        end
+        during = vim.fn.filereadable(path) == 1 and H.read_file(path)
+        open_gate()
+      end, 50)
+      vim.cmd("silent write")
+      eq(tried, 3, "every write during the save must be refused")
+      eq(during, before, "nothing may reach the file before its ciphertext")
+      eq(H.grep_under(dir, "PRIVATE"), {})
+      yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))
+    end
+  end
+
+  ---Ansible asks `os.path.splitext`, for which the dots a name starts with do not
+  ---begin an extension.
+  for name, is_client in pairs({
+    ["vault-client"] = true,
+    ["vault-client.py"] = true,
+    [".vault-client"] = true,
+    [".vault-client.sh"] = true,
+    ["..vault-client"] = true,
+    ["dir.d/vault-client"] = true,
+    ["dir.d/.vault-client"] = true,
+    ["vault-client.d/pass"] = false,
+    ["vault-client.tar.gz"] = false,
+    [".vault-clients"] = false,
+  }) do
+    tests["a password script is a client by its name: " .. name] = function()
+      local fake = H.create_fake_vault()
+      local script = fake.dir .. "/" .. name
+      vim.fn.mkdir(vim.fs.dirname(script), "p")
+      H.write_file(script, '#!/bin/sh\n[ "$*" = "--vault-id prod" ] && echo client || echo plain\n')
+      vim.fn.setfperm(script, "rwx------")
+      H.reset_config(fake, { password_files = false, vault_ids = "prod@" .. script })
+      local buf = H.new_buffer({ "token: value" })
+      vim.cmd("VaultEncrypt")
+      H.wait_until(function()
+        return H.encrypted(buf) or H.notified_error()
+      end)
+      local expected = H.make_password_file(fake.dir, is_client and "client" or "plain")
+      vim.cmd("VaultDecrypt --vault-id prod@" .. vim.fn.fnameescape(expected))
+      H.wait_until(function()
+        return H.lines(buf)[1] == "token: value" or H.notified_error()
+      end)
+      eq(H.lines(buf)[1], "token: value", H.notification_text())
+    end
+  end
+
+  ---Waiting for a script leaves time to change directory or settings. The program
+  ---that is then started gets the password, and usually the plaintext as well.
+  for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt", "VaultEdit", "VaultRekey" }) do
+    for _, change in ipairs({ ":cd", "setup()" }) do
+      tests[command .. " keeps its program when " .. change .. " comes while a password script runs"] = function()
+        local fake, other = H.create_fake_vault(), H.create_fake_vault()
+        H.write_file(other.path, "#!/bin/sh\ntouch '" .. other.dir .. "/started'\nexit 1\n")
+        local script = waiting_script(fake.dir)
+        H.reset_config(fake, { ansible_vault_path = "./fake vault", password_files = script })
+        close_gate()
+        vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+        local input = { "plain: value" }
+        if command == "VaultEdit" then
+          input = H.envelope("plain: value\n")
+        elseif command == "VaultRekey" then
+          input = H.inline("value")
+        end
+        local source = H.new_file_buffer(H.temp_dir(), "vars.yml", input)
+        local before = H.text(source)
+
+        vim.cmd(command .. (command == "VaultRekey" and " --new-vault-password-file " .. script or ""))
+        if change == ":cd" then
+          vim.cmd("cd " .. vim.fn.fnameescape(other.dir))
+        else
+          vault.setup({ ansible_vault_path = other.path, password_files = script })
+        end
+        open_gate()
+        H.wait_until(function()
+          return H.text(source) ~= before or vim.api.nvim_get_current_buf() ~= source or H.notified_error()
+        end)
+        eq(vim.fn.filereadable(other.dir .. "/started"), 0, "another program was started")
+        no(H.notified_error(), H.notification_text())
+      end
     end
   end
 
@@ -1725,5 +1888,57 @@ end
     H.command_fails("VaultCreate new.yml")
     yes(H.notification_contains("ansible-vault executable not found"), H.notification_text())
     eq(vim.api.nvim_get_current_buf(), before, "a buffer that cannot be saved must not open")
+  end
+
+  local function config_script(dir, record)
+    local script = dir .. "/vault-pass"
+    H.write_file(
+      script,
+      "#!/bin/sh\n"
+        .. "printf '%s\\n' \"$ANSIBLE_CONFIG\" >> "
+        .. vim.fn.shellescape(record)
+        .. "\n"
+        .. "pwd >> "
+        .. vim.fn.shellescape(record)
+        .. "\n"
+        .. "user=$(sed -n 's/^username *= *//p' \"$ANSIBLE_CONFIG\" | head -n 1)\n"
+        .. "if [ \"$user\" = \"alice\" ]; then printf 'secret\\n'; else printf 'wrong\\n'; exit 1; fi\n"
+    )
+    vim.fn.setfperm(script, "rwx------")
+    return script
+  end
+
+  local function save_and_close(scratch, line)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { line })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+  end
+
+  for _, command in ipairs({ "VaultEncrypt", "VaultCreate" }) do
+    tests[command .. " runs the selected password script with the project ansible.cfg"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local root = H.make_project({
+        "[defaults]",
+        "vault_identity_list = dev@.vault_pass, prod@vault-pass",
+        "[vault]",
+        "username = alice",
+      })
+      config_script(root, fake.dir .. "/seen")
+      local buf = H.new_file_buffer(root, "plain.yml", { "token: value" })
+      if command == "VaultEncrypt" then
+        vim.cmd("VaultEncrypt --encrypt-vault-id prod")
+        H.wait_until(function()
+          return H.encrypted(buf) or H.notified_error()
+        end)
+        eq(H.lines(buf)[1], "$ANSIBLE_VAULT;1.2;AES256;prod")
+      else
+        vim.cmd("VaultCreate --encrypt-vault-id prod " .. vim.fn.fnameescape(root .. "/new.yml"))
+        save_and_close(vim.api.nvim_get_current_buf(), "created")
+        yes(H.read_file(root .. "/new.yml"):find("AES256;prod", 1, true) ~= nil)
+      end
+    end
   end
 end
