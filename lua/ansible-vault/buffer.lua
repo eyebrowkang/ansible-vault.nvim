@@ -66,6 +66,12 @@ local seen = {}
 ---Copying the text of a large buffer would be noticed each time one is opened.
 local MAX_DIGEST_SIZE = 1024 * 1024
 
+---@param buf integer
+---@return boolean
+local function is_small(buf)
+  return vim.api.nvim_buf_get_offset(buf, vim.api.nvim_buf_line_count(buf)) <= MAX_DIGEST_SIZE
+end
+
 ---@param data string
 ---@return string
 local function digest(data)
@@ -92,9 +98,8 @@ function M.remember_file(buf, signature)
   end
 
   local encoding = vim.bo[buf].fileencoding
-  local size = vim.api.nvim_buf_get_offset(buf, vim.api.nvim_buf_line_count(buf))
   local sum
-  if (encoding == "" or encoding == "utf-8") and not vim.bo[buf].bomb and size <= MAX_DIGEST_SIZE then
+  if (encoding == "" or encoding == "utf-8") and not vim.bo[buf].bomb and is_small(buf) then
     local text = M.bytes(buf)
     sum = text:find("$ANSIBLE_VAULT;", 1, true) and digest(text)
   end
@@ -181,6 +186,17 @@ function M.file_state(buf)
   end
   local same = known.digest == digest(data) or fs.same_signature(known.signature, signature)
   return signature, not same and "changed" or nil
+end
+
+-- A plugin manager can load the plugin just after Neovim read its first files. One
+-- that still has the text of its file is as good as read now.
+for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+  if vim.api.nvim_buf_is_loaded(buf) and is_small(buf) then
+    local signature, conflict = M.file_state(buf)
+    if signature and not conflict then
+      M.remember_file(buf, signature)
+    end
+  end
 end
 
 ---Split raw bytes into buffer lines, reporting how they ended.

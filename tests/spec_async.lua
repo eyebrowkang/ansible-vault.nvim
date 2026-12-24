@@ -2040,6 +2040,12 @@ end
     ["a plugin loaded after the file changed"] = { late = "outside", refused = "may have changed" },
     ["a plugin loaded late"] = { late = "nothing" },
     ["a plugin loaded after unsaved changes"] = { late = "modify", refused = "may have changed" },
+    ["a plugin loaded before unsaved changes"] = { late = "nothing", later = { "modify" } },
+    ["a plugin loaded before the file and the text changed"] = {
+      late = "nothing",
+      later = { "modify", "outside" },
+      refused = "changed",
+    },
     ["a hook that changed the file it read"] = { hook = "BufReadPost", action = "outside", refused = "changed" },
     ["a hook that changed the file it saved"] = { hook = "BufWritePost", action = "outside", refused = "changed" },
     ["a hook that changed the text it read"] = { hook = "BufReadPost", action = "modify" },
@@ -2092,6 +2098,9 @@ end
           if case.late then
             actions[case.late]()
             load()
+          end
+          for _, action in ipairs(case.later or {}) do
+            actions[action]()
           end
 
           vim.cmd("normal! G")
