@@ -184,27 +184,39 @@ function M.capture_context(buf)
   return context
 end
 
+local operations = 0
+
 ---Claim a buffer for one operation at a time.
+---
+---Each claim has an id of its own: `:bdelete` drops the claim with the other buffer
+---variables, and the number can then be reused while the old child still runs.
 ---@param buf integer
----@param operation string
----@return boolean
-function M.start_operation(buf, operation)
-  if vim.b[buf].ansible_vault_pending then
-    vim.notify(
-      string.format("Vault operation already running: %s", vim.b[buf].ansible_vault_pending),
-      vim.log.levels.WARN
-    )
-    return false
+---@param name string
+---@return integer|nil operation
+function M.start_operation(buf, name)
+  local pending = vim.b[buf].ansible_vault_pending
+  if pending then
+    vim.notify(string.format("Vault operation already running: %s", pending.name), vim.log.levels.WARN)
+    return nil
   end
 
-  vim.b[buf].ansible_vault_pending = operation
-  return true
+  operations = operations + 1
+  vim.b[buf].ansible_vault_pending = { id = operations, name = name }
+  return operations
 end
 
 ---@param buf integer
----@param operation string
+---@param operation integer
+---@return boolean
+function M.owns_operation(buf, operation)
+  local pending = M.is_valid(buf) and vim.b[buf].ansible_vault_pending
+  return pending and pending.id == operation or false
+end
+
+---@param buf integer
+---@param operation integer
 function M.finish_operation(buf, operation)
-  if M.is_valid(buf) and vim.b[buf].ansible_vault_pending == operation then
+  if M.owns_operation(buf, operation) then
     vim.b[buf].ansible_vault_pending = nil
   end
 end

@@ -424,9 +424,31 @@ return function(H, tests)
 
   --- Saving while the encryption is still running --------------------------
 
-  ---Open a file and leave it with an unsaved secret, ready for a slow Encrypt.
+  ---Keep ansible-vault from finishing until `open_gate`.
+  ---Unlike a fixed delay, that is neither too short on a busy machine nor waste.
+  local function close_gate()
+    vim.env.FAKE_VAULT_GATE = vim.fn.tempname()
+  end
+
+  ---@param gate? string An earlier value of $FAKE_VAULT_GATE
+  local function open_gate(gate)
+    H.write_file(gate or vim.env.FAKE_VAULT_GATE, "")
+  end
+
+  ---Headless Neovim keeps no swap file unless it is told to.
+  local function enable_swap_and_undo()
+    vim.o.updatecount = 200
+    vim.o.swapfile = true
+    vim.o.undofile = true
+    vim.o.directory = H.temp_dir()
+    vim.o.undodir = H.temp_dir()
+  end
+
+  ---Open a file and leave it with an unsaved secret, ready for an Encrypt that
+  ---does not finish before `open_gate`.
   ---@param scope "whole"|"range"|"decrypted"
   local function encrypting_fixture(scope)
+    enable_swap_and_undo()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
     local decrypted = scope == "decrypted"
@@ -439,28 +461,44 @@ return function(H, tests)
       end)
     end
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: secret" })
-    slow(0.4)
+    close_gate()
     return buf, path
+  end
+
+  ---Try every way of writing the current buffer, and check that none reaches the
+  ---disk. Neither may the swap file, which Neovim syncs without being asked.
+  local function assert_no_write_lands(path)
+    local before = H.read_file(path)
+    local other = vim.fs.dirname(path) .. "/other.yml"
+    local commands = { "write", "write!", "noautocmd write", "wall", "write %s", "1write %s", "write >> %s" }
+    for _, command in ipairs(commands) do
+      H.write_fails("silent " .. command:format(vim.fn.fnameescape(other)))
+      eq(H.read_file(path), before, ":" .. command .. " must leave the file alone")
+      eq(vim.fn.filereadable(other), 0, ":" .. command .. " must not create a plaintext copy")
+    end
+    vim.cmd("silent! preserve")
+    eq(H.grep_under(vim.o.directory, "secret"), {}, "the swap file must not hold the plaintext")
+  end
+
+  ---An ordinary buffer gets its files back, one with decrypted text stays protected.
+  local function assert_swap_and_undo(buf, expected)
+    eq({ vim.bo[buf].swapfile, vim.bo[buf].undofile }, { expected, expected })
+    eq(vim.fn.swapname(buf) ~= "", expected)
   end
 
   for _, scope in ipairs({ "whole", "range", "decrypted" }) do
     local encrypt = scope == "range" and "1VaultEncrypt" or "VaultEncrypt"
+    local suffix = " (" .. scope .. ")"
 
-    tests["no write saves plaintext while Encrypt is running (" .. scope .. ")"] = function()
+    tests["no write saves plaintext while Encrypt is running" .. suffix] = function()
       local buf, path = encrypting_fixture(scope)
-      local before = H.read_file(path)
-      local other = vim.fs.dirname(path) .. "/other.yml"
-      local commands = { "write", "write!", "noautocmd write", "wall", "write %s", "1write %s", "write >> %s" }
       vim.cmd(encrypt)
-      for _, command in ipairs(commands) do
-        H.write_fails("silent " .. command:format(vim.fn.fnameescape(other)))
-        eq(H.read_file(path), before, ":" .. command .. " must leave the file alone")
-        eq(vim.fn.filereadable(other), 0, ":" .. command .. " must not create a plaintext copy")
-      end
+      assert_no_write_lands(path)
       local err = H.write_fails()
       yes(err:find("still encrypting", 1, true), "the refusal must say why: " .. err)
       yes(vim.bo[buf].modified, "a refused write must leave the buffer unsaved")
 
+      open_gate()
       H.wait_until(function()
         return H.text(buf):find("$ANSIBLE_VAULT;", 1, true) ~= nil
       end)
@@ -470,16 +508,18 @@ return function(H, tests)
       no(vim.bo[buf].modified)
     end
 
-    tests["a failed Encrypt gives writing back (" .. scope .. ")"] = function()
+    tests["a failed Encrypt gives writing back" .. suffix] = function()
       local buf, path = encrypting_fixture(scope)
       vim.cmd("silent write")
       vim.env.FAKE_VAULT_FAIL = "1"
       vim.cmd(encrypt)
       H.write_fails()
+      open_gate()
       H.wait_until(function()
         return H.notification_contains("Encryption failed")
       end)
       no(vim.bo[buf].modified, "an unchanged buffer must not be left looking edited")
+      assert_swap_and_undo(buf, scope ~= "decrypted")
 
       vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "more: text" })
       vim.cmd("silent write")
@@ -490,7 +530,7 @@ return function(H, tests)
     ---unchanged on purpose: Neovim quits an unmodified buffer even after its write
     ---was refused, and `:x` does not try to write one at all.
     for _, command in ipairs({ "wq", "x", "wqa" }) do
-      tests[":" .. command .. " right after Encrypt does not quit with plaintext (" .. scope .. ")"] = function()
+      tests[":" .. command .. " right after Encrypt does not quit with plaintext" .. suffix] = function()
         local fake = H.create_fake_vault()
         H.reset_config(fake)
         local dir = H.temp_dir()
@@ -514,16 +554,107 @@ end
             H.make_password_file(fake.dir)
           )
         )
-        slow(0.4)
+        close_gate()
+        open_gate()
         local argv = { vim.v.progpath, "--headless", "-u", dir .. "/child.lua", "-i", "NONE", path }
         if scope == "decrypted" then
           vim.list_extend(argv, { "-c", "VaultDecrypt", "-c", "lua wait_for('secret')", "-c", "write" })
         end
-        vim.list_extend(argv, { "-c", encrypt, "-c", command, "-c", "lua wait_for('$ANSIBLE_VAULT;')", "-c", "wqa" })
+        vim.list_extend(argv, { "-c", "call delete($FAKE_VAULT_GATE)", "-c", encrypt, "-c", command })
+        vim.list_extend(argv, { "-c", "call writefile([], $FAKE_VAULT_GATE)" })
+        vim.list_extend(argv, { "-c", "lua wait_for('$ANSIBLE_VAULT;')", "-c", "wqa" })
         local result = vim.system(argv):wait(20000)
         eq(result.code, 0, result.stderr)
         yes(H.read_file(path):find("$ANSIBLE_VAULT;", 1, true), "the file must end up encrypted: " .. result.stderr)
       end
+    end
+  end
+
+  ---Neovim gives a file closed with `:bdelete` its old buffer number again.
+  for _, scope in ipairs({ "whole", "range" }) do
+    tests["an Encrypt of a closed buffer leaves the next one of that file alone (" .. scope .. ")"] = function()
+      local encrypt = scope == "range" and "1VaultEncrypt" or "VaultEncrypt"
+      local buf, path = encrypting_fixture(scope)
+      local first = vim.env.FAKE_VAULT_GATE
+      vim.cmd(encrypt)
+      vim.cmd("bdelete!")
+      eq(H.open_file(path), buf, "precondition: the buffer number is used again")
+      assert_swap_and_undo(buf, true)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: secret" })
+      close_gate()
+      vim.cmd(encrypt)
+
+      open_gate(first)
+      H.wait_until(function()
+        return H.notification_contains("result was not applied")
+      end)
+      assert_no_write_lands(path)
+      vim.cmd(encrypt)
+      yes(H.notification_contains("already running"), "the second operation must still hold the buffer")
+
+      open_gate()
+      H.wait_until(function()
+        return H.text(buf):find("$ANSIBLE_VAULT;", 1, true) ~= nil
+      end)
+      vim.cmd("silent write")
+      yes(H.read_file(path):find("$ANSIBLE_VAULT;", 1, true), "the ciphertext must be saved")
+      no(H.read_file(path):find("secret", 1, true) ~= nil)
+    end
+  end
+
+  ---Timers run while Neovim waits for a password, so an automatic save can come then.
+  for _, encrypt in ipairs({ "VaultEncrypt", "1VaultEncrypt" }) do
+    for _, answer in ipairs({ "secret", "" }) do
+      local outcome = answer == "" and "cancelled" or "answered"
+      tests[encrypt .. " keeps plaintext off the disk while it asks for a password, " .. outcome] = function()
+        enable_swap_and_undo()
+        local fake = H.create_fake_vault()
+        H.reset_config(fake, { password_files = false })
+        local buf, path = H.new_file_buffer(H.temp_dir(), "vars.yml", { "plain: old" })
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: secret" })
+        local refused, err
+        H.patch(vim.fn, "inputsecret", function()
+          refused, err = pcall(assert_no_write_lands, path)
+          return answer
+        end)
+        vim.cmd(encrypt)
+        yes(refused, err)
+        H.wait_until(function()
+          return H.text(buf):find("$ANSIBLE_VAULT;", 1, true) or H.notified_error()
+        end)
+        eq(H.text(buf):find("$ANSIBLE_VAULT;", 1, true) ~= nil, answer ~= "", H.notification_text())
+        if answer == "" then
+          assert_swap_and_undo(buf, true)
+        end
+        vim.cmd("silent write")
+        eq(H.read_file(path), H.text(buf) .. "\n", "writing must be allowed again")
+      end
+    end
+  end
+
+  for _, encrypt in ipairs({ "VaultEncrypt", "1VaultEncrypt" }) do
+    tests[encrypt .. " asks for nothing when the swap file cannot be turned off"] = function()
+      enable_swap_and_undo()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local buf, path = H.new_file_buffer(H.temp_dir(), "vars.yml", { "plain: old" })
+      local asked = false
+      H.patch(vim.fn, "inputsecret", function()
+        asked = true
+        return "secret"
+      end)
+      H.sabotage("OptionSet", {
+        pattern = "swapfile",
+        callback = function()
+          vim.bo.swapfile = true
+        end,
+      })
+      H.command_fails(encrypt)
+      yes(H.notification_contains("could not be secured"), H.notification_text())
+      no(asked, "no password may be asked for")
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: newer" })
+      vim.cmd("silent write")
+      eq(H.read_file(path), "plain: newer\n")
     end
   end
 

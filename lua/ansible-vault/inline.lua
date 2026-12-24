@@ -231,70 +231,68 @@ function M.encrypt_region(buf, region, opts)
   local planned_tick = buffer.changedtick(buf)
   local context = buffer.capture_context(buf)
 
-  op.credentials(function(creds)
-    if not creds then
+  local operation = buffer.start_operation(buf, "encrypt_string")
+  if not operation then
+    return
+  end
+
+  -- Before asking for a password: a timer can save the buffer during the prompt.
+  local finish = plaintext.refuse_writes_until(buf, operation, function(success, output, was_modified)
+    buffer.finish_operation(buf, operation)
+
+    if not success then
+      if output then
+        vim.notify("Encryption failed: " .. output, vim.log.levels.ERROR)
+      end
       return
     end
     if not buffer.is_valid(buf) then
-      vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
+      vim.notify("Vault operation finished, but the target buffer no longer exists", vim.log.levels.WARN)
       return
     end
     if buffer.changedtick(buf) ~= planned_tick then
-      vim.notify("Buffer changed before encryption started; nothing was encrypted", vim.log.levels.ERROR)
-      return
-    end
-    if not buffer.start_operation(buf, "encrypt_string") then
+      vim.notify("Vault operation finished, but the buffer changed; the result was not applied", vim.log.levels.ERROR)
       return
     end
 
+    local lines, format_err = yaml.format_vault(output, parsed, min_indent)
+    if not lines then
+      vim.notify("VaultEncrypt: " .. format_err, vim.log.levels.ERROR)
+      return
+    end
+
+    -- The undo history records whether the text it goes back to was saved.
+    if was_modified == false then
+      vim.bo[buf].modified = false
+    end
+
+    -- Encrypting replaces plaintext, so the plaintext becomes undo history.
+    -- Hardening first turns off this buffer's 'undofile' for good, which is
+    -- what stops the value the user just encrypted reaching an undo file on
+    -- their next `:w`. The undo history itself is kept: `:undo` bringing back
+    -- the value you just encrypted is the behaviour people expect, and it
+    -- never leaves memory.
+    local ok, err = secure.replace_plaintext(buf, function()
+      return replace_region(buf, region, lines)
+    end)
+    if not ok then
+      vim.notify("Failed to update the selection: " .. tostring(err), vim.log.levels.ERROR)
+      return
+    end
+
+    vim.notify("Value encrypted successfully", vim.log.levels.INFO)
+  end)
+  if not finish then
+    return
+  end
+
+  op.credentials(function(creds)
+    if not creds then
+      return finish(false)
+    end
     local args = op.with_encrypt_vault_id(creds.args, opts, creds, context)
     table.insert(args, "--stdin-name")
     table.insert(args, parsed.var_name or "encrypted_string")
-
-    local finish = plaintext.refuse_writes_until(buf, function(success, output, was_modified)
-      buffer.finish_operation(buf, "encrypt_string")
-
-      if not success then
-        vim.notify("Encryption failed: " .. output, vim.log.levels.ERROR)
-        return
-      end
-      if not buffer.is_valid(buf) then
-        vim.notify("Vault operation finished, but the target buffer no longer exists", vim.log.levels.WARN)
-        return
-      end
-      if buffer.changedtick(buf) ~= planned_tick then
-        vim.notify("Vault operation finished, but the buffer changed; the result was not applied", vim.log.levels.ERROR)
-        return
-      end
-
-      local lines, format_err = yaml.format_vault(output, parsed, min_indent)
-      if not lines then
-        vim.notify("VaultEncrypt: " .. format_err, vim.log.levels.ERROR)
-        return
-      end
-
-      -- The undo history records whether the text it goes back to was saved.
-      if was_modified == false then
-        vim.bo[buf].modified = false
-      end
-
-      -- Encrypting replaces plaintext, so the plaintext becomes undo history.
-      -- Hardening first turns off this buffer's 'undofile' for good, which is
-      -- what stops the value the user just encrypted reaching an undo file on
-      -- their next `:w`. The undo history itself is kept: `:undo` bringing back
-      -- the value you just encrypted is the behaviour people expect, and it
-      -- never leaves memory.
-      local ok, err = secure.replace_plaintext(buf, function()
-        return replace_region(buf, region, lines)
-      end)
-      if not ok then
-        vim.notify("Failed to update the selection: " .. tostring(err), vim.log.levels.ERROR)
-        return
-      end
-
-      vim.notify("Value encrypted successfully", vim.log.levels.INFO)
-    end)
-
     cli.run("encrypt_string", parsed.content, args, finish, opts, creds)
   end, opts, context, "encrypt")
 end
@@ -319,12 +317,13 @@ function M.decrypt_region(buf, region, opts)
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
       return
     end
-    if not buffer.start_operation(buf, "decrypt_string") then
+    local operation = buffer.start_operation(buf, "decrypt_string")
+    if not operation then
       return
     end
 
     cli.run("decrypt", parsed.vault_content, creds.args, function(success, output)
-      buffer.finish_operation(buf, "decrypt_string")
+      buffer.finish_operation(buf, operation)
 
       if not success then
         vim.notify("Decryption failed: " .. output, vim.log.levels.ERROR)
@@ -442,7 +441,8 @@ function M.rekey_region(buf, region, opts)
     if not creds then
       return
     end
-    if not buffer.start_operation(buf, "rekey") then
+    local operation = buffer.start_operation(buf, "rekey")
+    if not operation then
       return
     end
 
@@ -453,7 +453,7 @@ function M.rekey_region(buf, region, opts)
 
     cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)
       if not ok then
-        buffer.finish_operation(buf, "rekey")
+        buffer.finish_operation(buf, operation)
         vim.notify("Rekey failed to decrypt the value: " .. output, vim.log.levels.ERROR)
         return
       end
@@ -464,7 +464,7 @@ function M.rekey_region(buf, region, opts)
       vim.list_extend(args, { "--stdin-name", value_name })
 
       cli.run("encrypt_string", output, args, function(enc_ok, enc_output)
-        buffer.finish_operation(buf, "rekey")
+        buffer.finish_operation(buf, operation)
 
         if not enc_ok then
           -- Nothing was replaced, so the block is still there under its old key.

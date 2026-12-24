@@ -274,6 +274,7 @@ local function write_session(session, path, bang)
     return false, source_err
   end
 
+  local operation
   if session.kind == "inline" then
     if session.quitting then
       return false,
@@ -289,7 +290,8 @@ local function write_session(session, path, bang)
     if not buffer.is_valid(session.source_buf) then
       return false, "the buffer this value came from no longer exists; nothing was written back. " .. RECOVERY
     end
-    if not buffer.start_operation(session.source_buf, "edit_inline") then
+    operation = buffer.start_operation(session.source_buf, "edit_inline")
+    if not operation then
       return false, "another vault operation is running on the buffer this value came from"
     end
   end
@@ -297,7 +299,7 @@ local function write_session(session, path, bang)
   local epoch = plaintext.start_write(session)
   if not epoch then
     if session.kind == "inline" then
-      buffer.finish_operation(session.source_buf, "edit_inline")
+      buffer.finish_operation(session.source_buf, operation)
     end
     return false, "this vault session is no longer active; nothing was written"
   end
@@ -357,7 +359,7 @@ local function write_session(session, path, bang)
   plaintext.invalidate(session, epoch)
 
   if session.kind == "inline" then
-    buffer.finish_operation(session.source_buf, "edit_inline")
+    buffer.finish_operation(session.source_buf, operation)
   end
 
   if not finished then

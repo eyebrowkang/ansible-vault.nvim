@@ -22,44 +22,46 @@ function M.encrypt(target, opts)
   end
 
   local context = buffer.capture_context(target)
+  local operation = buffer.start_operation(target, "encrypt")
+  if not operation then
+    return
+  end
+
+  local tick = buffer.changedtick(target)
+  local content = buffer.bytes(target)
+
+  -- Before asking for a password: a timer can save the buffer during the prompt.
+  local finish = plaintext.refuse_writes_until(target, operation, function(success, output)
+    buffer.finish_operation(target, operation)
+
+    if not success then
+      if output then
+        vim.notify("Encryption failed: " .. output, vim.log.levels.ERROR)
+      end
+      return
+    end
+    if not yaml.vault_lines(output) then
+      vim.notify("ansible-vault produced no valid encrypted content; the buffer was left alone", vim.log.levels.ERROR)
+      return
+    end
+
+    if buffer.replace_lines(target, tick, output, "Buffer encrypted successfully") then
+      -- The whole buffer is ciphertext and the undo history that held the
+      -- plaintext is gone, so normal write behaviour is safe again. Encrypting
+      -- one value out of a file proves no such thing, which is why only this
+      -- path releases the buffer.
+      plaintext.leave(target)
+    end
+  end)
+  if not finish then
+    return
+  end
 
   op.credentials(function(creds)
     if not creds then
-      return
+      return finish(false)
     end
-    if not buffer.is_valid(target) then
-      vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
-      return
-    end
-    if not buffer.start_operation(target, "encrypt") then
-      return
-    end
-
-    local tick = buffer.changedtick(target)
-    local content = buffer.bytes(target)
     local args = op.with_encrypt_vault_id(creds.args, opts, creds, context)
-
-    local finish = plaintext.refuse_writes_until(target, function(success, output)
-      buffer.finish_operation(target, "encrypt")
-
-      if not success then
-        vim.notify("Encryption failed: " .. output, vim.log.levels.ERROR)
-        return
-      end
-      if not yaml.vault_lines(output) then
-        vim.notify("ansible-vault produced no valid encrypted content; the buffer was left alone", vim.log.levels.ERROR)
-        return
-      end
-
-      if buffer.replace_lines(target, tick, output, "Buffer encrypted successfully") then
-        -- The whole buffer is ciphertext and the undo history that held the
-        -- plaintext is gone, so normal write behaviour is safe again. Encrypting
-        -- one value out of a file proves no such thing, which is why only this
-        -- path releases the buffer.
-        plaintext.leave(target)
-      end
-    end)
-
     cli.run("encrypt", content, args, finish, opts, creds)
   end, opts, context, "encrypt")
 end
@@ -77,14 +79,15 @@ function M.decrypt(target, opts)
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
       return
     end
-    if not buffer.start_operation(target, "decrypt") then
+    local operation = buffer.start_operation(target, "decrypt")
+    if not operation then
       return
     end
 
     local tick = buffer.changedtick(target)
 
     cli.run("decrypt", buffer.content(target), creds.args, function(success, output)
-      buffer.finish_operation(target, "decrypt")
+      buffer.finish_operation(target, operation)
 
       if not success then
         vim.notify("Decryption failed: " .. output, vim.log.levels.ERROR)
@@ -187,14 +190,15 @@ function M.rekey(target, opts)
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
       return
     end
-    if not buffer.start_operation(target, "rekey") then
+    local operation = buffer.start_operation(target, "rekey")
+    if not operation then
       return
     end
 
     local staging = vim.fn.tempname()
     local staged, stage_err = fs.atomic_write(staging, source)
     if not staged then
-      buffer.finish_operation(target, "rekey")
+      buffer.finish_operation(target, operation)
       vim.notify("VaultRekey could not stage the ciphertext: " .. tostring(stage_err), vim.log.levels.ERROR)
       return
     end
@@ -203,7 +207,7 @@ function M.rekey(target, opts)
     vim.list_extend(args, new_args)
 
     cli.run_file("rekey", staging, args, function(success, output)
-      buffer.finish_operation(target, "rekey")
+      buffer.finish_operation(target, operation)
 
       local produced = fs.read_file(staging)
       fs.remove(staging)

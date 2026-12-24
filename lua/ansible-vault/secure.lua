@@ -17,6 +17,8 @@ local M = {}
 
 local SAVED_OPTS = "ansible_vault_saved_opts"
 
+M.UNPROTECTED = "the buffer could not be secured against swap and undo files"
+
 ---@param buf integer
 ---@return boolean
 local function is_valid(buf)
@@ -137,25 +139,51 @@ function M.restore_writes(buf)
   M.refresh_name(buf)
 end
 
----Replace plaintext with ciphertext, protecting the buffer first.
+---Protect a buffer while its plaintext is being encrypted.
 ---
----If the text could not be changed, an ordinary buffer is still the user's own
----unencrypted file and gets its swap and undo files back. One that was protected
----before may hold decrypted content, so it stays protected.
+---If the text is not replaced in the end, the buffer goes back to what it was: an
+---ordinary one is still the user's own unencrypted file and gets its swap and undo
+---files back, and one with decrypted content stays protected. What it was is kept
+---here and not in the buffer, which may be another one by then.
+---@param buf integer
+---@return fun()|nil unprotect Nil when the buffer could not be protected
+function M.protect_temporarily(buf)
+  local was_ordinary = vim.b[buf][SAVED_OPTS] == nil
+  local swapfile, undofile = vim.bo[buf].swapfile, vim.bo[buf].undofile
+
+  local function unprotect()
+    -- `or`: reading the file again may have turned them on already.
+    pcall(function()
+      vim.bo[buf].swapfile = vim.bo[buf].swapfile or swapfile
+      vim.bo[buf].undofile = vim.bo[buf].undofile or undofile
+    end)
+    if was_ordinary then
+      vim.b[buf][SAVED_OPTS] = nil
+    end
+  end
+
+  if not M.protect(buf) then
+    unprotect()
+    return nil
+  end
+  return unprotect
+end
+
+---Replace plaintext with ciphertext, protecting the buffer first.
 ---@param buf integer
 ---@param replace fun(): boolean, any
 ---@return boolean ok
 ---@return any err
 function M.replace_plaintext(buf, replace)
-  local was_ordinary = vim.b[buf][SAVED_OPTS] == nil
-  if not M.protect(buf) then
-    return false, "the buffer could not be secured against swap and undo files"
+  local unprotect = M.protect_temporarily(buf)
+  if not unprotect then
+    return false, M.UNPROTECTED
   end
 
   local tick = vim.b[buf].changedtick
   local ok, err = replace()
-  if not ok and was_ordinary and vim.b[buf].changedtick == tick then
-    M.restore(buf, true)
+  if not ok and vim.b[buf].changedtick == tick then
+    unprotect()
   end
   return ok, err
 end
@@ -282,7 +310,7 @@ function M.set_plaintext_lines(buf, lines, start_row, end_row)
   -- hardened keeps its ciphertext: putting the secret in first and discovering
   -- the problem afterwards means it is already in a swap file.
   if not M.protect(buf) then
-    return false, "the buffer could not be secured against swap and undo files"
+    return false, M.UNPROTECTED
   end
 
   return M.with_cleared_undo(buf, function()

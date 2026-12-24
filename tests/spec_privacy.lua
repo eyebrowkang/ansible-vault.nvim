@@ -291,6 +291,12 @@ return function(H, tests)
       save = true,
       range = "1VaultEncrypt",
     },
+    ["another Encrypt cancelled after it"] = {
+      lines = { "a: 1", "api_key: " .. SECRET },
+      edit = "normal! 2GA_edited",
+      save = true,
+      cancel = "2VaultEncrypt",
+    },
   }) do
     tests["whole Encrypt leaves no plaintext for U or the undo file (" .. name .. ")"] = function()
       local dirs = persistence_dirs()
@@ -315,6 +321,16 @@ return function(H, tests)
       H.wait_until(function()
         return H.encrypted(buf)
       end)
+      if case.cancel then
+        H.reset_config(fake, { password_files = false })
+        local asked = false
+        H.patch(vim.fn, "inputsecret", function()
+          asked = true
+          return ""
+        end)
+        vim.cmd(case.cancel)
+        yes(asked, "precondition: the command got as far as the prompt")
+      end
       local after = H.lines(buf)
       vim.cmd("silent write")
       yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))

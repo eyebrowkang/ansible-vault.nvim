@@ -133,6 +133,11 @@ def main():
     data = Path(target).read_bytes() if action == "rekey" else sys.stdin.buffer.read()
     if os.environ.get("FAKE_VAULT_STDIN_LOG"):
         Path(os.environ["FAKE_VAULT_STDIN_LOG"]).write_bytes(data)
+    gate = os.environ.get("FAKE_VAULT_GATE")
+    for _ in range(1000 if gate else 0):
+        if os.path.exists(gate):
+            break
+        time.sleep(0.01)
     if os.environ.get("FAKE_VAULT_SLEEP"):
         time.sleep(float(os.environ["FAKE_VAULT_SLEEP"]))
     applies = os.environ.get("FAKE_VAULT_ACTION", action) == action

@@ -44,8 +44,8 @@ local secure = require("ansible-vault.secure")
 ---@type table<integer, AnsibleVaultSession>
 local sessions = {}
 
----Buffers whose plaintext is being encrypted right now.
----@type table<integer, true>
+---Buffers whose plaintext is being encrypted right now, and by which operation.
+---@type table<integer, integer>
 local encrypting = {}
 
 local STILL_ENCRYPTING = "ansible-vault is still encrypting this buffer, so writing now would save the plaintext; "
@@ -492,28 +492,40 @@ function M.enter(buf)
   return true
 end
 
----Refuse to write a buffer until its encryption has finished.
+---Keep a buffer off the disk until its encryption has finished.
 ---
 ---The child runs in the background, so a `:wq` typed right after `:VaultEncrypt`
----would otherwise save the plaintext and quit before the ciphertext arrived.
+---would otherwise save the plaintext and quit before the ciphertext arrived. And
+---Neovim syncs the swap file by itself, so that has to go as well.
 ---
 ---`BufWriteCmd` rather than `BufWritePre`: when a Lua handler for the latter
 ---fails, Neovim reports the error and then carries out a typed `:w` regardless.
 ---The `acwrite` covers what that autocmd cannot. `:noautocmd w` skips it, and an
 ---unnamed ordinary buffer loses it: Neovim drops the buffer-local autocmds while
----naming the buffer after its first `:w {file}`.
+---naming the buffer after its first `:w {file}`. `acwrite` only guards the
+---buffer's own file, though: `:noautocmd w! {other}` still writes the plaintext
+---there, as nothing can hook a command that skips autocmds.
 ---
 ---Marking the buffer modified is part of the refusal. Neovim quits an unmodified
 ---buffer after `:wq` even if the write failed, and `:x` and `:wqa` do not try to
 ---write one at all.
 ---@param buf integer
----@param callback fun(success: boolean, output: string, was_modified?: boolean) Handles the child's result, and is
----told what 'modified' was if this changed it
----@return fun(success: boolean, output: string) callback Allows writes again, then handles it
-function M.refuse_writes_until(buf, callback)
+---@param operation integer From `buffer.start_operation`
+---@param callback fun(success: boolean, output: string|nil, was_modified?: boolean) Handles the child's result, and
+---is told what 'modified' was if this changed it
+---@return (fun(success: boolean, output?: string))|nil callback Allows writes again, then handles it. A failure
+---without output was already reported. Nil when the buffer could not be protected, which `callback` has been told
+function M.refuse_writes_until(buf, operation, callback)
   local kind = M.kind(buf)
   if kind and kind ~= "plaintext" then
     return callback
+  end
+
+  -- First, because it records the 'buftype' to go back to.
+  local unprotect = secure.protect_temporarily(buf)
+  if not unprotect then
+    callback(false, secure.UNPROTECTED)
+    return nil
   end
 
   local guard, buftype
@@ -528,26 +540,52 @@ function M.refuse_writes_until(buf, callback)
       end,
     })
   end
-  encrypting[buf] = true
+  encrypting[buf] = operation
 
   local was_modified = vim.bo[buf].modified
   vim.bo[buf].modified = true
   local tick = buffer.changedtick(buf)
 
   return function(success, output)
-    encrypting[buf] = nil
-    if guard and buffer.is_valid(buf) then
+    if encrypting[buf] == operation then
+      encrypting[buf] = nil
+    end
+    if guard then
       pcall(vim.api.nvim_del_autocmd, guard)
+    end
+
+    -- Closed meanwhile. If it was opened again, the rest is no longer ours to
+    -- change: a newer encryption may be relying on it.
+    if not buffer.owns_operation(buf, operation) then
+      if success and buffer.is_valid(buf) then
+        vim.notify(
+          "Vault operation finished, but the buffer was closed; the result was not applied",
+          vim.log.levels.WARN
+        )
+      else
+        callback(success, output)
+      end
+      return
+    end
+
+    if guard then
       vim.bo[buf].buftype = buftype
       secure.refresh_name(buf)
     end
 
     -- Not put back before this: the callback compares 'changedtick' to tell whether
     -- the user edited the buffer, and must see it untouched.
+    local finished_tick = buffer.changedtick(buf)
     callback(success, output, was_modified)
+    if not buffer.is_valid(buf) then
+      return
+    end
 
-    if not was_modified and buffer.is_valid(buf) and buffer.changedtick(buf) == tick then
+    if not was_modified and buffer.changedtick(buf) == tick then
       vim.bo[buf].modified = false
+    end
+    if buffer.changedtick(buf) == finished_tick then
+      unprotect()
     end
   end
 end
