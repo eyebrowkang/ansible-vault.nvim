@@ -532,6 +532,90 @@ check("inline Decrypt keeps blank lines between keys out of the saved value", fu
   end
 end)
 
+-- A line-based extraction would silently discard a comment or spaces that
+-- YAML actually includes in the ciphertext. Only remove the custom tag.
+local function assert_yaml_vault(buf, pass, expected, suffix)
+  assert_eq(lines(buf)[1], "password: !vault |")
+  local document = table.concat(lines(buf), "\n"):gsub("!vault ", "", 1)
+  assert_true(vim.endswith(document, suffix), "the neighbouring lines must stay in place")
+  local ciphertext = yaml_load(document).password
+  local result = run_vault({ "decrypt", "--vault-password-file", pass, "--output", "-", "-" }, ciphertext)
+  assert_eq(result.code, 0, "Ansible could not decrypt the value read by PyYAML")
+  assert_eq(result.stdout, expected)
+end
+
+for _, case in ipairs({ { "comment", "  # note" }, { "padded blank line", "     " } }) do
+  check("inline Encrypt keeps a following " .. case[1] .. " outside the ciphertext", function()
+    local dir = temp_dir()
+    local pass = password_file(dir, "pass", "secret")
+    reset({ password_files = pass })
+    local path = dir .. "/vars.yml"
+    local suffix = "\n" .. case[2] .. "\nother: keep"
+    write_file(path, "password: value" .. suffix .. "\n")
+    local buf = open_file(path)
+    vim.cmd("1VaultEncrypt")
+    wait_until(function()
+      return lines(buf)[1] == "password: !vault |"
+    end, "inline encryption did not finish")
+    assert_yaml_vault(buf, pass, "value", suffix)
+  end)
+end
+
+local function inline_with_comment(dir, pass, value)
+  reset({ password_files = pass })
+  local path = dir .. "/vars.yml"
+  local suffix = "\n  # note\nother: keep"
+  local result = run_vault({ "encrypt_string", "--vault-password-file", pass, "--stdin-name", "password", "-" }, value)
+  assert_eq(result.code, 0)
+  write_file(path, vim.trim(result.stdout) .. suffix .. "\n")
+  return open_file(path), suffix, path
+end
+
+check("inline Edit keeps a following comment outside the ciphertext", function()
+  local dir = temp_dir()
+  local pass = password_file(dir, "pass", "secret")
+  local buf, suffix = inline_with_comment(dir, pass, "old")
+  vim.cmd("VaultEdit")
+  wait_until(function()
+    return vim.api.nvim_get_current_buf() ~= buf
+  end, "inline Edit did not open")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "edited" })
+  vim.cmd("silent write")
+  assert_yaml_vault(buf, pass, "edited", suffix)
+end)
+
+check("inline Rekey keeps a following comment outside the ciphertext", function()
+  local dir = temp_dir()
+  local old = password_file(dir, "old", "secret")
+  local new = password_file(dir, "new", "new-secret")
+  local buf, suffix = inline_with_comment(dir, old, "original")
+  local before = lines(buf)
+  vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+  wait_until(function()
+    return not vim.deep_equal(lines(buf), before)
+  end, "inline Rekey did not finish")
+  assert_yaml_vault(buf, new, "original", suffix)
+end)
+
+check("inline Decrypt leaves an indented comment outside the value", function()
+  local dir = temp_dir()
+  local pass = password_file(dir, "pass", "secret")
+  local buf, suffix, path = inline_with_comment(dir, pass, "first\nsecond\n")
+  vim.cmd("VaultDecrypt")
+  wait_until(function()
+    return lines(buf)[1] ~= "password: !vault |"
+  end, "inline decryption did not finish")
+  vim.cmd("silent write")
+  assert_eq(yaml_load(read_file(path)), { password = "first\nsecond\n", other = "keep" })
+  assert_true(vim.endswith(read_file(path), suffix .. "\n"))
+
+  vim.cmd("1," .. (#lines(buf) - 2) .. "VaultEncrypt")
+  wait_until(function()
+    return lines(buf)[1] == "password: !vault |"
+  end, "the comment should not prevent re-encryption")
+  assert_yaml_vault(buf, pass, "first\nsecond\n", suffix)
+end)
+
 check("inline Decrypt then range Encrypt round trips through real Ansible", function()
   local dir = temp_dir()
   local pass = password_file(dir, "pass", "secret")

@@ -152,6 +152,20 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.calls(fake), 0)
   end
 
+  tests["range Encrypt still refuses a parent key or a literal cut before a hash line"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    for _, case in ipairs({
+      { "1VaultEncrypt", { "vars:", "  # note", "  inner: value" } },
+      { "1,2VaultEncrypt", { "password: |", "  first", "  # part of the value" } },
+    }) do
+      local buf = H.new_buffer(case[2])
+      H.command_fails(case[1])
+      eq(H.lines(buf), case[2])
+      eq(H.calls(fake), 0)
+    end
+  end
+
   tests["range Encrypt refuses to drop trailing blank lines from a keep scalar"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

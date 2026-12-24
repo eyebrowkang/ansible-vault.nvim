@@ -338,6 +338,9 @@ function M.parse_block(content)
     return nil
   end
   parsed.vault_content = table.concat(cipher, "\n") .. "\n"
+  -- Shrinking an existing body on Edit or Rekey can pull a following
+  -- comment or spaces on a blank line into the ciphertext.
+  parsed.vault_indent = lines[2]:sub(1, width)
   parsed.header = header
   return parsed
 end
@@ -502,9 +505,15 @@ end
 ---@param parsed table From `parse_plaintext` or `parse_block`
 ---@param last_eol boolean Whether a newline will follow the last emitted line
 ---@param blank_width? integer Widest blank line immediately following the region
+---@param next_indent? integer Indentation of the next nonblank line
 ---@return string[]
-function M.format_plaintext(value, parsed, last_eol, blank_width)
+function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
   if not value:find("\n", 1, true) or value:find("\r", 1, true) or value:find("[%z\1-\8\11\12\14-\31]") then
+    return { prefix(parsed) .. M.quote_value(value) }
+  end
+  -- A comment outside a deeply indented envelope can become literal text
+  -- when its replacement uses a shallower body.
+  if next_indent and next_indent >= scalar_base(parsed) + 2 then
     return { prefix(parsed) .. M.quote_value(value) }
   end
   local trailing = value:sub(-1) == "\n"
@@ -581,14 +590,18 @@ end
 ---dash. The prefix comes from the buffer, never from the child's output.
 ---@param output string
 ---@param parsed table
+---@param min_indent? integer
 ---@return string[]|nil lines, string|nil err
-function M.format_vault(output, parsed)
+function M.format_vault(output, parsed, min_indent)
   local envelope = M.extract_envelope(output)
   if not envelope then
     return nil, "ansible-vault returned an invalid encrypted scalar"
   end
   local lines = { prefix(parsed) .. "!vault |" }
-  local indent = (parsed.indent or "") .. string.rep(" ", #(parsed.dash or "") + 2)
+  local indent = parsed.vault_indent or (parsed.indent or "") .. string.rep(" ", #(parsed.dash or "") + 2)
+  if min_indent and min_indent > #indent then
+    indent = string.rep(" ", min_indent)
+  end
   for _, line in ipairs(envelope) do
     lines[#lines + 1] = indent .. line
   end
