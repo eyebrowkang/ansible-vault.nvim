@@ -359,11 +359,15 @@ local function write_plaintext(session, path, bang)
   local own
   path, own = plaintext_target(session, path)
 
+  local current, target_err = fs.signature(path)
+  if target_err then
+    return false, target_err
+  end
   if own and path == session.target then
-    if not bang and not fs.same_signature(session.signature, fs.signature(path)) then
+    if not bang and not fs.same_signature(session.signature, current) then
       return false, path .. " changed on disk since it was decrypted; use :w! to overwrite it anyway"
     end
-  elseif fs.signature(path) and not bang then
+  elseif current and not bang then
     return false, path .. " already exists; use :w! to overwrite it"
   end
 
@@ -376,7 +380,7 @@ local function write_plaintext(session, path, bang)
     end
   end
 
-  local ok, err = fs.atomic_write(path, buffer.bytes(buf))
+  local ok, err = fs.atomic_write(path, buffer.bytes(buf), current or false)
   if not ok then
     return false, "failed to write " .. path .. ": " .. tostring(err)
   end

@@ -1025,6 +1025,126 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end, "a two-space payload under a keyless list item is a valid block")
   end
 
+  --- Symbolic links -------------------------------------------------------
+
+  local function linked_vault()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local link = fake.dir .. "/link.yml"
+    local target = fake.dir .. "/real/vault.yml"
+    vim.fn.mkdir(fake.dir .. "/real")
+    H.write_file(target, table.concat(H.envelope("plain: old\n"), "\n") .. "\n")
+    assert(vim.uv.fs_symlink("real/vault.yml", link))
+    return H.open_file(link), link, target, fake
+  end
+
+  tests["Decrypt saves through a symlink and detects changes to its target"] = function()
+    local buf, link, target = linked_vault()
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+    H.write_file(target, "external\n")
+    H.write_fails()
+    eq(H.read_file(target), "external\n")
+    vim.cmd("silent write!")
+    eq(vim.uv.fs_readlink(link), "real/vault.yml")
+    eq(H.read_file(target), "plain: old\n")
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: new" })
+    vim.cmd("silent write")
+    eq(H.read_file(target), "plain: new\n")
+  end
+
+  tests["whole Edit saves through a symlink and reloads the new ciphertext"] = function()
+    local source, link, target = linked_vault()
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: edited" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    eq(vim.uv.fs_readlink(link), "real/vault.yml")
+    eq(H.read_file(target), H.text(source) .. "\n")
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(source) == "plain: edited"
+    end)
+  end
+
+  tests["whole Rekey rotates the target of a symlink"] = function()
+    local buf, link, target, fake = linked_vault()
+    local new = H.make_password_file(fake.dir, "new-secret", "new pass")
+    vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+    H.wait_until(function()
+      return H.notification_contains("rekeyed successfully")
+    end)
+    eq(vim.uv.fs_readlink(link), "real/vault.yml")
+    eq(H.read_file(target), H.text(buf) .. "\n")
+    vim.cmd("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(new))
+    H.wait_until(function()
+      return H.text(buf) == "plain: old"
+    end)
+  end
+
+  tests["retargeting a symlink to another name for the same inode conflicts with Edit"] = function()
+    local source, link, target = linked_vault()
+    assert(vim.uv.fs_link(target, target .. ".other"))
+    local before = H.read_file(target)
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: edited" })
+    assert(vim.uv.fs_unlink(link))
+    assert(vim.uv.fs_symlink(target .. ".other", link))
+    H.write_fails()
+    yes(vim.bo[scratch].modified)
+    eq(H.read_file(link), before)
+    eq(H.read_file(target), before)
+  end
+
+  tests["Create refuses a dangling symlink even with a bang"] = function()
+    H.reset_config(H.create_fake_vault())
+    local link = H.temp_dir() .. "/link.yml"
+    assert(vim.uv.fs_symlink("missing", link))
+    for _, command in ipairs({ "VaultCreate ", "VaultCreate! " }) do
+      H.clear_notifications()
+      vim.cmd(command .. vim.fn.fnameescape(link))
+      yes(H.notified_error() and H.notification_contains("link"), H.notification_text())
+      eq(vim.uv.fs_readlink(link), "missing")
+    end
+  end
+
+  tests["a symlink redirected during BufWritePre cannot receive plaintext"] = function()
+    local buf, link, target = linked_vault()
+    local other = target .. ".other"
+    H.write_file(other, "unrelated\n")
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+    H.sabotage("BufWritePre", {
+      buffer = buf,
+      callback = function()
+        assert(vim.uv.fs_unlink(link))
+        assert(vim.uv.fs_symlink(other, link))
+      end,
+    })
+    H.write_fails("silent write!")
+    eq(H.read_file(other), "unrelated\n")
+    yes(vim.bo[buf].modified)
+  end
+
+  tests["a forced save never replaces a dangling symlink"] = function()
+    local buf, link, target = linked_vault()
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+    assert(vim.uv.fs_unlink(target))
+    local message = H.write_fails("silent write!")
+    yes(message:find("symlink", 1, true), message)
+    eq(vim.uv.fs_readlink(link), "real/vault.yml")
+    yes(vim.bo[buf].modified)
+  end
+
   --- Rekey ----------------------------------------------------------------
 
   for _, label in ipairs({ "", "prod" }) do

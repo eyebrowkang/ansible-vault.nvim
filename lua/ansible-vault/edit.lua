@@ -124,7 +124,10 @@ local function publish_file(session, output, bang)
     return false, source_err
   end
 
-  local current = fs.signature(session.target)
+  local current, target_err = fs.signature(session.target)
+  if target_err then
+    return false, target_err
+  end
   if session.kind == "create" and session.signature == nil then
     if current and not bang then
       return false, session.target .. " appeared on disk while you were editing it; use :w! to overwrite it"
@@ -133,7 +136,7 @@ local function publish_file(session, output, bang)
     return false, session.target .. " changed on disk; the encrypted output was not written"
   end
 
-  local ok, err = fs.atomic_write(session.target, output)
+  local ok, err = fs.atomic_write(session.target, output, current or false)
   if not ok then
     return false, "failed to write " .. session.target .. ": " .. tostring(err)
   end
@@ -681,7 +684,12 @@ function M.create(opts)
 
   path = vim.fn.fnamemodify(credentials.expand_path(path), ":p")
 
-  if vim.uv.fs_stat(path) and not opts.bang then
+  local signature, target_err = fs.signature(path)
+  if target_err then
+    vim.notify("VaultCreate: " .. target_err, vim.log.levels.ERROR)
+    return
+  end
+  if signature and not opts.bang then
     vim.notify("File already exists (use :VaultCreate! to overwrite): " .. path, vim.log.levels.ERROR)
     return
   end
@@ -720,7 +728,7 @@ function M.create(opts)
     publish = publish_file,
     write_name = scratch_name,
     target = path,
-    signature = fs.signature(path),
+    signature = signature,
     opts = opts,
     context = { file_path = path },
   }, vim.api.nvim_get_current_win(), false)

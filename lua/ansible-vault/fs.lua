@@ -60,9 +60,21 @@ end
 ---the user's decision to make, not a default to inherit from the umask.
 ---@param path string
 ---@param data string
+---@param expected? table|false Target checked by the caller, or false for a new file
 ---@return boolean ok
 ---@return string|nil err
-function M.atomic_write(path, data)
+function M.atomic_write(path, data, expected)
+  local original = path
+  local current, target_err = M.signature(path)
+  if target_err then
+    return false, target_err
+  end
+  if expected ~= nil and not M.same_signature(expected or nil, current) then
+    return false, path .. " changed before the write; check the file and retry"
+  end
+  -- Rename replaces a directory entry, so stage beside the resolved file
+  -- and replace that entry, never the link used to open it.
+  path = current and current.path or path
   local dir = vim.fn.fnamemodify(path, ":h")
   local tail = vim.fn.fnamemodify(path, ":t")
   local bytes = uv.random(4)
@@ -70,14 +82,19 @@ function M.atomic_write(path, data)
   local tmp = string.format("%s/.%s.ansible-vault.nvim.%d.%d", dir, tail, uv.getpid(), nonce)
 
   local mode = DEFAULT_MODE
-  local stat = uv.fs_stat(path)
-  if stat and stat.mode then
-    mode = stat.mode % 512
+  if current then
+    mode = current.mode % 512
   end
 
   local written, write_err = M.write_temp(tmp, data, mode)
   if not written then
     return false, write_err
+  end
+
+  local latest, err = M.signature(original)
+  if err or not M.same_signature(current, latest) then
+    os.remove(tmp)
+    return false, err or (original .. " changed during the write; check the file and retry")
   end
 
   local ok, rename_err = uv.fs_rename(tmp, path)
@@ -147,19 +164,27 @@ end
 ---ciphertext again to compare would be slower for no extra certainty.
 ---@param path string
 ---@return table|nil
+---@return string|nil err
 function M.signature(path)
-  local stat = uv.fs_stat(path)
-  if not stat then
-    return nil
+  local resolved, err = uv.fs_realpath(path)
+  if not resolved then
+    local entry, _, code = uv.fs_lstat(path)
+    if code == "ENOENT" then
+      return nil
+    end
+    if entry and entry.type == "link" then
+      return nil, "cannot resolve symlink " .. path .. "; fix the link before writing"
+    end
+    return nil, err
   end
 
-  return {
-    size = stat.size,
-    mtime_sec = stat.mtime and stat.mtime.sec or 0,
-    mtime_nsec = stat.mtime and stat.mtime.nsec or 0,
-    ctime_sec = stat.ctime and stat.ctime.sec or 0,
-    ctime_nsec = stat.ctime and stat.ctime.nsec or 0,
-  }
+  local stat, stat_err = uv.fs_stat(resolved)
+  if not stat then
+    return nil, stat_err
+  end
+  -- Even two names for the same inode are different rename destinations.
+  stat.path = resolved
+  return stat
 end
 
 ---@param left table|nil
@@ -170,11 +195,12 @@ function M.same_signature(left, right)
     return left == right
   end
 
-  return left.size == right.size
-    and left.mtime_sec == right.mtime_sec
-    and left.mtime_nsec == right.mtime_nsec
-    and left.ctime_sec == right.ctime_sec
-    and left.ctime_nsec == right.ctime_nsec
+  return left.path == right.path
+    and left.dev == right.dev
+    and left.ino == right.ino
+    and left.size == right.size
+    and vim.deep_equal(left.mtime, right.mtime)
+    and vim.deep_equal(left.ctime, right.ctime)
 end
 
 return M

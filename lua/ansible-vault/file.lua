@@ -147,7 +147,12 @@ function M.rekey(target, opts)
     return
   end
 
-  local source, read_err = fs.read_file(file)
+  local signature, target_err = fs.signature(file)
+  if not signature then
+    vim.notify("VaultRekey cannot read " .. file .. ": " .. (target_err or "file not found"), vim.log.levels.ERROR)
+    return
+  end
+  local source, read_err = fs.read_file(signature.path)
   if not source then
     vim.notify("VaultRekey cannot read " .. file .. ": " .. tostring(read_err), vim.log.levels.ERROR)
     return
@@ -157,7 +162,6 @@ function M.rekey(target, opts)
     return
   end
 
-  local signature = fs.signature(file)
   local context = buffer.capture_context(target)
 
   -- Never `--encrypt-vault-id`: on rekey that flag picks from a pool seeded with
@@ -222,7 +226,7 @@ function M.rekey(target, opts)
         return
       end
 
-      local published, publish_err = fs.atomic_write(file, produced)
+      local published, publish_err = fs.atomic_write(file, produced, signature)
       if not published then
         vim.notify("Failed to write the rekeyed file: " .. tostring(publish_err), vim.log.levels.ERROR)
         return
