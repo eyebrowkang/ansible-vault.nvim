@@ -109,17 +109,19 @@ end
 
 ---Encrypt a fixture with the real binary, so no fixture is produced by the code
 ---being tested.
+---
+---Written to a new file: where there is no `shred`, as on macOS, `ansible-vault`
+---fails to replace a file of a single byte.
 local function make_vault_file(dir, name, content, vault_id, pass)
   local path = dir .. "/" .. name
-  write_file(path, content)
   local args = { "encrypt" }
   if vault_id then
     vim.list_extend(args, { "--vault-id", vault_id .. "@" .. pass })
   else
     vim.list_extend(args, { "--vault-password-file", pass })
   end
-  table.insert(args, path)
-  local result = run_vault(args)
+  vim.list_extend(args, { "--output", path, "-" })
+  local result = run_vault(args, content)
   assert_eq(result.code, 0, "failed to build fixture " .. name .. ": " .. tostring(result.stderr))
   return path
 end
