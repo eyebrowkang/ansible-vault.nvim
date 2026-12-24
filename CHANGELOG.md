@@ -4,6 +4,102 @@ All notable changes to this project are documented here.
 [git-cliff](https://git-cliff.org) seeds a draft from commit history; maintainers
 then curate and commit each release entry before its tag is created.
 
+## [0.4.0](https://github.com/eyebrowkang/ansible-vault.nvim/releases/tag/v0.4.0) - 2026-12-24
+
+This release follows a full security and data-safety review of the plugin.
+Upgrade before opening files from projects you do not trust, and if you save
+vaults that have more than one possible password. Saving an edit now keeps the
+password a vault already has, paths in a project's configuration are only ever
+file names, and a buffer cannot be saved as plaintext while it is being
+encrypted.
+
+### Security
+
+- Paths from `ansible.cfg`, `ANSIBLE_*` variables, `setup()` and command
+  arguments are read as file names. Neovim used to expand wildcards and
+  expressions in them, so a project's `ansible.cfg` could run commands when you
+  used the plugin, completed a label or ran `:checkhealth` in that project. Only
+  `~`, `$VAR` and `${VAR}` are expanded now.
+- An `ansible.cfg` in a directory that every user can write to is skipped with a
+  warning, as Ansible does. Set `$ANSIBLE_CONFIG` to use it anyway.
+- A buffer cannot be saved from the start of `:VaultEncrypt` until it has
+  finished. Until now, a `:w` or `:wq` typed too early saved the plaintext. The
+  text replaced by a whole-file encryption is also kept out of undo and swap
+  files.
+- `[range]VaultEncrypt` refuses a selection that is only part of a multiline
+  value. It used to report success and break the value, with the rest of it still
+  in plaintext.
+- Language servers no longer attach to whole-file Edit and Create buffers.
+- A vault ID label that would change the meaning of a credential argument is
+  refused, including one read from a vault header.
+- A vault shared through a group keeps its permissions when it is saved, and
+  loses group access if its group cannot be restored.
+
+### Breaking Changes
+
+- **BREAKING** `:VaultEdit` saves with the password and label that opened the
+  vault. `encrypt_vault_id` in `setup()` and Ansible's `vault_encrypt_identity`
+  no longer change them; only `--encrypt-vault-id` on the command does. **If you
+  use several identities, check that vaults you edited with an earlier version
+  still open with the password you expect.**
+- **BREAKING** Encryption uses only the selected credential. If its password file
+  or script fails, the operation stops instead of using another password from
+  the project. `:VaultRekey` treats the new password the same way.
+- **BREAKING** With `--ask-vault-password`, a wrong password fails even when the
+  project has one that works.
+- **BREAKING** Relative paths in command arguments, `setup()` and `ANSIBLE_*`
+  variables start at Neovim's working directory, not at the directory of
+  `ansible.cfg`. Open Create and Edit buffers keep the paths they started with.
+- **BREAKING** Encrypting is an error when several labels are available and
+  nothing selects one, and when the label is not ASCII: Ansible cannot decrypt
+  such a vault. The help describes how to recover one.
+- **BREAKING** `:VaultRekey` refuses `prompt` as the source of the new password.
+  Use a password file or script.
+- **BREAKING** `:wqa` and `:xa` are refused while an inline Edit has unsaved
+  changes. Neovim would quit before the value reached its file.
+- **BREAKING** `setup()` rejects malformed credential lists and empty strings,
+  and keeps the previous settings.
+
+### Features
+
+- A new typed password is asked for twice. When you save an Edit, the password
+  is typed once and checked against the original vault before anything is
+  written.
+- `--vault-id @prompt` and `--vault-id prompt` ask for the password in Neovim.
+- Running `:VaultEdit` or `:VaultCreate` again returns to an unsaved buffer. For
+  Create, the new arguments and settings then apply. A window closed without
+  changes no longer blocks the next command.
+- `:VaultCreate`, and `:VaultEdit` with `--encrypt-vault-id`, fail before opening
+  a buffer that could not be saved.
+- `:VaultDecrypt` and `:checkhealth` warn when `'autowrite'` or `'autowriteall'`
+  can save decrypted text without `:w`.
+- Password scripts can read the project's `ansible.cfg` while encrypting.
+
+### Bug Fixes
+
+- A file that another program changed after you opened it, for example with
+  `git pull`, is no longer overwritten without a word. After `:VaultDecrypt`,
+  `:w` is refused until you use `:w!`; whole-file `:VaultEdit` asks you to reload
+  the file first. Only changes made after the decryption were noticed before.
+- Saving no longer replaces a symbolic link with a regular file; the file it
+  points to is updated.
+- The original file is kept when `ansible-vault` is killed, or when the new file
+  cannot be written out completely.
+- Ansible's own log lines, for example with `verbosity` set, no longer end up in
+  the decrypted text.
+- `ansible.cfg` is parsed the way Ansible does: comments after a value or a
+  section header, values continued on the next line, quoted entries, and `y` or
+  `t` for true.
+- Operations no longer pick up the `ansible.cfg` of Neovim's working directory
+  when the edited file belongs to another project. That includes commands on a
+  single value inside a Create or Edit buffer.
+- `:VaultDecrypt` on a value followed by blank lines or comments no longer adds
+  newlines to it.
+- `[range]VaultEncrypt` keeps a comment that follows the value.
+- A failing `BufWritePre` autocommand stops the save of a decrypted buffer, as it
+  does for any other.
+- A decrypted buffer opened by a relative name stays on its own file after `:cd`.
+
 ## [0.3.0](https://github.com/eyebrowkang/ansible-vault.nvim/releases/tag/v0.3.0) - 2026-09-13
 
 This release finishes the Create and Edit lifecycle: a successful save now ends
