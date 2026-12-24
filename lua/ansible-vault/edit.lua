@@ -53,6 +53,7 @@ local yaml = require("ansible-vault.yaml")
 ---@field block_lines? string[] Original encrypted block
 ---@field parsed? table YAML prefix and vault metadata
 ---@field value_name? string Human-readable inline value name
+---@field quitting? boolean Whether Neovim is on its way out, writing buffers as it goes
 
 local SCHEME = "ansible-vault://"
 
@@ -280,6 +281,17 @@ local function write_session(session, path, bang)
   end
 
   if session.kind == "inline" then
+    if session.quitting then
+      return false,
+        string.format(
+          "%s is not saved: :w only updates the buffer it came from, so quitting now would lose it. "
+            .. "Go to the edit with :buffer %d and use :w, then %s",
+          session.value_name,
+          buf,
+          session.source_file and (":wqa to save " .. session.source_label .. " and quit")
+            or ":w {file} in the buffer it came from, which has no file name yet"
+        )
+    end
     if not buffer.is_valid(session.source_buf) then
       return false, "the buffer this value came from no longer exists; nothing was written back"
     end
@@ -646,6 +658,35 @@ local function finish_successful_write(session, write_win)
   end)
 end
 
+---Notice when an inline session's write is part of quitting Neovim.
+---
+---`:wqa` and `:xa` write each buffer once, in order, and then quit without
+---looking back. The source buffer comes before the scratch, so it has already
+---been passed over when the scratch puts new ciphertext into it, and Neovim would
+---exit with the only copy of that ciphertext unsaved. `ExitPre` arrives before
+---the first of those writes. A quit that did not happen is over once Neovim
+---waits for the user again; a timer or `vim.schedule` would not do, because
+---another buffer's write can run the event loop halfway through the quit.
+---@param session AnsibleVaultEditSession
+local function watch_quit(session)
+  table.insert(
+    session.autocmds,
+    vim.api.nvim_create_autocmd("ExitPre", {
+      desc = "Keep Neovim open while an inline vault value would be lost",
+      callback = function()
+        session.quitting = true
+        vim.api.nvim_create_autocmd({ "SafeState", "CmdlineEnter" }, {
+          once = true,
+          desc = "The quit was refused, so inline vault values can be written again",
+          callback = function()
+            session.quitting = false
+          end,
+        })
+      end,
+    })
+  )
+end
+
 ---Register the shared writer before exposing a prepared buffer to the user.
 ---@param session AnsibleVaultEditSession
 ---@param win integer
@@ -658,6 +699,9 @@ local function open_session(session, win, split)
   if not plaintext.manage(session) then
     discard_buffer(session.buf)
     return false, "secure"
+  end
+  if session.kind == "inline" then
+    watch_quit(session)
   end
   local shown, opened = show_buffer(session.buf, win, split)
   if not shown then

@@ -178,6 +178,118 @@ return function(H, tests)
     end
   end
 
+  --- :wqa and :xa ----------------------------------------------------------
+
+  ---Another Neovim with one value of `lines` open in Edit and changed to `text`.
+  ---Quitting has to happen in a process that is not running the tests: there, an
+  ---exit that lost the edit would end the suite with a success code.
+  ---@return fun(command: string): boolean, string run False if it failed, or if it quit
+  ---@return fun(): integer|nil exit_code
+  ---@return string path
+  local function edit_in_another_nvim(lines, text, unnamed)
+    local fake = H.create_fake_vault()
+    local config = H.reset_config(fake)
+    local path = fake.dir .. "/vars.yml"
+    H.write_file(path, table.concat(lines, "\n") .. "\n")
+
+    local job = vim.fn.jobstart({ vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE" }, { rpc = true })
+    local function run(command)
+      local ok, err = pcall(vim.rpcrequest, job, "nvim_command", command)
+      return ok, tostring(err)
+    end
+    local opened = vim.rpcrequest(
+      job,
+      "nvim_exec_lua",
+      [[
+        local root, config, path, text, unnamed = ...
+        vim.opt.runtimepath:prepend(root)
+        vim.cmd("runtime plugin/ansible-vault.lua")
+        require("ansible-vault").setup(config)
+        if unnamed then
+          vim.api.nvim_buf_set_lines(0, 0, -1, false, vim.fn.readfile(path))
+          vim.bo.modified = false
+        else
+          vim.cmd.edit(vim.fn.fnameescape(path))
+        end
+        local source = vim.api.nvim_get_current_buf()
+        vim.cmd("VaultEdit")
+        local opened = vim.wait(5000, function()
+          return vim.api.nvim_get_current_buf() ~= source
+        end, 10)
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
+        return opened
+      ]],
+      { H.root, config, path, text, unnamed or false }
+    )
+    yes(opened, "precondition: Edit opened in the other Neovim")
+
+    local function exit_code()
+      local code = vim.fn.jobwait({ job }, 500)[1]
+      return code >= 0 and code or nil
+    end
+    return run, exit_code, path
+  end
+
+  for _, command in ipairs({ "wqa", "xa" }) do
+    tests[":" .. command .. " does not quit before an inline Edit can reach its file"] = function()
+      local run, exit_code, path = edit_in_another_nvim(H.inline("old"), "new")
+      local disk = H.read_file(path)
+
+      -- The refusal has to make sense from here too, where `:w` alone would only
+      -- write the source file again.
+      run("wincmd p")
+      local ok, message = run("silent " .. command)
+      no(ok, ":" .. command .. " must report that the edit is not saved")
+      eq(exit_code(), nil, "quitting here would lose the edit")
+      eq(H.read_file(path), disk)
+
+      -- What the refusal says to do has to work.
+      local go_to_edit = message:match(":(buffer %d+)")
+      yes(go_to_edit, message)
+      yes(run(go_to_edit))
+      yes(run("silent write"), "the edit must still be there to write back")
+      run("silent " .. command)
+      eq(exit_code(), 0)
+      no(H.read_file(path) == disk, "the new value must have reached the file")
+
+      local source = H.open_file(path)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(source)[1] == "password: new"
+      end, "the file must hold the edited value")
+    end
+
+    tests[":" .. command .. " says how to keep an inline Edit whose source has no file name"] = function()
+      local run, exit_code, path = edit_in_another_nvim(H.inline("old"), "new", true)
+      local disk = H.read_file(path)
+      run("wincmd p")
+      local _, message = run("silent " .. command)
+      eq(exit_code(), nil, "quitting here would lose the edit")
+
+      local go_to_edit = message:match(":(buffer %d+)")
+      yes(go_to_edit, message)
+      yes(message:find(":w {file}", 1, true), message)
+      yes(run(go_to_edit))
+      yes(run("silent write"))
+      yes(run("silent write! " .. path), "the value must be back in the buffer that now gets a name")
+      no(H.read_file(path) == disk)
+      run("silent " .. command)
+      eq(exit_code(), 0)
+    end
+
+    tests[":" .. command .. " saves a whole-file Edit and quits"] = function()
+      local run, exit_code, path = edit_in_another_nvim(H.envelope("plain: old\n"), "plain: new")
+      run("silent " .. command)
+      eq(exit_code(), 0)
+
+      local source = H.open_file(path)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(source)[1] == "plain: new"
+      end, "the file must hold the edited content")
+    end
+  end
+
   --- Failure, cancellation, timeout --------------------------------------
 
   for _, action in ipairs({ "Decrypt", "Rekey" }) do
