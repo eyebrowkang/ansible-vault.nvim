@@ -79,6 +79,14 @@ Whole-file Edit and Rekey require an encrypted file with no unsaved buffer
 changes; `:wq` and `:x` wait for the save to finish. With unsaved changes in an
 inline Edit, `:wqa` and `:xa` are refused: use `:w` there first, then `:wqa`.
 
+If another program changed the file after you opened it, for example `git pull`:
+
+- After Decrypt, `:w` is refused, whether the change came before or after the
+  decryption. Review it, then use `:w!` only to overwrite it.
+- Whole-file Edit does not open; reload the file with `:edit` first.
+- After inline Edit, saving the source YAML is an ordinary Neovim `:w`: it asks
+  first if the file's modification time has changed.
+
 ### Choosing the target
 
 - Create takes one filename and works only on files.

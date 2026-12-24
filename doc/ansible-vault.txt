@@ -160,8 +160,20 @@ and Rekey. Other YAML entries are left unchanged.
     only one value again, select its complete scalar and use
     `[range]VaultEncrypt`. Without a range, Encrypt encrypts the whole YAML.
 
-    A file changed on disk since decryption requires `:write!` to overwrite
-    it. Review the changes before forcing a save.
+    A file changed on disk after it was read into the buffer, whether before
+    or after the decryption, requires `:write!` to overwrite it. Review the
+    changes before forcing a save. If only its timestamps or permissions
+    changed before the decryption, `:write` works as usual.
+
+    When the plugin cannot tell whether the content changed, the first save
+    requires `:write!` as well. This happens if the buffer had unsaved changes
+    before the decryption, and one of these is true:
+    - The plugin was loaded after those changes were made.
+    - The file's timestamps changed, and it is over 1 MiB, is not UTF-8, or
+      had no vault in it when it was read or saved.
+    - An autocommand without |autocmd-nested|, for example one that saves
+      automatically, was the last to save or reload the file. The plugin is
+      not told about that, so it can also miss an outside change afterwards.
 
     A bare `:write` from a named buffer keeps that buffer's full target,
     including after `:cd`. `:write ./copy.yml` is an intentional plaintext
@@ -246,6 +258,10 @@ and Rekey. Other YAML entries are left unchanged.
 
     Whole file:
         Requires an encrypted, file-backed buffer with no unsaved changes.
+        If the file changed on disk after it was read, Edit does not open:
+        reload it with `:edit` first. A change while Edit is opening cancels
+        it.
+
         `:write` encrypts and saves to the original file, disposes the
         editing buffer, and returns to the refreshed ciphertext source.
 
@@ -264,8 +280,10 @@ and Rekey. Other YAML entries are left unchanged.
         outside the selected block. Renaming or deleting the source also
         blocks it. `:write!` cannot override these conflicts. It can
         override a source FILE change when the source buffer is unchanged;
-        this still does not write the source file. Recovery steps are at
-        |ansible-vault-troubleshooting|.
+        this still does not write the source file. When you then save the
+        source buffer, Neovim makes its ordinary check: it asks before it
+        overwrites a file whose modification time changed. Recovery steps
+        are at |ansible-vault-troubleshooting|.
 
     The target is fixed. `:write {other-file}` and `:saveas` cannot redirect
     the output. `:wq` and `:x` wait for saving to finish. Failed saves keep
