@@ -32,7 +32,7 @@ local KEYS = {
   ask_vault_pass = "boolean",
 }
 
----@type table<string, table>
+---@type table<string, { signature: table|nil, defaults: table<string, string> }>
 local cache = {}
 
 function M.clear_cache()
@@ -42,8 +42,7 @@ end
 ---@param value string
 ---@return boolean
 local function truthy(value)
-  local lowered = value:lower()
-  return lowered == "1" or lowered == "true" or lowered == "yes" or lowered == "on"
+  return vim.list_contains({ "y", "yes", "on", "1", "true", "t" }, vim.trim(value):lower())
 end
 
 ---Resolve a path the way Ansible does: `~` expands, and a relative path is taken
@@ -61,6 +60,19 @@ local function resolve_path(value, base_dir)
     return expanded
   end
   return base_dir .. "/" .. expanded
+end
+
+---Resolve a setting whose type is a path, where Ansible also fills in its own
+---spelling for the working directory. It does not in a vault id. Done here because
+---a value from the environment is not meant to name the child's directory.
+---@param value string
+---@param base_dir string|nil
+---@return string
+local function resolve_path_setting(value, base_dir)
+  local filled = value:gsub("{{CWD}}", function()
+    return base_dir or vim.fn.getcwd()
+  end)
+  return resolve_path(filled, base_dir)
 end
 
 ---A vault id is `label@source`, split at the first `@`, or a bare source; only the
@@ -83,57 +95,142 @@ function M.resolve_vault_id(value, base_dir)
   return label and label .. "@" .. path or path
 end
 
----Minimal `[defaults]` reader.
----
----Python's configparser keeps `#` that appears mid-value, so only whole-line
----comments are stripped here. Both `key = value` and `key: value` are accepted,
----matching configparser.
----@param path string
----@return table|nil
-local function parse_ini(path)
-  local file = io.open(path, "r")
-  if not file then
-    return nil
+---Strip the quotes Ansible strips: one matching pair around the whole value.
+---@param value string
+---@return string
+local function unquote(value)
+  local quote = value:match("^(['\"]).*%1$")
+  if quote and value:sub(-2, -2) ~= "\\" then
+    return value:sub(2, -2)
   end
+  return value
+end
 
-  local settings = {}
-  local section = nil
-  local base_dir = vim.fn.fnamemodify(path, ":h")
+---@param value string
+---@param base_dir string|nil
+---@return string[]
+local function parse_identity_list(value, base_dir)
+  local entries = {}
+  for entry in value:gmatch("[^,]+") do
+    local item = unquote(vim.trim(entry))
+    if item ~= "" then
+      table.insert(entries, M.resolve_vault_id(item, base_dir))
+    end
+  end
+  return entries
+end
+
+---Two spaces Python counts as whitespace and Lua's `%s` does not: the no-break
+---space of a config copied from a web page, and the ideographic one of a Chinese
+---or Japanese input method. While a config is parsed each has a stand-in that
+---both count and nobody types. Python's rarer spaces are not covered.
+local STAND_INS = { ["\194\160"] = "\v", ["\227\128\128"] = "\f" }
+
+---@param value string
+---@return string
+local function restore_spaces(value)
+  for space, stand_in in pairs(STAND_INS) do
+    value = value:gsub(stand_in, space)
+  end
+  return value
+end
+
+---Read the `[defaults]` options of an INI file as Python's configparser does,
+---set up the way Ansible sets it up.
+---
+---The rules that are easy to miss: a line indented deeper than its option
+---continues that option's value, whatever it looks like; `;` after whitespace
+---starts a comment anywhere, `#` only at the start of a line; what follows the
+---`]` of a section header is ignored; and `[DEFAULT]` supplies what an existing
+---`[defaults]` leaves out. A file configparser rejects is not diagnosed here,
+---because `ansible-vault` reads the same file and reports it.
+---@param file file*
+---@return table<string, string>
+local function read_defaults(file)
+  local sections = {}
+  local section, option
+  local indent = 0
 
   for line in file:lines() do
-    line = line:gsub("\r$", "")
-    local trimmed = line:match("^%s*(.-)%s*$")
+    for space, stand_in in pairs(STAND_INS) do
+      line = line:gsub(space, stand_in)
+    end
+    local comment = line:find("^%s*[#;]") or line:find("%s;")
+    local text = vim.trim(comment and line:sub(1, comment - 1) or line)
+    local column = #line:match("^%s*")
 
-    if trimmed ~= "" and trimmed:sub(1, 1) ~= "#" and trimmed:sub(1, 1) ~= ";" then
-      local header = trimmed:match("^%[(.-)%]$")
+    if text == "" then
+      if option and not comment then
+        table.insert(option, "")
+      end
+    elseif option and column > indent then
+      table.insert(option, text)
+    else
+      indent = column
+      option = nil
+      local header = text:match("^%[(.+)%]")
       if header then
-        section = header:lower()
-      elseif section == "defaults" then
-        local key, value = trimmed:match("^([%w_]+)%s*[=:]%s*(.*)$")
+        section = sections[header] or {}
+        sections[header] = section
+      elseif section then
+        local key, value = text:match("^(.-)%s*[=:]%s*(.*)$")
         if key then
-          local kind = KEYS[key:lower()]
-          if kind == "path" then
-            settings[key:lower()] = resolve_path(value, base_dir)
-          elseif kind == "list" then
-            local entries = {}
-            for entry in value:gmatch("[^,]+") do
-              local item = entry:match("^%s*(.-)%s*$")
-              if item ~= "" then
-                table.insert(entries, M.resolve_vault_id(item, base_dir))
-              end
-            end
-            settings[key:lower()] = entries
-          elseif kind == "boolean" then
-            settings[key:lower()] = truthy(value)
-          elseif kind == "string" then
-            settings[key:lower()] = value
-          end
+          option = { value }
+          section[key:lower()] = option
         end
       end
     end
   end
 
-  file:close()
+  local defaults = {}
+  if sections.defaults then
+    for key, value in pairs(vim.tbl_extend("keep", sections.defaults, sections.DEFAULT or {})) do
+      defaults[key] = table.concat(value, "\n"):gsub("%s+$", "")
+    end
+  end
+  return defaults
+end
+
+---The `[defaults]` options of the config at `path`, as they are written there.
+---
+---Cached as written, because the variables in them can change while Neovim runs
+---and Ansible will read the values of the moment.
+---@param path string
+---@return table<string, string>
+local function cached_defaults(path)
+  local signature = fs.signature(path)
+  local cached = cache[path]
+  if not cached or not fs.same_signature(cached.signature, signature) then
+    local file = io.open(path, "r")
+    cached = { signature = signature, defaults = file and read_defaults(file) or {} }
+    cache[path] = cached
+    if file then
+      file:close()
+    end
+  end
+  return cached.defaults
+end
+
+---@param path string
+---@return table
+local function file_settings_from(path)
+  local defaults = cached_defaults(path)
+  local settings = {}
+  local base_dir = vim.fn.fnamemodify(path, ":h")
+  for key, kind in pairs(KEYS) do
+    local value = defaults[key]
+    if value then
+      if kind == "path" then
+        settings[key] = restore_spaces(resolve_path_setting(value, base_dir))
+      elseif kind == "list" then
+        settings[key] = vim.tbl_map(restore_spaces, parse_identity_list(value, base_dir))
+      elseif kind == "boolean" then
+        settings[key] = truthy(value)
+      elseif kind == "string" then
+        settings[key] = restore_spaces(unquote(value))
+      end
+    end
+  end
   return settings
 end
 
@@ -199,23 +296,12 @@ function M.env_settings()
 
   local password_file = vim.env.ANSIBLE_VAULT_PASSWORD_FILE
   if password_file and password_file ~= "" then
-    -- `{{CWD}}` is Ansible's own spelling for the working directory, and would
-    -- otherwise be filled in with the child's.
-    local value = password_file:gsub("{{CWD}}", function()
-      return vim.fn.getcwd()
-    end)
-    settings.vault_password_file = resolve_path(value, nil)
+    settings.vault_password_file = resolve_path_setting(password_file, nil)
   end
 
   local identity_list = vim.env.ANSIBLE_VAULT_IDENTITY_LIST
   if identity_list and identity_list ~= "" then
-    local entries = {}
-    for entry in identity_list:gmatch("[^,]+") do
-      local item = entry:match("^%s*(.-)%s*$")
-      if item ~= "" then
-        table.insert(entries, M.resolve_vault_id(item, nil))
-      end
-    end
+    local entries = parse_identity_list(identity_list, nil)
     if #entries > 0 then
       settings.vault_identity_list = entries
     end
@@ -279,17 +365,7 @@ function M.resolve(file_path)
     cfg_path = vim.fn.fnamemodify(cfg_path, ":p")
   end
 
-  local file_settings = {}
-  if cfg_path then
-    local stat = uv.fs_stat(cfg_path)
-    local key = cfg_path .. ":" .. (stat and stat.mtime and stat.mtime.sec or 0) .. ":" .. (stat and stat.size or 0)
-    local cached = cache[key]
-    if cached == nil then
-      cached = parse_ini(cfg_path) or {}
-      cache[key] = cached
-    end
-    file_settings = cached
-  end
+  local file_settings = cfg_path and file_settings_from(cfg_path) or {}
 
   local env_settings = M.env_settings()
   local settings = vim.tbl_extend("force", file_settings, env_settings)

@@ -1024,6 +1024,101 @@ check("an unlabelled identity keeps the project's default label below an @ direc
   vim.cmd("cd " .. vim.fn.fnameescape(original))
 end)
 
+---The plugin reads `ansible.cfg` itself, to know what Ansible will supply. Where
+---the two disagree the plugin plans for credentials that are not there, so the
+---answer key is Ansible's own dump rather than expectations written down here.
+check("ansible.cfg is read the way Ansible reads it", function()
+  local ansible_config = vim.fn.fnamemodify(ansible_vault, ":h") .. "/ansible-config"
+  local KEYS = {
+    DEFAULT_VAULT_PASSWORD_FILE = "vault_password_file",
+    DEFAULT_VAULT_IDENTITY_LIST = "vault_identity_list",
+    DEFAULT_VAULT_IDENTITY = "vault_identity",
+    DEFAULT_VAULT_ENCRYPT_IDENTITY = "vault_encrypt_identity",
+    DEFAULT_ASK_VAULT_PASS = "ask_vault_pass",
+  }
+  local runs = {}
+  for _, text in ipairs({
+    "[defaults] ; main\nvault_password_file = /p ; old\nask_vault_pass = y",
+    "[defaults] # main\nvault_password_file = /p # kept;kept",
+    "[DEFAULTS]\nvault_password_file = /p",
+    "[ defaults ]\nvault_password_file = /p",
+    "[DEFAULT]\nvault_password_file = /p\n[defaults]\nask_vault_pass = T",
+    "[DEFAULT]\nvault_password_file = /p",
+    "[other]\nvault_password_file = /p\n  [defaults]\n  Vault_Password_File: /q=r\n  ask_vault_pass = on",
+    "[defaults]\nvault_identity_list =\n  dev@/d,\n  # comment\n\n  ; comment\n  prod@/p ; comment\nask_vault_pass = 2",
+    "[defaults]\nvault_identity_list = dev@/d,\n\tprod@/p\n[other]\n  vault_identity = no",
+    "[defaults]\nvault_identity_list = dev@/d\n  prod@/p",
+    '[defaults]\nvault_identity_list = "dev@/d", \'prod@/p\'\nvault_encrypt_identity = "prod"',
+    "[defaults]\nvault_identity = 'x' y",
+    "[defaults]\nfact_path = /f\n  vault_password_file = /p\nvault_identity = x",
+    '[defaults]\r\nvault_identity_list = dev@/d,\r\n  prod@/p\r\nask_vault_pass = "yes"\r',
+    "[defaults]\nvault_password_file = $AVN_TEST_DIR/$AVN_TEST_UNSET/${AVN_TEST_DIR/`x`/*[a]",
+    "[defaults]\nvault_password_file = ${AVN_TEST_DIR}/p",
+    "[defaults]\nvault_password_file = {{CWD}}/p",
+    "[defaults]\nvault_identity_list = dev@/{{CWD}}/d",
+    "[defaults]\nvault_identity_list =\n\194\160\194\160dev@/a\194\160b\194\160; comment",
+    "[defaults]\nask_vault_pass = y\194\160; comment",
+    "[defaults]\nvault_identity_list =\n\227\128\128dev@/a\227\128\128b\227\128\128; comment",
+    "[defaults]\nask_vault_pass = y\227\128\128; comment",
+  }) do
+    local dir = temp_dir()
+    write_file(dir .. "/ansible.cfg", text .. "\n")
+    table.insert(runs, { text = text, dir = dir })
+  end
+
+  vim.env.AVN_TEST_DIR = "/from/env"
+  for _, run in ipairs(runs) do
+    run.process = vim.system(
+      { ansible_config, "dump", "--only-changed", "--format", "json" },
+      { cwd = run.dir, env = { ANSIBLE_CONFIG = run.dir .. "/ansible.cfg" }, text = true }
+    )
+  end
+  reset({})
+  for _, run in ipairs(runs) do
+    local result = run.process:wait(60000)
+    assert_eq(result.code, 0, run.text .. "\n" .. tostring(result.stderr))
+    local expected = {}
+    for _, entry in ipairs(vim.json.decode(result.stdout)) do
+      if KEYS[entry.name] then
+        expected[KEYS[entry.name]] = entry.value
+      end
+    end
+    local settings = require("ansible-vault.ansible_cfg").resolve(run.dir .. "/a.yml").settings
+    -- `--only-changed` leaves out a value that equals the default, and the plugin
+    -- one the file does not set.
+    expected.ask_vault_pass = expected.ask_vault_pass or false
+    settings = vim.tbl_extend("keep", settings, { ask_vault_pass = false })
+    assert_eq(settings, expected, run.text)
+  end
+  vim.env.AVN_TEST_DIR = nil
+end)
+
+---An identity the plugin fails to see in `ansible.cfg` is one it does not put the
+---named credential ahead of, and Ansible then seals the file with the project's.
+check("a named identity outranks an ansible.cfg entry however that is written", function()
+  for _, text in ipairs({
+    "[defaults]\nvault_identity_list =\n  dev@old,\n  prod@old\n",
+    "[defaults] ; main settings\nvault_identity_list = prod@old\n",
+    "[defaults]\nvault_identity_list = dev@old, prod@old ; both\n",
+  }) do
+    local dir = temp_dir()
+    local old = password_file(dir, "old", "old-secret")
+    local new = password_file(dir, "new", "new-secret")
+    write_file(dir .. "/ansible.cfg", text)
+    reset({})
+    local path = dir .. "/vault.yml"
+    write_file(path, "token: named\n")
+    local buf = open_file(path)
+    vim.cmd("VaultEncrypt --vault-id prod@" .. new .. " --encrypt-vault-id prod")
+    wait_until(function()
+      return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
+    end, "encryption did not finish: " .. text)
+    vim.cmd("silent write")
+    assert_true(select(1, opens_with(new, path)), "the named password must open the file: " .. text)
+    assert_true(not select(1, opens_with(old, path)), "the project's password must not: " .. text)
+  end
+end)
+
 --- Report ----------------------------------------------------------------
 
 if failures > 0 then

@@ -1022,6 +1022,99 @@ return function(H, tests)
     yes(resolved.has_credentials)
   end
 
+  ---Every spelling here is one Ansible reads. Missing an identity is not
+  ---harmless: ours is then no longer put ahead of it, and Ansible encrypts with
+  ---the project's password under the label the user asked for.
+  for name, lines in pairs({
+    ["on one line"] = { "[defaults]", "vault_identity_list = dev@d, prod@p" },
+    ["starting on the next line"] = { "[defaults]", "vault_identity_list =", "  dev@d,", "  prod@p" },
+    ["continued with a comment in between"] = { "[defaults]", "vault_identity_list = dev@d,", "# old", "\tprod@p" },
+    ["with a trailing comment"] = { "[defaults]", "vault_identity_list = dev@d, prod@p ; the usual" },
+    ["with quotes"] = { "[defaults]", "vault_identity_list = \"dev@d\", 'prod@p'" },
+    ["under a commented section"] = { "[defaults] ; main", "vault_identity_list: dev@d,prod@p" },
+    -- What a config copied from a web page is indented with.
+    ["with no-break spaces"] = {
+      "[defaults]",
+      "vault_identity_list =",
+      "\194\160\194\160dev@d,",
+      "\194\160 prod@p\194\160; the usual",
+    },
+    -- And what a Chinese or Japanese input method types for a space.
+    ["with ideographic spaces"] = {
+      "[defaults]",
+      "vault_identity_list =",
+      "\227\128\128dev@d,",
+      "\227\128\128prod@p\227\128\128; the usual",
+    },
+    ["with CRLF line endings"] = { "[defaults]\r", "vault_identity_list = dev@d,\r", "  prod@p\r" },
+  }) do
+    tests["ansible.cfg identity list " .. name .. " is read"] = function()
+      local fake = H.create_fake_vault()
+      local mine = H.make_password_file(fake.dir)
+      H.reset_config(fake, { password_files = false, vault_ids = "prod@" .. mine })
+      local root = H.make_project(lines)
+      local creds = H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" })
+      eq(creds.env.ANSIBLE_VAULT_IDENTITY_LIST, string.format("prod@%s,dev@%s/d,prod@%s/p", mine, root, root))
+    end
+  end
+
+  ---direnv and its like change the environment of a running Neovim.
+  tests["a variable in ansible.cfg has the value of the moment"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false, vault_ids = "mine@/mine" })
+    local root = H.make_project({ "[defaults]", "vault_identity_list = prod@$AVN_TEST_DIR/pass" })
+    H.open_file(root .. "/group_vars/prod/vault.yml")
+    for _, dir in ipairs({ "/first", "/second" }) do
+      vim.env.AVN_TEST_DIR = dir
+      complete("VaultEncrypt --encrypt-vault-id ")
+      local creds = H.resolve_credentials(nil, { file_path = vim.api.nvim_buf_get_name(0) })
+      eq(creds.env.ANSIBLE_VAULT_IDENTITY_LIST, "mine@/mine,prod@" .. dir .. "/pass")
+    end
+  end
+
+  tests["ansible.cfg is read again when it changes within a second"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({ "[defaults]" })
+    H.open_file(root .. "/group_vars/prod/vault.yml")
+    for index, label in ipairs({ "old", "new" }) do
+      H.write_file(root .. "/ansible.cfg", "[defaults]\nvault_encrypt_identity = " .. label .. "\n")
+      local time = 1700000000 + index / 4
+      vim.uv.fs_utime(root .. "/ansible.cfg", time, time)
+      eq(complete("VaultEncrypt --encrypt-vault-id "), { label })
+    end
+  end
+
+  ---Ansible fills it in for a setting that is a path, which an identity is not.
+  tests["{{CWD}} in a vault id is part of the name"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+    eq(
+      H.resolve_credentials({ vault_ids = "prod@{{CWD}}/pass" }).args,
+      { "--vault-id", "prod@" .. fake.dir .. "/{{CWD}}/pass" }
+    )
+    vim.env.ANSIBLE_VAULT_IDENTITY_LIST = "prod@{{CWD}}/pass"
+    eq(H.resolve_credentials().env.ANSIBLE_VAULT_IDENTITY_LIST, "prod@" .. fake.dir .. "/{{CWD}}/pass")
+  end
+
+  tests["ask_vault_pass is read the way Ansible spells true"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local function source(value)
+      local root = H.make_project({ "[defaults]", "ask_vault_pass = " .. value })
+      return credentials.describe(config.values, { file_path = root .. "/group_vars/prod/vault.yml" }).source
+    end
+    local spellings = { "y", "T", "yes ; always", "on", "1", "True" }
+    vim.list_extend(spellings, { "y\194\160; always", "y\227\128\128; always" })
+    for _, value in ipairs(spellings) do
+      eq(source(value), "ansible.cfg ask_vault_pass", value)
+    end
+    for _, value in ipairs({ "no", "n", "2", '"yes"' }) do
+      eq(source(value), "password_files", value)
+    end
+  end
+
   tests["several password files are one identity and are named explicitly"] = function()
     local fake = H.create_fake_vault()
     local first = H.make_password_file(fake.dir, "secret", "first pass")
