@@ -46,12 +46,16 @@ How each of these works is explained where it is implemented, mostly in
 every rule below is standing on a bug that already happened. They are
 invariants, not preferences.
 
-- Global options are **warned about, never changed**. `'shada'`, `'backup'`
-  and `'writebackup'` are the user's; `:checkhealth` reports the risk. Do not
-  "fix" this by mutating globals.
+- Global options are **warned about, never changed**. `'shada'`, `'backup'`,
+  `'writebackup'`, `'autowrite'` and `'autowriteall'` are the user's;
+  `:checkhealth` reports the risk. Do not "fix" this by mutating globals.
 - A password is **never written to a file**. If the helper cannot be
   installed, the operation fails. A file that is "removed on exit" is still a
   file a crash leaves behind.
+- Ciphertext is written **only with the chosen credential**. Reading may fall
+  back to the project's other identities, because a wrong password simply fails
+  to open the vault. A write that falls back succeeds, and leaves the user with
+  a file the password they named does not open.
 - No history tracking, sidecar metadata or database remembering that a file
   used to be a vault. A plaintext file the user saved and reopens later is
   just a file, and treating it as anything else re-introduces the copy this
@@ -79,13 +83,20 @@ the first priority forbids outright.
 Both lifecycles are first class. A change that works for whole files but not
 for inline values, or the reverse, is half a change.
 
+### Paths are literal, and relative to one place
+
+A path can come from a project's `ansible.cfg`, so reading one must never run
+anything: `~` and environment variables expand, and nothing else does. A
+relative path outside `ansible.cfg` means Neovim's working directory. The child
+runs elsewhere, so a path handed over unresolved can silently name another file.
+
 ### Argument completion reads, it never resolves
 
 Completing a vault id label means reading the labels a project has already
 named: the header on the buffer's own ciphertext, `setup()`, and Ansible's own
 configuration. The v0.2.0 cut-down dropped this and it is deliberately back —
-an `--encrypt-vault-id` typo is silent, because Ansible picks some other
-identity and still exits 0.
+an `--encrypt-vault-id` typo can be silent, because a password file has no label
+of its own and the vault simply records the misspelt one.
 
 What completion must never do is *resolve*: no child process, no password, no
 prompt, nothing that reaches a secret. It runs on a keystroke, and a label is a
