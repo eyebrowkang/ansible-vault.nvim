@@ -215,12 +215,15 @@ Configuration discovery checks:
 
 1. `$ANSIBLE_CONFIG`: a file, or a directory containing `ansible.cfg` or `.ansible.cfg`.
 2. `ansible.cfg` or `.ansible.cfg`, searching upward from the current file
-   (the working directory if there is no usable file directory).
+   (the working directory if there is no usable file directory). A file in a
+   directory that every user can write to is skipped with a warning.
 3. `~/.ansible.cfg`.
 4. `/etc/ansible/ansible.cfg`.
 
-Paths in the config file resolve relative to that file. Environment variables
-override the corresponding Ansible settings.
+Relative paths in the config file start at that file's directory. In command
+arguments, `setup()` and `ANSIBLE_*` variables they start at Neovim's working
+directory, so prefer absolute or `~` paths there. Environment variables override
+the corresponding Ansible settings.
 
 Normal credential priority is **command arguments → `setup()` password files →
 `setup()` vault IDs → Ansible environment/configuration → interactive prompt**.

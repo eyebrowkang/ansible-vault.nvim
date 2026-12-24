@@ -14,6 +14,7 @@ TABLE OF CONTENTS                                   *ansible-vault-contents*
    Keymaps ............................ |ansible-vault-keymaps|
 4. Configuration ...................... |ansible-vault-config|
 5. Credentials ........................ |ansible-vault-passwords|
+   Paths .............................. |ansible-vault-paths|
    Ansible configuration discovery .... |ansible-vault-ansible-cfg|
    Vault ID labels .................... |ansible-vault-vault-id-label|
 6. Protection and limits .............. |ansible-vault-security|
@@ -174,6 +175,11 @@ and Rekey. Other YAML entries are left unchanged.
     The target directory must already exist. For symbolic links, see
     |ansible-vault-permissions|.
 
+    {file} is read as described at |ansible-vault-paths|. In addition, `%`,
+    `#`, `#3` and `<cfile>` work as the whole argument, optionally with the
+    modifiers `:p` `:~` `:.` `:h` `:t` `:r` `:e`. Inside a longer argument,
+    such as `%:h/new.yml`, they are taken literally.
+
     `:write {other-file}` and `:saveas` cannot redirect this buffer's output.
     `:wq` and `:x` wait for encryption and saving; failure leaves the buffer
     open with your changes for retry. Credentials are obtained for each
@@ -317,8 +323,9 @@ current buffer's own ciphertext first, then the labels in `vault_ids` and
 `vault_encrypt_identity`. They are suggestions only — a label nobody has
 written down yet completes to nothing and can still be typed.
 
-Completed paths are backslash-escaped, so a name with a space in it stays one
-argument.
+File names are matched by prefix; wildcards are not expanded. A leading `~` or
+`$VAR` stays as you typed it. Completed paths are backslash-escaped, so a name
+with a space in it stays one argument.
 
                                                 *ansible-vault-keymaps*
 KEYMAPS
@@ -364,13 +371,14 @@ setup(opts) ~
                                     *ansible-vault-config-ansible_vault_path*
 ansible_vault_path ~
     String: path to the `ansible-vault` executable. nil uses PATH. For
-    Conda or another environment, use `<env>/bin/ansible-vault`.
+    Conda or another environment, use `<env>/bin/ansible-vault`. A name
+    without `/` is looked up on PATH; see |ansible-vault-paths| for others.
 
                                          *ansible-vault-config-password_files*
 password_files ~
     String or list of strings: password files or executable password
     scripts. Takes precedence over `vault_ids` when both are configured.
-    Paths are expanded with |expand()|. Example: >lua
+    See |ansible-vault-paths| for how paths are read. Example: >lua
         require("ansible-vault").setup({
           password_files = "~/.ansible/vault-pass",
         })
@@ -378,7 +386,7 @@ password_files ~
                                               *ansible-vault-config-vault_ids*
 vault_ids ~
     String or list of strings: vault identities such as
-    `"prod@~/.ansible/prod-pass"`. Source paths are expanded with |expand()|.
+    `"prod@~/.ansible/prod-pass"`. Source paths follow |ansible-vault-paths|.
     An identity whose source is `prompt` or `prompt_ask_vault_pass` is asked
     for in Neovim, once per operation and separately per identity; the
     password is never cached. This also applies to such an identity inherited
@@ -429,6 +437,17 @@ Ansible's other configured identities are removed. Ansible may still use
 configured identities when decrypting. Command credentials replace the
 plugin's setup selection, not your Ansible configuration.
 
+                                            *ansible-vault-paths*
+PATHS
+
+In command arguments, `setup()`, ANSIBLE_* variables and `ansible.cfg`, a path
+can use `~`, `$VAR` and `${VAR}`. A variable that is not set is left as it is
+written. Everything else is literal, including wildcards and backticks.
+
+A relative path in `ansible.cfg` starts at the directory of that file.
+Anywhere else it starts at Neovim's working directory, not at the edited file
+or the project.
+
                                             *ansible-vault-ansible-cfg*
 ANSIBLE.CFG DISCOVERY
 
@@ -438,12 +457,13 @@ The first discovered configuration is used, in this order:
    `ansible.cfg` or `.ansible.cfg`.
 2. `ansible.cfg` or `.ansible.cfg`, walking upward from the current file.
    If its directory is unavailable, start at Neovim's working directory.
+   A file in a directory that every user can write to is skipped with a
+   warning. Set $ANSIBLE_CONFIG to the file to use it anyway.
 3. `~/.ansible.cfg`.
 4. `/etc/ansible/ansible.cfg`.
 
-Ansible runs from the discovered config directory. Relative paths inside
-that file resolve relative to the config file, not the edited YAML file.
-A missing $ANSIBLE_CONFIG target does not stop the remaining search.
+Ansible runs from the discovered config directory. A missing $ANSIBLE_CONFIG
+target does not stop the remaining search.
 
 Supported [defaults] settings and corresponding environment variables:
 

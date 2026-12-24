@@ -197,11 +197,13 @@ require("ansible-vault").setup({
 
 1. `$ANSIBLE_CONFIG`：文件，或包含 `ansible.cfg` / `.ansible.cfg` 的目录。
 2. 从当前文件向上查找 `ansible.cfg` 或 `.ansible.cfg`；没有可用的文件目录时，
-   从工作目录开始。
+   从工作目录开始。如果所在目录允许所有用户写入，会跳过该文件并给出警告。
 3. `~/.ansible.cfg`。
 4. `/etc/ansible/ansible.cfg`。
 
-配置文件中的路径相对于该配置文件解析。环境变量覆盖对应的 Ansible 配置项。
+配置文件中的相对路径以该文件所在目录为准。命令参数、`setup()` 和 `ANSIBLE_*`
+环境变量中的相对路径以 Neovim 的工作目录为准，建议写绝对路径或以 `~` 开头的路径。
+环境变量覆盖对应的 Ansible 配置项。
 
 通常的凭据优先级为：**命令参数 → `setup()` 密码文件 → `setup()` vault ID →
 Ansible 环境变量/配置 → 交互输入**。命令凭据替换本次操作所用的插件配置选择，
