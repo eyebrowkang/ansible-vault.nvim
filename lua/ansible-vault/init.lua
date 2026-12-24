@@ -183,6 +183,9 @@ end
 ---them, so `:VaultEdit --vault-id prod@~/.pass` uses exactly that identity. The
 ---`false` sentinel is what `config.effective` reads as "explicitly unset", which a
 ---`nil` could not express through `tbl_deep_extend`.
+---
+---A path is made absolute here rather than when it is used: `:VaultEdit` and
+---`:VaultCreate` use it again at every save, and `:cd` may have come between.
 ---@param args string[]
 ---@param command table
 ---@return table|nil parsed, string|nil err
@@ -207,6 +210,12 @@ local function parse_operation_options(args, command)
         index = index + 2
       else
         index = index + 1
+      end
+
+      if value ~= "" and flag.complete == "file" then
+        value = credentials.expand_path(value)
+      elseif value ~= "" and flag.complete == "vault_id" then
+        value = credentials.expand_vault_id(value)
       end
 
       seen[flag.key] = true
@@ -426,9 +435,8 @@ end
 ---
 ---The label is the user's own name for an identity, and nothing here can know
 ---which names their project uses, so completion begins at the `@`. What follows
----it is a password file or one of Ansible's prompt sources. A label is required
----before that `@`, because `credentials` reads an identity the same way and
----would not accept what completing an empty one produced.
+---it is a password file or one of Ansible's prompt sources. Without a label it is
+---only a password file, which `--vault-password-file` already completes.
 ---
 ---Candidates carry the label back with them: Neovim replaces the whole ArgLead,
 ---not just the part after the separator.

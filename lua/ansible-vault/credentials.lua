@@ -104,10 +104,11 @@ local function is_nonempty_string(value)
   return type(value) == "string" and value ~= ""
 end
 
+---The absolute path a credential setting or argument names.
 ---@param path string
 ---@return string
 function M.expand_path(path)
-  return fs.expand(path)
+  return fs.absolute(fs.expand(path))
 end
 
 ---Whether a vault id source is one that makes `ansible-vault` ask for itself.
@@ -130,16 +131,12 @@ local function split_vault_id(vault_id)
   return vault_id:match("^([^@]+)@(.+)$")
 end
 
----Expand the source half of a `label@source` vault id, leaving Ansible's magic
+---Expand the source of a vault id the way `expand_path` does, leaving Ansible's magic
 ---`prompt` sources alone: they are not paths, and they are answered in `resolve`.
 ---@param vault_id string
 ---@return string
 function M.expand_vault_id(vault_id)
-  local label, source = split_vault_id(vault_id)
-  if not label or not source or M.is_prompt_source(source) then
-    return vault_id
-  end
-  return label .. "@" .. M.expand_path(source)
+  return ansible_cfg.resolve_vault_id(vault_id, nil)
 end
 
 ---Normalize a "string or list" config value to a list of non-empty strings.
@@ -499,6 +496,7 @@ end
 ---@field args string[] Credential flags
 ---@field env table|nil Extra environment for the child process
 ---@field cwd string|nil Working directory for the child process
+---@field executable? string Program to run, when an operation has settled on one
 ---@field plan? AnsibleVaultPlan Absent for the rekey target's own credentials
 
 ---Put the plugin's own identities ahead of Ansible's own, for the child only.
@@ -516,7 +514,9 @@ end
 ---
 ---The configured entries are also what carries an inherited `label@prompt`, and
 ---an answered one has to reach the child in its place — so the list is written
----out for that alone, even when the plugin supplies no identity of its own.
+---out for that alone, even when the plugin supplies no identity of its own. So is
+---a list from the environment: its relative paths were written against Neovim's
+---working directory, and the child has another.
 ---@param plan AnsibleVaultPlan
 ---@param pool AnsibleVaultPool
 ---@return table|nil env
@@ -526,8 +526,8 @@ local function identity_list_env(plan, pool)
   if type(configured) ~= "table" or #configured == 0 then
     return nil, nil
   end
-  if #pool.ours == 0 and not pool.answered then
-    -- Nothing to put in front of Ansible's own list and nothing replaced in it,
+  if #pool.ours == 0 and not pool.answered and not plan.cfg.env_settings.vault_identity_list then
+    -- Nothing to put in front of Ansible's own list and nothing changed in it,
     -- so leave it to resolve the way it always would.
     return nil, nil
   end

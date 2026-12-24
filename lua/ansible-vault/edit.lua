@@ -682,8 +682,11 @@ local FILE_KEYWORD = vim.regex([[^\%(%\|#\d*\|<cfile>\)\%(:[p~.htre]\)*$]])
 ---@param name string
 ---@return string
 local function create_target(name)
-  local path = FILE_KEYWORD:match_str(name) and vim.fn.expand(name) or credentials.expand_path(name)
-  return path ~= "" and vim.fn.fnamemodify(path, ":p") or ""
+  if FILE_KEYWORD:match_str(name) then
+    local path = vim.fn.expand(name)
+    return path ~= "" and vim.fn.fnamemodify(path, ":p") or ""
+  end
+  return credentials.expand_path(name)
 end
 
 ---Create a new vault file.
@@ -712,7 +715,9 @@ function M.create(opts)
 
   local dir = vim.fn.fnamemodify(path, ":h")
   local dir_stat = vim.uv.fs_stat(dir)
-  if not dir_stat or dir_stat.type ~= "directory" then
+  -- Still relative means Neovim's working directory is gone, though `.` can be
+  -- looked up as long as something is in it.
+  if path:sub(1, 1) ~= "/" or not dir_stat or dir_stat.type ~= "directory" then
     vim.notify("Directory does not exist: " .. dir, vim.log.levels.ERROR)
     return
   end

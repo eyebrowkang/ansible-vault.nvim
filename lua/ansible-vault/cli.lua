@@ -51,30 +51,43 @@ local function timeout()
   return nil
 end
 
----The argv prefix that runs `ansible-vault`, honouring `ansible_vault_path`.
+---The absolute path of the `ansible-vault` to run, honouring `ansible_vault_path`.
+---
+---A bare name is looked up on PATH here and not by the child, which runs in the
+---directory of `ansible.cfg`: a relative PATH entry would let a project supply
+---the program that is handed the plaintext.
 ---
 ---Public because `:checkhealth` reports the executable it would actually use, and
 ---resolving that itself would be a second implementation that could disagree.
 ---@param opts? table
----@return string[]
-function M.executable_argv(opts)
+---@return string|nil path
+---@return string|nil err
+function M.executable(opts)
   local effective = config.effective(opts)
   local executable = "ansible-vault"
   if config.is_nonempty_string(effective.ansible_vault_path) then
     executable = fs.expand(effective.ansible_vault_path)
+    if executable:find("/", 1, true) then
+      executable = fs.absolute(executable)
+    end
   end
 
-  return { executable }
+  -- `exepath()` raises on an empty name, which an empty variable expands to.
+  local path = executable ~= "" and vim.fn.exepath(executable) or ""
+  if path == "" then
+    local name = executable ~= "" and executable or effective.ansible_vault_path
+    return nil, string.format("ansible-vault executable not found: %s", name)
+  end
+  return path, nil
 end
 
+---@param executable string
 ---@param action string
 ---@param args string[]
 ---@param target? string|false
----@param opts? table
 ---@return string[]
-function M.build_argv(action, args, target, opts)
-  local argv = M.executable_argv(opts)
-  table.insert(argv, action)
+function M.build_argv(executable, action, args, target)
+  local argv = { executable, action }
   for _, arg in ipairs(args or {}) do
     table.insert(argv, tostring(arg))
   end
@@ -123,7 +136,7 @@ local function sensitive_strings(argv, creds)
     end
     seen[value] = true
     table.insert(values, value)
-    local source = value:match("^[^@]+@(.+)$")
+    local source = value:match("^[^@]*@(.+)$")
     if source then
       add(source)
     end
@@ -199,7 +212,15 @@ end
 ---@param callback fun(success: boolean, output: string)
 ---@return vim.SystemObj|nil
 local function spawn(action, args, opts, creds, stdin, file, callback)
-  local argv = M.build_argv(action, args or {}, file or "-", opts)
+  local executable, executable_err = creds and creds.executable, nil
+  if not executable then
+    executable, executable_err = M.executable(opts)
+  end
+  if not executable then
+    callback(false, executable_err)
+    return nil
+  end
+  local argv = M.build_argv(executable, action, args or {}, file or "-")
 
   -- The subcommand's own environment is applied here rather than folded into the
   -- credentials, because it is a property of the subcommand: `rekey` inheriting

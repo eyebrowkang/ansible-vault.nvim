@@ -290,7 +290,7 @@ return function(H, tests)
       return H.encrypted(buf)
     end, "the completed argument must be a usable command line")
     yes(
-      H.log_has_line(fake.log, "ARG:dir with space/pass file"),
+      H.log_has_line(fake.log, "ARG:" .. path),
       "the escaping must come back off again, as one argv item: " .. H.read_file(fake.log)
     )
     eq(H.read_file(path), "secret\n", "and that is the password file that was completed")
@@ -322,8 +322,7 @@ return function(H, tests)
     eq(complete("VaultEncrypt --encrypt-vault-id brand-new"), {}, "an unseen label is still the user's to type")
     eq(complete("VaultEncrypt --vault-id brand-new"), {})
 
-    -- `credentials` requires a label before the separator, so completing without
-    -- one would offer an identity it then refuses to read.
+    -- Without a label it is only a password file, which has a flag of its own.
     eq(complete("VaultEncrypt --vault-id @"), {})
   end
 
@@ -531,6 +530,167 @@ return function(H, tests)
     }) do
       eq(H.resolve_credentials({ password_files = { path } }).args, { "--vault-password-file", expected }, path)
     end
+  end
+
+  ---The child runs in the directory of `ansible.cfg`. A relative path handed
+  ---over as written would be looked up there, where a file of the same name is
+  ---somebody else's password.
+  tests["a relative path means Neovim's directory, not the config's"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({ "[defaults]", "forks = 5" })
+    H.write_file(root .. "/pass", "theirs\n")
+    local file = root .. "/group_vars/prod/vault.yml"
+
+    vim.cmd("cd " .. vim.fn.fnameescape(H.temp_dir()))
+    local here = vim.fn.getcwd()
+    H.write_file(here .. "/pass", "secret\n")
+
+    ---@param setup table
+    ---@param arguments string
+    ---@param env? table<string, string>
+    local function opens_with_ours(setup, arguments, env)
+      H.reset_config(fake, vim.tbl_extend("keep", setup, { password_files = false }))
+      for name, value in pairs(env or {}) do
+        vim.env[name] = value
+      end
+      H.write_file(file, table.concat(H.envelope("plain: old\n", "secret", "prod"), "\n") .. "\n")
+      local buf = H.open_file(file)
+      vim.cmd("VaultDecrypt " .. arguments)
+      H.wait_until(function()
+        return H.lines(buf)[1] == "plain: old"
+      end, vim.inspect({ setup, arguments, env }))
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+
+    opens_with_ours({}, "--vault-password-file pass")
+    opens_with_ours({}, "--vault-password-file ./pass")
+    opens_with_ours({}, "--vault-id prod@pass")
+    opens_with_ours({}, "--vault-id pass")
+    opens_with_ours({}, "--vault-id @pass")
+    opens_with_ours({ password_files = "pass" }, "")
+    opens_with_ours({ vault_ids = { "prod@./pass" } }, "")
+    opens_with_ours({}, "", { ANSIBLE_VAULT_PASSWORD_FILE = "pass" })
+    opens_with_ours({}, "", { ANSIBLE_VAULT_PASSWORD_FILE = "{{CWD}}/pass" })
+    opens_with_ours({}, "", { ANSIBLE_VAULT_IDENTITY_LIST = "prod@pass" })
+    opens_with_ours({}, "", { ANSIBLE_VAULT_IDENTITY_LIST = "./pass" })
+    opens_with_ours({}, "", { ANSIBLE_VAULT_IDENTITY_LIST = "@pass" })
+
+    -- Now part of the path, and Ansible reads what precedes an `@` as a label.
+    vim.fn.mkdir(here .. "/@org")
+    vim.cmd("cd @org")
+    H.write_file("pass", "secret\n")
+    opens_with_ours({}, "--vault-id pass")
+  end
+
+  tests["a relative rekey target means Neovim's directory"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    vim.cmd("cd " .. vim.fn.fnameescape(H.temp_dir()))
+    local here = vim.fn.getcwd()
+    eq(
+      credentials.rekey_args(config.effective({ new_password_file = "new" })),
+      { "--new-vault-password-file", here .. "/new" }
+    )
+    eq(
+      credentials.rekey_args(config.effective({ new_vault_id = "prod@./new" })),
+      { "--new-vault-id", "prod@" .. here .. "/new" }
+    )
+  end
+
+  ---Create asks for credentials when it is saved, and `:cd` may have happened
+  ---since the command named one.
+  tests["a relative credential argument survives :cd before the save"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local first, second = H.temp_dir(), H.temp_dir()
+    H.write_file(first .. "/pass", "secret\n")
+    H.write_file(second .. "/pass", "other\n")
+    vim.cmd("cd " .. vim.fn.fnameescape(first))
+    vim.cmd("VaultCreate --vault-password-file pass new.yml")
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "secret: created" })
+    vim.cmd("cd " .. vim.fn.fnameescape(second))
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return vim.fn.filereadable(first .. "/new.yml") == 1
+    end)
+    yes(H.log_has_line(fake.log, "ARG:" .. first .. "/pass"), H.read_file(fake.log))
+  end
+
+  tests["a relative ansible_vault_path is Neovim's, and a bare name is found on PATH"] = function()
+    local fake = H.create_fake_vault()
+    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
+    vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+    vim.env.PATH = fake.dir .. ":" .. vim.env.PATH
+    vim.fn.mkdir(root .. "/bin", "p")
+    for _, path in ipairs({ "./fake vault", "../" .. vim.fs.basename(fake.dir) .. "/fake vault", "fake vault" }) do
+      H.reset_config(fake, { password_files = false, ansible_vault_path = path })
+      local buf = H.new_file_buffer(root .. "/group_vars/prod", "vault.yml", { "plain: value" })
+      vim.cmd("VaultEncrypt")
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end, path)
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end
+
+  tests["a relative path in a deleted directory does not become one in the root"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local gone = H.temp_dir()
+    vim.cmd("cd " .. vim.fn.fnameescape(gone))
+    vim.fn.delete(gone, "d")
+    eq(credentials.expand_path("pass"), "pass")
+    H.command_fails("VaultCreate new.yml")
+    yes(H.notification_contains("Directory does not exist"), H.notification_text())
+  end
+
+  tests["an ansible_vault_path that expands to nothing can be corrected and retried"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { ansible_vault_path = "$AVN_TEST_BIN" })
+    vim.env.AVN_TEST_BIN = ""
+    local buf = H.new_buffer({ "plain: value" })
+    H.command_fails("VaultEncrypt")
+    yes(H.notification_contains("executable not found: $AVN_TEST_BIN"), H.notification_text())
+
+    vim.env.AVN_TEST_BIN = fake.path
+    H.clear_notifications()
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf) or H.notified_error()
+    end)
+    yes(H.encrypted(buf), H.notification_text())
+  end
+
+  ---The child runs in the config's directory, and would look a relative entry of
+  ---PATH up there: a project could then supply the program that gets the secret.
+  tests["the program is the one Neovim finds on PATH, or none"] = function()
+    local fake = H.create_fake_vault()
+    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
+    vim.fn.mkdir(root .. "/bin")
+    H.write_file(root .. "/bin/fake vault", "#!/bin/sh\ntouch '" .. root .. "/started'\nexit 1\n")
+    vim.fn.setfperm(root .. "/bin/fake vault", "rwx------")
+
+    vim.cmd("cd " .. vim.fn.fnameescape(H.temp_dir()))
+    vim.fn.mkdir("bin")
+    vim.uv.fs_symlink(fake.path, "bin/fake vault")
+    vim.env.PATH = "bin:" .. vim.env.PATH
+    H.reset_config(fake, { password_files = false, ansible_vault_path = "fake vault" })
+
+    local buf = H.new_file_buffer(root .. "/group_vars/prod", "vault.yml", { "plain: value" })
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf) or H.notified_error()
+    end)
+    yes(H.encrypted(buf), H.notification_text())
+
+    vim.fn.delete("bin/fake vault")
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, H.inline("old", nil, "cfgsecret"))
+    for _, command in ipairs({ "VaultEncrypt", "VaultRekey --new-vault-password-file " .. root .. "/.vault_pass" }) do
+      H.command_fails(command)
+      yes(H.notification_contains("executable not found: fake vault"), H.notification_text())
+    end
+    eq(vim.fn.filereadable(root .. "/started"), 0, "the project's own program was run")
   end
 
   --- Asking for a password -------------------------------------------------

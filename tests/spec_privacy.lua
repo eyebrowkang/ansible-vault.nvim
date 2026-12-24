@@ -1191,6 +1191,16 @@ return function(H, tests)
     yes(H.encrypted(buf), "a failed decrypt must leave the ciphertext alone")
   end
 
+  tests["a failed operation does not reveal the file behind an empty label"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.make_password_file(fake.dir)
+    H.reset_config(fake, { password_files = false, vault_ids = "@" .. pass })
+    H.new_buffer(H.envelope("plain: old\n"))
+    vim.env.FAKE_VAULT_FAIL = pass .. " was not found"
+    H.command_fails("VaultDecrypt")
+    yes(H.notification_contains("<redacted> was not found"), H.notification_text())
+  end
+
   tests["a failed operation does not reveal a typed password"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })

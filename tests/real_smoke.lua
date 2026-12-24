@@ -958,6 +958,72 @@ check("each asking identity keeps its own password", function()
   assert_true(not select(1, opens_with(prod, path)), "the other label's answer must NOT be what it ended up under")
 end)
 
+---The child runs where `ansible.cfg` is, so a relative path handed over as
+---written finds the project's own file of that name: exit 0, the wrong key.
+check("a relative credential path means Neovim's directory, not the config's", function()
+  local home, project = temp_dir(), temp_dir()
+  local ours = password_file(home, "pass", "ours")
+  local theirs = password_file(project, "pass", "theirs")
+  write_file(project .. "/ansible.cfg", "[defaults]\nforks = 5\n")
+  local original = vim.fn.getcwd()
+  vim.cmd("cd " .. vim.fn.fnameescape(home))
+
+  for index, case in ipairs({
+    { arguments = "--vault-password-file pass" },
+    { arguments = "--vault-id prod@./pass" },
+    { arguments = "--vault-id @pass" },
+    { arguments = "", setup = { password_files = "./pass" } },
+    { arguments = "", env = "ANSIBLE_VAULT_PASSWORD_FILE", value = "./pass" },
+    { arguments = "", env = "ANSIBLE_VAULT_IDENTITY_LIST", value = "prod@pass" },
+    { arguments = "", env = "ANSIBLE_VAULT_IDENTITY_LIST", value = "@pass" },
+  }) do
+    reset(case.setup)
+    if case.env then
+      vim.env[case.env] = case.value
+    end
+    local path = project .. "/relative" .. index .. ".yml"
+    write_file(path, "token: relative\n")
+    local buf = open_file(path)
+    vim.cmd("VaultEncrypt " .. case.arguments)
+    wait_until(function()
+      return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
+    end, "a relative path must be usable: " .. vim.inspect(case))
+    vim.cmd("silent write")
+    if case.env then
+      vim.env[case.env] = nil
+    end
+    assert_true(select(1, opens_with(ours, path)), "sealed with the wrong password: " .. vim.inspect(case))
+    assert_true(not select(1, opens_with(theirs, path)), "the project's file was used: " .. vim.inspect(case))
+  end
+  vim.cmd("cd " .. vim.fn.fnameescape(original))
+end)
+
+---An unlabelled identity is filed under the project's `vault_identity`. The
+---working directory becomes part of the path, and Ansible splits an identity at
+---its first `@`.
+check("an unlabelled identity keeps the project's default label below an @ directory", function()
+  local dir = temp_dir()
+  vim.fn.mkdir(dir .. "/@org")
+  local pass = password_file(dir .. "/@org", "pass", "ours")
+  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity = team\n")
+  local original = vim.fn.getcwd()
+  vim.cmd("cd " .. vim.fn.fnameescape(dir .. "/@org"))
+  reset({})
+  for index, identity in ipairs({ "pass", "@pass" }) do
+    local path = dir .. "/labelled" .. index .. ".yml"
+    write_file(path, "token: labelled\n")
+    local buf = open_file(path)
+    vim.cmd("VaultEncrypt --vault-id " .. identity)
+    wait_until(function()
+      return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
+    end, "an unlabelled identity must be usable: " .. identity)
+    assert_eq(lines(buf)[1], "$ANSIBLE_VAULT;1.2;AES256;team", identity)
+    vim.cmd("silent write")
+    assert_true(select(1, opens_with(pass, path)), "sealed with the wrong password: " .. identity)
+  end
+  vim.cmd("cd " .. vim.fn.fnameescape(original))
+end)
+
 --- Report ----------------------------------------------------------------
 
 if failures > 0 then

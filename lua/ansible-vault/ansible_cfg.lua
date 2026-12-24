@@ -47,28 +47,40 @@ local function truthy(value)
 end
 
 ---Resolve a path the way Ansible does: `~` expands, and a relative path is taken
----relative to the config file that declared it.
+---relative to the config file that declared it, or to Neovim's working directory
+---when no config file did.
 ---@param value string
 ---@param base_dir string|nil
 ---@return string
 local function resolve_path(value, base_dir)
   local expanded = fs.expand(value)
-  if expanded:sub(1, 1) == "/" or not base_dir then
+  if not base_dir then
+    return fs.absolute(expanded)
+  end
+  if expanded:sub(1, 1) == "/" then
     return expanded
   end
   return base_dir .. "/" .. expanded
 end
 
----A vault id is `label@source`; only the source half is a path.
+---A vault id is `label@source`, split at the first `@`, or a bare source; only the
+---source is a path. An empty label means what a bare source does: Ansible files
+---both under its default identity.
 ---@param value string
----@param base_dir string|nil
+---@param base_dir string|nil Directory of the config file that declared it
 ---@return string
-local function resolve_vault_id(value, base_dir)
-  local label, source = value:match("^([^@]+)@(.+)$")
-  if not label or not source or source == "prompt" or source == "prompt_ask_vault_pass" then
+function M.resolve_vault_id(value, base_dir)
+  local label, source = value:match("^([^@]*)@(.*)$")
+  source = source or value
+  if source == "" or source == "prompt" or source == "prompt_ask_vault_pass" then
     return value
   end
-  return label .. "@" .. resolve_path(source, base_dir)
+  local path = resolve_path(source, base_dir)
+  if not label and path:find("@", 1, true) then
+    -- The directory may contain an `@`, and what precedes it is not a label.
+    label = ""
+  end
+  return label and label .. "@" .. path or path
 end
 
 ---Minimal `[defaults]` reader.
@@ -107,7 +119,7 @@ local function parse_ini(path)
             for entry in value:gmatch("[^,]+") do
               local item = entry:match("^%s*(.-)%s*$")
               if item ~= "" then
-                table.insert(entries, resolve_vault_id(item, base_dir))
+                table.insert(entries, M.resolve_vault_id(item, base_dir))
               end
             end
             settings[key:lower()] = entries
@@ -187,7 +199,12 @@ function M.env_settings()
 
   local password_file = vim.env.ANSIBLE_VAULT_PASSWORD_FILE
   if password_file and password_file ~= "" then
-    settings.vault_password_file = fs.expand(password_file)
+    -- `{{CWD}}` is Ansible's own spelling for the working directory, and would
+    -- otherwise be filled in with the child's.
+    local value = password_file:gsub("{{CWD}}", function()
+      return vim.fn.getcwd()
+    end)
+    settings.vault_password_file = resolve_path(value, nil)
   end
 
   local identity_list = vim.env.ANSIBLE_VAULT_IDENTITY_LIST
@@ -196,7 +213,7 @@ function M.env_settings()
     for entry in identity_list:gmatch("[^,]+") do
       local item = entry:match("^%s*(.-)%s*$")
       if item ~= "" then
-        table.insert(entries, resolve_vault_id(item, nil))
+        table.insert(entries, M.resolve_vault_id(item, nil))
       end
     end
     if #entries > 0 then
@@ -231,6 +248,7 @@ end
 ---@field cfg_source string Where the config came from
 ---@field cwd string|nil Directory `ansible-vault` should run in
 ---@field settings table Merged settings, environment winning over the file
+---@field env_settings table The part of `settings` that came from the environment
 ---@field has_credentials boolean Whether Ansible can find a password on its own
 ---@field credential_source string|nil Which layer supplies them, when it does
 ---@field label string|nil Vault id label Ansible would encrypt with
@@ -301,29 +319,34 @@ function M.resolve(file_path)
     cfg_source = cfg_source,
     cwd = cfg_path and vim.fn.fnamemodify(cfg_path, ":h") or nil,
     settings = settings,
+    env_settings = env_settings,
     has_credentials = has_credentials,
     credential_source = credential_source,
     label = label,
   }
 end
 
----The environment that makes the child read the config this module selected.
+---The environment that makes the child read what this module resolved.
 ---
----Without it the child only gets a working directory and Ansible re-runs its own
+---Without the config's path the child only gets a working directory and Ansible re-runs its own
 ---discovery there — which finds `ansible.cfg` but never `.ansible.cfg`, since that
 ---name is only ever read from `$HOME`. A project using the dotted name would have
 ---its credentials reported as available here and resolve to nothing in the child.
 ---
----This names the file Ansible was going to read anyway, so it cannot change which
+---A password file from the environment is passed on too, because the child would
+---look a relative one up in its own working directory. An identity list needs the
+---same, and `credentials.identity_list_env` sees to it.
+---
+---This names the files Ansible was going to read anyway, so it cannot change which
 ---layer wins. Only the child sees it: the user's own environment is not the
 ---plugin's to rewrite.
 ---@param cfg AnsibleVaultCfg
 ---@return table
 function M.config_env(cfg)
-  if not cfg.cfg_path then
-    return {}
-  end
-  return { ANSIBLE_CONFIG = cfg.cfg_path }
+  return {
+    ANSIBLE_CONFIG = cfg.cfg_path,
+    ANSIBLE_VAULT_PASSWORD_FILE = cfg.env_settings.vault_password_file,
+  }
 end
 
 return M

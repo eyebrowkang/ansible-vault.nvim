@@ -374,6 +374,10 @@ end
 ---The second stage runs under credentials built for the *new* identity alone.
 ---Reusing the old ones would let an `ansible.cfg` entry with the same label win
 ---the lookup and silently re-encrypt with the old password.
+---
+---The program and the directory are settled before the first stage, because
+---`:cd` or a new PATH in between would hand the plaintext to another program, or
+---have it read another `ansible.cfg`.
 ---@param buf integer
 ---@param region AnsibleVaultRegion
 ---@param opts? table
@@ -401,6 +405,12 @@ function M.rekey_region(buf, region, opts)
   end
 
   local planned_tick = buffer.changedtick(buf)
+  local cwd = vim.fn.getcwd()
+  local executable, executable_err = cli.executable(opts)
+  if not executable then
+    vim.notify("VaultRekey: " .. executable_err, vim.log.levels.ERROR)
+    return
+  end
 
   op.credentials(function(creds)
     if not creds then
@@ -408,6 +418,11 @@ function M.rekey_region(buf, region, opts)
     end
     if not buffer.start_operation(buf, "rekey") then
       return
+    end
+
+    for _, stage in ipairs({ creds, new_creds }) do
+      stage.executable = executable
+      stage.cwd = stage.cwd or cwd
     end
 
     cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)

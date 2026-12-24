@@ -1306,6 +1306,37 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end, "the rekeyed value must open with the NEW password")
   end
 
+  ---Two runs of `ansible-vault`, and `:cd` can come between them. The second one
+  ---is handed the plaintext.
+  tests["inline Rekey runs one program in one directory across :cd"] = function()
+    for _, path in ipairs({ "./fake vault", "fake vault" }) do
+      local fake = H.create_fake_vault()
+      local other = H.create_fake_vault()
+      H.write_file(other.path, "#!/bin/sh\ntouch '" .. other.dir .. "/started'\nexit 1\n")
+      local new = H.make_password_file(fake.dir, "new", "new")
+      H.reset_config(fake, { ansible_vault_path = path })
+      vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+      local original = vim.env.PATH
+      vim.env.PATH = fake.dir .. ":" .. original
+
+      local buf = H.new_buffer(H.inline("old"))
+      local before = H.text(buf)
+      vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+      vim.cmd("cd " .. vim.fn.fnameescape(other.dir))
+      vim.env.PATH = other.dir .. ":" .. original
+      H.wait_until(function()
+        return H.text(buf) ~= before or vim.fn.filereadable(other.dir .. "/started") == 1 or H.notified_error()
+      end, path)
+      vim.env.PATH = original
+
+      eq(vim.fn.filereadable(other.dir .. "/started"), 0, path .. ": the plaintext went to another program")
+      eq(H.calls(fake, "encrypt_string"), 1, H.notification_text())
+      for _, line in ipairs(H.log_lines(fake.log)) do
+        yes(not vim.startswith(line, "CWD:") or line == "CWD:" .. fake.dir, line)
+      end
+    end
+  end
+
   tests["a keyless list item survives Rekey with a real password change"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

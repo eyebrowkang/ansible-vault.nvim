@@ -46,13 +46,18 @@ end
 ---Make an expanded path absolute, against Neovim's working directory.
 ---
 ---Everything handed to `ansible-vault` goes through here, because the child runs
----somewhere else: in the directory `ansible.cfg` was found in.
+---somewhere else: in the directory `ansible.cfg` was found in. A relative path
+---stays one when Neovim's working directory has been deleted.
 ---@param path string
 ---@return string
 function M.absolute(path)
   if path:sub(1, 1) ~= "/" then
+    local cwd = vim.fn.getcwd()
+    if cwd == "" then
+      return path
+    end
     -- Joined first, so a literal leading `~` is not taken for a home directory.
-    path = vim.fn.getcwd() .. "/" .. path
+    path = cwd .. "/" .. path
   end
   return vim.fn.fnamemodify(path, ":p")
 end

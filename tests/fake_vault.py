@@ -81,6 +81,11 @@ def decode(data, secrets):
     return bytes.fromhex(payload["value"])
 
 
+def split_identity(identity):
+    label, at, source = identity.partition("@")
+    return (label or "default", source) if at else ("default", identity)
+
+
 def main():
     args = sys.argv[1:]
     log("CALL")
@@ -99,9 +104,7 @@ def main():
     while args:
         arg = args.pop(0)
         if arg in ("--vault-id", "--new-vault-id"):
-            identity = args.pop(0)
-            identity_label, source = identity.split("@", 1)
-            (new_sources if arg.startswith("--new") else sources).append((identity_label, source))
+            (new_sources if arg.startswith("--new") else sources).append(split_identity(args.pop(0)))
         elif arg in ("--vault-password-file", "--new-vault-password-file"):
             (new_sources if arg.startswith("--new") else sources).append(("default", args.pop(0)))
         elif arg == "--encrypt-vault-id":
@@ -121,8 +124,7 @@ def main():
             sources.append(("default", src))
         ids = os.environ.get("ANSIBLE_VAULT_IDENTITY_LIST", defaults.get("vault_identity_list", ""))
         for identity in filter(None, (item.strip() for item in ids.split(","))):
-            identity_label, src = identity.split("@", 1)
-            sources.append((identity_label, src))
+            sources.append(split_identity(identity))
     secrets = [(identity, password(src)) for identity, src in sources]
     if not secrets:
         raise ValueError("no credential was consumed")

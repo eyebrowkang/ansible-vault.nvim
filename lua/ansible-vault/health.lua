@@ -67,7 +67,7 @@ local function check_vault_ids(values)
 
     -- Both of Ansible's asking sources name a password the user types rather
     -- than a file to read, so neither can be missing from disk.
-    local source = vault_id:match("^[^@]+@(.+)$")
+    local source = vault_id:match("^[^@]*@(.+)$")
     if source and not credentials.is_prompt_source(source) and not path_exists(credentials.expand_path(source)) then
       health.warn(string.format("vault_id source is not readable: %s", credentials.expand_path(source)))
     end
@@ -101,11 +101,11 @@ function M.check()
     )
   end
 
-  local executable = cli.executable_argv()[1]
-  if vim.fn.executable(executable) == 1 then
+  local executable, executable_err = cli.executable()
+  if executable then
     health.ok("ansible-vault executable found: " .. executable)
   else
-    health.error("ansible-vault executable not found: " .. executable)
+    health.error(executable_err)
   end
 
   local values = config.values
