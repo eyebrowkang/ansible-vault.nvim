@@ -39,7 +39,7 @@ function M.encrypt(target, opts)
     local content = buffer.bytes(target)
     local args = op.with_encrypt_vault_id(creds.args, opts, creds, context)
 
-    cli.run("encrypt", content, args, function(success, output)
+    local finish = plaintext.refuse_writes_until(target, function(success, output)
       buffer.finish_operation(target, "encrypt")
 
       if not success then
@@ -58,7 +58,9 @@ function M.encrypt(target, opts)
         -- path releases the buffer.
         plaintext.leave(target)
       end
-    end, opts, creds)
+    end)
+
+    cli.run("encrypt", content, args, finish, opts, creds)
   end, opts, context, "encrypt")
 end
 

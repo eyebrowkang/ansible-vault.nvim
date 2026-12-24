@@ -251,7 +251,7 @@ function M.encrypt_region(buf, region, opts)
     table.insert(args, "--stdin-name")
     table.insert(args, parsed.var_name or "encrypted_string")
 
-    cli.run("encrypt_string", parsed.content, args, function(success, output)
+    local finish = plaintext.refuse_writes_until(buf, function(success, output, was_modified)
       buffer.finish_operation(buf, "encrypt_string")
 
       if not success then
@@ -271,6 +271,11 @@ function M.encrypt_region(buf, region, opts)
       if not lines then
         vim.notify("VaultEncrypt: " .. format_err, vim.log.levels.ERROR)
         return
+      end
+
+      -- The undo history records whether the text it goes back to was saved.
+      if was_modified == false then
+        vim.bo[buf].modified = false
       end
 
       -- Encrypting replaces plaintext, so the plaintext becomes undo history.
@@ -294,7 +299,9 @@ function M.encrypt_region(buf, region, opts)
       end
 
       vim.notify("Value encrypted successfully", vim.log.levels.INFO)
-    end, opts, creds)
+    end)
+
+    cli.run("encrypt_string", parsed.content, args, finish, opts, creds)
   end, opts, context, "encrypt")
 end
 

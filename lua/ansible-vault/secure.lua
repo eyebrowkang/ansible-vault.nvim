@@ -23,6 +23,31 @@ local function is_valid(buf)
   return type(buf) == "number" and vim.api.nvim_buf_is_valid(buf)
 end
 
+---Correct a short name that a directory change left behind. Call after taking a
+---buffer out of `acwrite`.
+---
+---Neovim keeps the relative name a buffer was opened by up to date across `:cd`,
+---'autochdir' and the like, but skips `acwrite` buffers. Ordinary reads and
+---writes use that name, so they would go to a file in the new directory.
+---
+---Only a directory change makes Neovim work the names out again. Going to the
+---previous directory and back is one that leaves `:cd -` as it was; where there is
+---none to go to, "changing" to the current directory has to do.
+---@param buf integer
+function M.refresh_name(buf)
+  local name = vim.api.nvim_buf_get_name(buf)
+  local cwd = vim.fn.getcwd()
+  if name == "" or vim.fn.fnamemodify(vim.fn.bufname(buf), ":p") == name or vim.fn.isdirectory(cwd) == 0 then
+    return
+  end
+
+  if pcall(vim.cmd, "noautocmd call chdir('-')") then
+    pcall(vim.cmd, "noautocmd call chdir('-')")
+  else
+    pcall(vim.cmd, "noautocmd call chdir(getcwd())")
+  end
+end
+
 ---Disable every buffer-local option that can persist buffer contents to disk.
 ---
 ---Must be called before decrypted content is written into the buffer. Safe to

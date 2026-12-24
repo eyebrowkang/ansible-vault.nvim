@@ -317,6 +317,7 @@ function H.run(test)
   local options = {}
   for _, key in ipairs({
     "hidden",
+    "autochdir",
     "updatecount",
     "undofile",
     "swapfile",

@@ -44,6 +44,13 @@ local secure = require("ansible-vault.secure")
 ---@type table<integer, AnsibleVaultSession>
 local sessions = {}
 
+---Buffers whose plaintext is being encrypted right now.
+---@type table<integer, true>
+local encrypting = {}
+
+local STILL_ENCRYPTING = "ansible-vault is still encrypting this buffer, so writing now would save the plaintext; "
+  .. "write again once the encryption has finished"
+
 ---@param buf? integer
 ---@return AnsibleVaultSession|nil
 function M.get(buf)
@@ -357,6 +364,10 @@ end
 ---@return string|nil err
 local function write_plaintext(session, path, bang)
   local buf = session.buf
+  if encrypting[buf] then
+    return false, STILL_ENCRYPTING
+  end
+
   local own
   path, own = plaintext_target(session, path)
 
@@ -444,6 +455,66 @@ function M.enter(buf)
 
   vim.notify("Buffer holds decrypted content. :w saves it as plaintext.", vim.log.levels.INFO)
   return true
+end
+
+---Refuse to write a buffer until its encryption has finished.
+---
+---The child runs in the background, so a `:wq` typed right after `:VaultEncrypt`
+---would otherwise save the plaintext and quit before the ciphertext arrived.
+---
+---`BufWriteCmd` rather than `BufWritePre`: when a Lua handler for the latter
+---fails, Neovim reports the error and then carries out a typed `:w` regardless.
+---The `acwrite` covers what that autocmd cannot. `:noautocmd w` skips it, and an
+---unnamed ordinary buffer loses it: Neovim drops the buffer-local autocmds while
+---naming the buffer after its first `:w {file}`.
+---
+---Marking the buffer modified is part of the refusal. Neovim quits an unmodified
+---buffer after `:wq` even if the write failed, and `:x` and `:wqa` do not try to
+---write one at all.
+---@param buf integer
+---@param callback fun(success: boolean, output: string, was_modified?: boolean) Handles the child's result, and is
+---told what 'modified' was if this changed it
+---@return fun(success: boolean, output: string) callback Allows writes again, then handles it
+function M.refuse_writes_until(buf, callback)
+  local kind = M.kind(buf)
+  if kind and kind ~= "plaintext" then
+    return callback
+  end
+
+  local guard, buftype
+  if not kind then
+    buftype = vim.bo[buf].buftype
+    vim.bo[buf].buftype = "acwrite"
+    guard = vim.api.nvim_create_autocmd({ "BufWriteCmd", "FileWriteCmd", "FileAppendCmd" }, {
+      buffer = buf,
+      desc = "Refuse to save plaintext that is still being encrypted",
+      callback = function()
+        error(STILL_ENCRYPTING, 0)
+      end,
+    })
+  end
+  encrypting[buf] = true
+
+  local was_modified = vim.bo[buf].modified
+  vim.bo[buf].modified = true
+  local tick = buffer.changedtick(buf)
+
+  return function(success, output)
+    encrypting[buf] = nil
+    if guard and buffer.is_valid(buf) then
+      pcall(vim.api.nvim_del_autocmd, guard)
+      vim.bo[buf].buftype = buftype
+      secure.refresh_name(buf)
+    end
+
+    -- Not put back before this: the callback compares 'changedtick' to tell whether
+    -- the user edited the buffer, and must see it untouched.
+    callback(success, output, was_modified)
+
+    if not was_modified and buffer.is_valid(buf) and buffer.changedtick(buf) == tick then
+      vim.bo[buf].modified = false
+    end
+  end
 end
 
 ---Give a buffer its normal write behaviour back.
