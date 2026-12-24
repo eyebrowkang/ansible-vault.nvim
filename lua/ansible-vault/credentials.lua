@@ -122,16 +122,6 @@ function M.is_prompt_source(source)
   return type(source) == "string" and PROMPT_SOURCES[source] == true
 end
 
----@param vault_id any
----@return string|nil label
----@return string|nil source
-local function split_vault_id(vault_id)
-  if type(vault_id) ~= "string" then
-    return nil, nil
-  end
-  return vault_id:match("^([^@]+)@(.+)$")
-end
-
 ---Expand the source of a vault id the way `expand_path` does, leaving Ansible's magic
 ---`prompt` sources alone: they are not paths, and they are answered in `resolve`.
 ---@param vault_id string
@@ -300,16 +290,16 @@ local function without_prompts(answers, identities)
   end
 
   for _, identity in ipairs(identities) do
-    local label, source = split_vault_id(identity)
-    if label and M.is_prompt_source(source) then
+    local label, source = ansible_cfg.split_vault_id(identity)
+    if M.is_prompt_source(source) then
       changed = true
       local replacement = answers.by_identity[identity]
       if not replacement then
-        local helper, err = ask(answers, label)
+        local helper, err = ask(answers, label ~= "" and label or nil)
         if not helper then
           return nil, changed, err
         end
-        replacement = label .. "@" .. helper
+        replacement = (label or "") .. "@" .. helper
         answers.by_identity[identity] = replacement
       end
       table.insert(result, replacement)

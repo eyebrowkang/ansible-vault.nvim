@@ -75,6 +75,14 @@ local function resolve_path_setting(value, base_dir)
   return resolve_path(filled, base_dir)
 end
 
+---@param value string
+---@return string|nil label
+---@return string source
+function M.split_vault_id(value)
+  local label, source = value:match("^([^@]*)@(.*)$")
+  return label, source or value
+end
+
 ---A vault id is `label@source`, split at the first `@`, or a bare source; only the
 ---source is a path. An empty label means what a bare source does: Ansible files
 ---both under its default identity.
@@ -82,8 +90,7 @@ end
 ---@param base_dir string|nil Directory of the config file that declared it
 ---@return string
 function M.resolve_vault_id(value, base_dir)
-  local label, source = value:match("^([^@]*)@(.*)$")
-  source = source or value
+  local label, source = M.split_vault_id(value)
   if source == "" or source == "prompt" or source == "prompt_ask_vault_pass" then
     return value
   end
@@ -417,7 +424,7 @@ function M.resolve(file_path)
 
   local label = settings.vault_encrypt_identity
   if (not label or label == "") and type(identities) == "table" and #identities == 1 then
-    label = identities[1]:match("^([^@]+)@") or identities[1]
+    label = identities[1]:match("^([^@]+)@") or settings.vault_identity
   end
   if not label or label == "" then
     label = nil

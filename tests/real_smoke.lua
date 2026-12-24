@@ -1062,6 +1062,45 @@ check("a vault id that asks is answered in Neovim", function()
   assert_eq(plaintext, "token: asked\n")
 end)
 
+for _, case in ipairs({
+  { "command", "@prompt" },
+  { "setup", "prompt_ask_vault_pass" },
+  { "environment", "@prompt_ask_vault_pass" },
+  { "ansible.cfg", "prompt" },
+}) do
+  check("an unlabelled prompt from " .. case[1] .. " leaves stdin intact", function()
+    local dir = temp_dir()
+    local pass = password_file(dir, "pass", "typed-secret")
+    local path = dir .. "/vars.yml"
+    local content = "same\nsame\nkeep this line\n"
+    write_file(path, content)
+    local command = "VaultEncrypt"
+    reset(case[1] == "setup" and { vault_ids = case[2] } or {})
+    if case[1] == "command" then
+      command = command .. " --vault-id " .. case[2]
+    elseif case[1] == "environment" then
+      vim.env.ANSIBLE_VAULT_IDENTITY_LIST = case[2]
+    elseif case[1] == "ansible.cfg" then
+      write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = " .. case[2] .. "\n")
+    end
+
+    open_file(path)
+    with_answers({ [""] = "typed-secret" }, function(asked)
+      vim.cmd(command)
+      wait_until(function()
+        return #notifications > 0
+      end)
+      assert_eq(#asked, 1, "Neovim must ask for the password")
+      assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+    end)
+    vim.env.ANSIBLE_VAULT_IDENTITY_LIST = nil
+    vim.cmd("silent write")
+    local ok, plaintext = opens_with(pass, path)
+    assert_true(ok, "the typed password must open the vault")
+    assert_eq(plaintext, content)
+  end)
+end
+
 ---An asking entry in the project's own `vault_identity_list` is inherited, not
 ---named by the plugin, and it reaches the child through the identity list rather
 ---than through a flag.
