@@ -295,7 +295,8 @@ return function(H, tests)
       lines = { "a: 1", "api_key: " .. SECRET },
       edit = "normal! 2GA_edited",
       save = true,
-      cancel = "2VaultEncrypt",
+      -- A continuation line would be refused before the prompt.
+      cancel = "1VaultEncrypt",
     },
   }) do
     tests["whole Encrypt leaves no plaintext for U or the undo file (" .. name .. ")"] = function()

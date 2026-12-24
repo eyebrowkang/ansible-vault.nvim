@@ -66,8 +66,10 @@ end
 ---is ordinary data: `don't # deployment password` is the plain scalar `don't`
 ---with a comment after it, and treating the apostrophe as an opening quote
 ---would encrypt the comment as part of the password.
-function M.strip_comment(line)
-  local quote, escaped, started
+---@param quote? string Open quote carried over from the previous line
+---@return string text, string|nil open_quote
+function M.strip_comment(line, quote)
+  local escaped, started = false, quote ~= nil
   local i = 1
   while i <= #line do
     local c = line:sub(i, i)
@@ -94,7 +96,7 @@ function M.strip_comment(line)
     end
     i = i + 1
   end
-  return line
+  return line, quote
 end
 
 local ESCAPES = {
@@ -121,7 +123,7 @@ local function scalar(value)
   value = M.strip_comment(value):gsub("[ \t]+$", "")
   local quote = value:sub(1, 1)
   if quote ~= "'" and quote ~= '"' then
-    if value:match("^[!&*%[%]{}|>@`%%]") or value:match(":%s") or value:match("^%-[ \t]") then
+    if value:match("^[!&*%[%]{}|>@`%%]") or value:match(":%s") or value:match("^%-%f[%s%z]") then
       return nil, "select one scalar, not a YAML collection, tag, or alias"
     end
     return value
@@ -270,6 +272,106 @@ local function shape(line)
   return { indent = indent, dash = dash or "", rest = after or rest }
 end
 
+local function skip_properties(line, col)
+  local tagged = false
+  while line:match("^[!&]", col) do
+    tagged = tagged or line:sub(col, col) == "!"
+    col = line:match("^%S+%s*()", col)
+  end
+  return col, tagged
+end
+
+---A key or dash with no value leaves the next line free to start one.
+---A value on its own line still belongs to the preceding key or dash, so
+---its continuation can be indented less than its first line.
+local function value_start(line, col, base)
+  while line:sub(col, col) == "-" do
+    if col == #line then
+      return col - 1, ""
+    end
+    local after = line:match("^%-[ \t]+()", col)
+    if not after then
+      break
+    end
+    base, col = col - 1, after
+  end
+
+  if line:find(":", col, true) then
+    -- Avoid decoding every simple key in a large mapping.
+    local rest = line:match("^[%w_.-]+:[ \t]+(.*)", col)
+    if rest then
+      return col - 1, rest
+    end
+    -- A key's anchor or tag marks its column, even when the key follows a dash.
+    local key_col = skip_properties(line, col)
+    local key = M.parse_key_line(line:sub(key_col))
+    if key then
+      return col - 1, key.rest
+    end
+  end
+  return base, line:sub(col)
+end
+
+local function scan_line(line, row, base, start, quote, tag)
+  if quote then
+    local _, remaining = M.strip_comment(line, quote)
+    return base, start, remaining
+  end
+  local col = line:find("%S")
+  if col == 1 and line:match("^%-%-%-%f[%s%z]") then
+    base, start, tag = -1, nil, nil
+    col = line:find("%S", 4)
+  end
+  if not col or (start and col - 1 > base) or line:sub(col, col) == "#" then
+    return base, start, nil, tag
+  end
+
+  local rest
+  base, rest = value_start(line, col, base)
+  local value_col, tagged = skip_properties(rest, 1)
+  rest = rest:sub(value_col)
+  if rest == "" or rest:sub(1, 1) == "#" then
+    -- An anchor on its own line still belongs to the preceding tagged value.
+    if tagged then
+      tag = row
+    elseif col - 1 <= base then
+      tag = nil
+    end
+    return base, nil, nil, tag
+  end
+  if rest:match("^[\"']") then
+    local _, remaining = M.strip_comment(rest)
+    return base, row, remaining
+  end
+  return base, row
+end
+
+---Read in order: a key, dash or comment inside a block is just text, and
+---a quoted scalar can even continue at column zero. Keep only the current
+---scalar and read in batches so a long file need not be copied into Lua.
+---@return integer|nil first line of a value containing the start of the range
+---@return integer|nil indentation of the key or dash above a standalone value
+function M.value_above(buf, row, line)
+  local base, start, quote, tag = -1, nil, nil, nil
+  for offset = 0, row - 2, 1024 do
+    local lines = vim.api.nvim_buf_get_lines(buf, offset, math.min(offset + 1024, row - 1), false)
+    for i, previous in ipairs(lines) do
+      base, start, quote, tag = scan_line(previous, offset + i, base, start, quote, tag)
+    end
+  end
+  if start and (quote or M.indent_width(line) > base or not line:find("%S")) then
+    return start
+  end
+  -- A standalone scalar would gain a second tag. A child key or list item
+  -- has its own value, so the parent's tag does not apply to it.
+  if (tag or base >= 0) and M.indent_width(line) > base then
+    local parsed = shape(line)
+    if not parsed.key_raw and parsed.dash == "" then
+      return tag, base
+    end
+  end
+end
+
 function M.is_block_opener(line)
   return type(line) == "string" and M.parse_block_scalar(shape(line).rest) ~= nil
 end
@@ -395,8 +497,9 @@ end
 ---that does not at the end of a file.
 ---@param lines string[]
 ---@param last_eol boolean
+---@param parent_indent? integer Indentation of a key or dash on an earlier line
 ---@return table|nil parsed, string|nil err
-function M.parse_plaintext(lines, last_eol)
+function M.parse_plaintext(lines, last_eol, parent_indent)
   if #lines == 0 then
     return nil, "empty selection"
   end
@@ -417,7 +520,7 @@ function M.parse_plaintext(lines, last_eol)
     -- Anything below this line indented past the key belongs to this value:
     -- a nested mapping, a list, or a plain scalar continued on the next line.
     -- `vars:` with children under it is *not* an empty value to encrypt.
-    parsed.continues_at = scalar_base(parsed) + 1
+    parsed.continues_at = (parent_indent or scalar_base(parsed)) + 1
     return parsed
   end
   if block.style ~= "|" then

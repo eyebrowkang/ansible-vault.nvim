@@ -152,6 +152,87 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.calls(fake), 0)
   end
 
+  tests["range Encrypt refuses a partial value before asking for a password"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return "secret"
+    end)
+    for _, case in ipairs({
+      { 3, { "password: |-", "  first", "  second" } },
+      { 3, { "password: |+", "  first", "" } },
+      { 2, { "conf: |", "  password: secret", "  more" } },
+      { 2, { "--- |", "  password: secret" } },
+      { 4, { "conf: >2- # note", "  vars:", "", "    - item" } },
+      { 3, { "- |", "  first", "  # still text" } },
+      { "3,4", { "vars:", "  conf: |", "    password: |", "      secret" } },
+      { "2,4", { "conf: |", "  key: !vault |", "    $ANSIBLE_VAULT;1.1;AES256", "    6162" } },
+      { 3, { "motd: hello", "", "  world" } },
+      { 3, { "motd:", "    hello", "  world" } },
+      { 2, { "- key: 'first", "    last'" } },
+      { 2, { 'password: "first', 'last"' } },
+      { 3, { 'password: "first', "  second", 'key: last"' } },
+      { 3, H.inline("secret") },
+      { 4, { "a:", "  b: 1", "&x c: |", "  password: secret", "  other: s2" } },
+      { 4, { "a:", "  b: 1", "!!str c: >", "  password: secret" } },
+      { 2, { "password: !!str", "  secret" } },
+      { 3, { "password: &key !!str", "  # note", "  secret" } },
+      { 3, { "password: !!str", "  &key", "  secret" } },
+      { 2, { "password:", "  first", "  second" }, "stops in the middle" },
+      { 2, { "-", "    first", "", "  second" }, "stops in the middle" },
+      { 2, { "- password:", "      first", "    second" }, "stops in the middle" },
+      { 1, { "-", "  # note", "  secret" }, "select one scalar" },
+    }) do
+      local input = case[2]
+      local buf = H.new_buffer(input)
+      H.clear_notifications()
+      vim.cmd(case[1] .. "VaultEncrypt")
+      eq(prompts, 0, vim.inspect(input))
+      yes(H.notified_error(), vim.inspect(input))
+      yes(H.notification_contains(case[3] or "select the entire value"), H.notification_text())
+      eq(H.lines(buf), input)
+      no(vim.bo[buf].modified)
+      eq(H.calls(fake), 0)
+    end
+  end
+
+  tests["range Encrypt accepts a complete value below other YAML lines"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    for _, case in ipairs({
+      { { "vars: # group", "  other: keep", "", "  # note", "  password: secret" }, "  password: !vault |" },
+      { { "items:", "  - first", "  - secret" }, "  - !vault |" },
+      { { "items: &defaults", "  - - first", "    - secret" }, "    - !vault |" },
+      { { "- name: one", "  password: secret" }, "  password: !vault |" },
+      { { "- &web name: nginx", "  password: secret" }, "  password: !vault |" },
+      { { "&x vars:", "  password: secret" }, "  password: !vault |" },
+      { { "- !!str name: one", "  password: secret" }, "  password: !vault |" },
+      { { "- note: |", "    text", "  password: secret" }, "  password: !vault |" },
+      { { "note: 'first", "  last'", "password: secret" }, "password: !vault |" },
+      { { "password:", "  # note", "  secret" }, "  !vault |" },
+      { { "password: &key", "  secret" }, "  !vault |" },
+      { { "vars: !!map", "  password: secret" }, "  password: !vault |" },
+      { { "vars: !!map", "  a:", "    secret" }, "    !vault |" },
+      { { "password:", "  secret", "  # note", "other: keep" }, "  !vault |", 2 },
+      { { "-", "  secret", "", "- keep" }, "  !vault |", 2 },
+      { { "- password:", "    secret", "  other: keep" }, "    !vault |", 2 },
+    }) do
+      local input, expected = case[1], case[2]
+      local row = case[3] or #input
+      local buf = H.new_buffer(input)
+      vim.cmd(row .. "VaultEncrypt")
+      H.wait_until(function()
+        return H.lines(buf)[row] == expected
+      end, vim.inspect(input))
+      local lines = H.lines(buf)
+      eq(vim.list_slice(lines, 1, row - 1), vim.list_slice(input, 1, row - 1))
+      local tail = vim.list_slice(input, row + 1)
+      eq(vim.list_slice(lines, #lines - #tail + 1), tail)
+    end
+  end
+
   tests["range Encrypt still refuses a parent key or a literal cut before a hash line"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

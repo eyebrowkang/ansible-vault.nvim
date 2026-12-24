@@ -27,6 +27,7 @@ local yaml = require("ansible-vault.yaml")
 ---@field start_row integer 1-based, inclusive
 ---@field end_row integer 1-based, inclusive
 ---@field lines string[]
+---@field parent_indent? integer Indentation of the key or dash above a standalone value
 ---@field parsed table|nil Set when the region is a `!vault` block
 
 ---Whole lines, always.
@@ -119,6 +120,16 @@ function M.resolve_scope(buf, opts, want)
     local region = M.line_region(buf, opts.line1, opts.line2)
     if not region then
       return nil, "the given range is empty"
+    end
+    -- Even a complete-looking vault block can be text inside a larger value.
+    if want == "plain" then
+      local start
+      start, region.parent_indent = yaml.value_above(buf, region.start_row, region.lines[1])
+      if start then
+        return nil,
+          ("VaultEncrypt: the selection starts inside the value that begins on line %d. "):format(start)
+            .. "Select the entire value."
+      end
     end
     local parsed, err = yaml.parse_block(table.concat(region.lines, "\n"))
     if err then
@@ -216,7 +227,8 @@ end
 ---@param region AnsibleVaultRegion
 ---@param opts? table
 function M.encrypt_region(buf, region, opts)
-  local parsed, parse_err = yaml.parse_plaintext(region.lines, has_trailing_eol(buf, region.end_row))
+  local parsed, parse_err =
+    yaml.parse_plaintext(region.lines, has_trailing_eol(buf, region.end_row), region.parent_indent)
   if not parsed then
     vim.notify("VaultEncrypt: " .. (parse_err or "the selection is not a single YAML value"), vim.log.levels.ERROR)
     return
