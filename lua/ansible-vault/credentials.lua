@@ -676,6 +676,10 @@ function M.rekey_args(config, context)
   end
 
   if is_nonempty_string(new_vault_id) then
+    local _, source = ansible_cfg.split_vault_id(new_vault_id)
+    if M.is_prompt_source(source) then
+      return nil, "Cannot prompt for a new vault password yet; use a password file with --new-vault-password-file"
+    end
     local err = yaml.label_error(vault_id_label(new_vault_id, "default"))
     if err then
       return nil, err

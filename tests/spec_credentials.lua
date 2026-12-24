@@ -346,11 +346,12 @@ return function(H, tests)
       local offered = complete(flag .. " prod@")
       yes(vim.tbl_contains(offered, "prod@vault-pass"), vim.inspect(offered))
       yes(vim.tbl_contains(offered, "prod@group_vars/"), "a directory leads to a password file")
-      yes(vim.tbl_contains(offered, "prod@prompt"), "asking in Neovim is a source like any other")
+      local can_ask = flag == "VaultEncrypt --vault-id"
+      eq(vim.tbl_contains(offered, "prod@prompt"), can_ask)
 
       -- Neovim replaces the whole argument, so the label has to come back too.
       eq(complete(flag .. " prod@vault-p"), { "prod@vault-pass" })
-      eq(complete(flag .. " prod@pro"), { "prod@prompt", "prod@prompt_ask_vault_pass" })
+      eq(complete(flag .. " prod@pro"), can_ask and { "prod@prompt", "prod@prompt_ask_vault_pass" } or {})
     end
   end
 
@@ -1377,6 +1378,22 @@ io.stdout:write("SEARCH_OK\n")
   end
 
   --- Rekey argv ----------------------------------------------------------
+
+  for _, kind in ipairs({ "file", "inline" }) do
+    tests["rekey refuses a prompt for the new " .. kind .. " password before running Ansible"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local before = kind == "file" and H.envelope("secret") or H.inline("secret")
+      local buf = H.new_file_buffer(fake.dir, "vault.yml", before)
+      for _, id in ipairs({ "prod@prompt", "prompt", "@prompt_ask_vault_pass", "prod@prompt_ask_vault_pass" }) do
+        H.clear_notifications()
+        vim.cmd("VaultRekey --new-vault-id " .. id)
+        yes(H.notification_contains("password file"), id)
+        eq(H.lines(buf), before)
+        eq(H.calls(fake), 0)
+      end
+    end
+  end
 
   tests["rekey builds new-credential flags and never passes --encrypt-vault-id"] = function()
     local function args(opts, context)
