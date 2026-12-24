@@ -445,6 +445,7 @@ return function(H, tests)
     vim.api.nvim_buf_set_name(source, path .. ".renamed")
     local message = H.write_fails()
     yes(message:find("renamed", 1, true), message)
+    yes(message:find("ansible-vault-troubleshooting", 1, true), message)
     eq(H.lines(source), input, "the block must be left exactly as it was")
     eq(H.read_file(path), disk)
     yes(vim.bo[scratch].modified)
@@ -468,6 +469,7 @@ return function(H, tests)
     pcall(vim.api.nvim_buf_delete, source, { force = true })
     local message = H.write_fails()
     yes(message:find("no longer exists", 1, true), message)
+    yes(message:find("ansible-vault-troubleshooting", 1, true), message)
     yes(vim.bo[scratch].modified)
     eq(H.calls(fake, "encrypt_string"), 0, "there is nowhere to put the result, so nothing should run")
   end
@@ -521,7 +523,8 @@ return function(H, tests)
     vim.defer_fn(function()
       pcall(vim.api.nvim_buf_delete, source, { force = true })
     end, 100)
-    H.write_fails()
+    local message = H.write_fails()
+    yes(message:find("ansible-vault-troubleshooting", 1, true), message)
     no(vim.api.nvim_buf_is_valid(source))
     eq(H.read_file(path), disk, "the source file must be untouched either way")
     yes(vim.bo[scratch].modified)
@@ -656,6 +659,7 @@ return function(H, tests)
 
       local message = H.write_fails()
       yes(message:find(disruption == "gone" and "no longer exists" or disruption, 1, true), message)
+      yes(message:find("ansible-vault-troubleshooting", 1, true), message)
       eq(H.read_file(path), before, "a conflicting source must stop publication before the child runs")
       yes(vim.bo[scratch].modified, "the protected scratch must keep the unsaved plaintext for recovery")
       eq(H.calls(fake, "encrypt"), 0)
@@ -698,6 +702,7 @@ return function(H, tests)
 
       local message = H.write_fails()
       yes(message:find(disruption == "gone" and "no longer exists" or "renamed", 1, true), message)
+      yes(message:find("ansible-vault-troubleshooting", 1, true), message)
       eq(H.read_file(path), before, "a late source conflict must not overwrite the target")
       yes(vim.bo[scratch].modified, "the protected scratch must retain the user's recovery text")
       eq(H.calls(fake, "encrypt"), 1)
@@ -780,15 +785,333 @@ return function(H, tests)
     no(vim.bo[buf].modified)
   end
 
-  --- One session per target ---------------------------------------------
+  --- Closing and reopening a session --------------------------------------
 
-  tests["a second Edit of the same target is refused"] = function()
-    local _, source = whole_edit_fixture()
-    H.open_scratch("VaultEdit", source)
-    vim.api.nvim_set_current_buf(source)
-    H.command_fails("VaultEdit")
-    yes(H.notification_contains("already open"), H.notification_text())
+  ---A session of one kind, and a way to run the command that opened it again.
+  local function reopenable(kind)
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local source, command, path
+    if kind == "create" then
+      source, path = H.new_buffer({ "keep: open" }), fake.dir .. "/created.yml"
+      command = "VaultCreate " .. vim.fn.fnameescape(path)
+    else
+      source, path = H.new_file_buffer(fake.dir, "vault.yml", kind == "whole" and H.envelope("old") or H.inline("old"))
+      command = "VaultEdit"
+    end
+    -- Somewhere for the user to be once the session's window is closed.
+    vim.cmd("split")
+    return source,
+      function()
+        vim.api.nvim_win_set_buf(0, source)
+        return H.open_scratch(command, source)
+      end,
+      path,
+      command
   end
+
+  for _, kind in ipairs({ "whole", "inline", "create" }) do
+    local original = { kind == "create" and "" or "old" }
+
+    tests["closing an unchanged " .. kind .. " session discards it and it opens again"] = function()
+      local _, open = reopenable(kind)
+      local scratch = open()
+      vim.cmd("quit")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end, "nothing may keep the decrypted content once its window is closed")
+
+      eq(H.lines(open()), original)
+    end
+
+    tests["a " .. kind .. " session abandoned with :q! opens again"] = function()
+      local _, open = reopenable(kind)
+      local scratch = open()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "abandoned" })
+      vim.cmd("quit!")
+      eq(H.lines(open()), original, "the abandoned edit must not come back")
+    end
+
+    tests["a " .. kind .. " session dropped with :bdelete! opens again"] = function()
+      local _, open = reopenable(kind)
+      local scratch = open()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "abandoned" })
+      vim.cmd("enew")
+      vim.cmd("bdelete! " .. scratch)
+      eq(H.lines(open()), original, "the abandoned edit must not come back")
+    end
+
+    tests["running the command again returns to an unsaved " .. kind .. " session"] = function()
+      local source, open, path = reopenable(kind)
+      local windows = #vim.api.nvim_list_wins()
+      local scratch = open()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+      vim.cmd("close")
+      vim.wait(50, function()
+        return false
+      end, 10)
+      local listing = vim.fn.execute("ls!")
+      yes(listing:find("ansible-vault://", 1, true), "an unsaved session must still be listed by :ls!: " .. listing)
+      if kind ~= "inline" then
+        vim.cmd("split")
+      end
+
+      eq(open(), scratch, "the command must lead back to the unsaved buffer")
+      eq(H.lines(scratch), { "unsaved" })
+      yes(vim.bo[scratch].modified)
+      H.assert_hardened(scratch)
+
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end, "a session that was returned to must still be able to finish")
+      eq(#vim.api.nvim_list_wins(), windows, "and must clean up after itself like any other")
+      if kind == "inline" then
+        yes(vim.bo[source].modified, "the value must be back in its source buffer")
+      else
+        yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))
+      end
+    end
+
+    tests["<C-^> returns to an unsaved " .. kind .. " session"] = function()
+      local source, open = reopenable(kind)
+      local scratch = open()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+      vim.cmd("buffer " .. source)
+      vim.wait(50, function()
+        return false
+      end, 10)
+      vim.cmd("normal! \30")
+      eq(vim.api.nvim_get_current_buf(), scratch)
+      eq(H.lines(scratch), { "unsaved" })
+    end
+  end
+
+  tests["running Edit again goes to the window already showing the session"] = function()
+    local source, open = reopenable("whole")
+    local scratch = open()
+    local windows = #vim.api.nvim_list_wins()
+    vim.cmd("wincmd p")
+    eq(vim.api.nvim_get_current_buf(), source, "precondition: the other window shows the source")
+
+    eq(H.open_scratch("VaultEdit", source), scratch)
+    eq(#vim.api.nvim_list_wins(), windows, "a second window on the same plaintext is not wanted")
+  end
+
+  ---Two values can share a key under different parents, and so a buffer name.
+  tests["Edit does not answer one value with the unsaved edit of another"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local input = { "first:" }
+    vim.list_extend(input, H.inline("one", "  password:"))
+    table.insert(input, "second:")
+    local second = #input + 1
+    vim.list_extend(input, H.inline("two", "  password:"))
+    local source = H.new_file_buffer(fake.dir, "vars.yml", input)
+
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    local scratch = H.open_scratch("VaultEdit", source)
+    eq(H.lines(scratch), { "one" })
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+    vim.cmd("close")
+
+    vim.api.nvim_win_set_cursor(0, { second, 0 })
+    H.command_fails("VaultEdit")
+    eq(vim.api.nvim_get_current_buf(), source)
+    yes(H.notification_contains(":buffer " .. scratch), "the way to the other edit must be named")
+
+    vim.cmd("bdelete! " .. scratch)
+    eq(H.lines(H.open_scratch("VaultEdit", source)), { "two" })
+  end
+
+  ---The same ciphertext under two parents, as copying a value leaves it. Only
+  ---its place in the file then says which of the two the user means.
+  local function copied_value_fixture()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local section = H.inline("shared", "  password:")
+    local input = vim.list_extend({ "first:" }, section)
+    vim.list_extend(input, vim.list_extend({ "second:" }, section))
+    local source, path = H.new_file_buffer(fake.dir, "vars.yml", input)
+    local rows = { first = 2, second = #section + 3 }
+    vim.api.nvim_win_set_cursor(0, { rows.first, 0 })
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+    vim.cmd("wincmd p")
+    eq(vim.api.nvim_get_current_buf(), source, "precondition: the user is back in the source")
+    return source, scratch, rows, path, #section + 1
+  end
+
+  local function refuses_other_edit(source, scratch, row)
+    vim.api.nvim_win_set_cursor(0, { row, 0 })
+    H.command_fails("VaultEdit")
+    eq(vim.api.nvim_get_current_buf(), source, "the edit of the other value must not be shown as this one")
+    yes(H.notification_contains(":buffer " .. scratch), H.notification_text())
+  end
+
+  for _, state in ipairs({ "still showing", "closed" }) do
+    tests["Edit tells apart two values with the same ciphertext, the first " .. state] = function()
+      local source, scratch, rows = copied_value_fixture()
+      if state == "closed" then
+        vim.api.nvim_win_close(vim.fn.win_findbuf(scratch)[1], false)
+      end
+      refuses_other_edit(source, scratch, rows.second)
+
+      vim.api.nvim_win_set_cursor(0, { rows.first, 0 })
+      eq(H.open_scratch("VaultEdit", source), scratch, "the first value still leads back to its edit")
+    end
+  end
+
+  tests["Edit follows a copied value when lines above it come and go"] = function()
+    local source, scratch, rows = copied_value_fixture()
+    vim.api.nvim_buf_set_lines(source, 0, 0, false, { "# one", "# two" })
+    vim.api.nvim_buf_set_lines(source, 0, 1, false, {})
+    refuses_other_edit(source, scratch, rows.second + 1)
+
+    vim.api.nvim_win_set_cursor(0, { rows.first + 1, 0 })
+    eq(H.open_scratch("VaultEdit", source), scratch)
+  end
+
+  ---With the first section gone the second sits on the very lines it occupied.
+  for _, how in ipairs({ "in the buffer", "on disk before :edit!", "on disk before :checktime" }) do
+    tests["Edit does not take a copied value for the one deleted " .. how] = function()
+      local source, scratch, rows, path, section = copied_value_fixture()
+      if how == "in the buffer" then
+        vim.api.nvim_buf_set_lines(source, 0, section, false, {})
+      else
+        H.write_file(path, table.concat(vim.list_slice(H.lines(source), section + 1), "\n") .. "\n")
+        if how:find("checktime", 1, true) then
+          vim.bo[source].autoread = true
+          vim.cmd("silent checktime " .. source)
+        else
+          vim.cmd("silent edit!")
+        end
+      end
+      eq(H.lines(source)[1], "second:", "precondition: only the second value is left")
+      refuses_other_edit(source, scratch, rows.first)
+    end
+  end
+
+  tests["Edit returns to an unsaved value after its source was closed and opened again"] = function()
+    local source, open, path = reopenable("inline")
+    local scratch = open()
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+    vim.cmd("bwipeout " .. source)
+    vim.cmd("split")
+    local again = H.open_file(path)
+    eq(H.open_scratch("VaultEdit", again), scratch)
+  end
+
+  ---`:edit!` in a session buffer ends the session and leaves an ordinary, empty
+  ---buffer with its name.
+  for _, kind in ipairs({ "whole", "inline", "create" }) do
+    tests["a " .. kind .. " session emptied with :edit! opens again"] = function()
+      local source, open = reopenable(kind)
+      local scratch = open()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "abandoned" })
+      vim.cmd("silent edit!")
+      eq(H.lines(scratch), { "" }, "precondition: the edit is gone")
+      vim.cmd("split")
+      vim.api.nvim_win_set_buf(0, source)
+
+      local reopened = open()
+      no(reopened == scratch, "an empty leftover is not the edit the command is meant to open")
+      eq(H.lines(reopened), { kind == "create" and "" or "old" })
+      H.assert_hardened(reopened)
+      vim.api.nvim_buf_set_lines(reopened, 0, -1, false, { "edited" })
+      vim.cmd("silent write")
+    end
+
+    tests["text typed after :edit! in a " .. kind .. " session is neither lost nor taken for an edit"] = function()
+      local source, open, _, command = reopenable(kind)
+      local scratch = open()
+      vim.cmd("silent edit!")
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "typed later" })
+      -- Not even when something has marked it as saved.
+      vim.bo[scratch].modified = false
+      vim.cmd("close")
+
+      vim.api.nvim_win_set_buf(0, source)
+      H.command_fails(command)
+      eq(vim.api.nvim_get_current_buf(), source)
+      eq(H.lines(scratch), { "typed later" })
+      yes(H.notification_contains("buffer " .. scratch), H.notification_text())
+
+      vim.cmd("bdelete! " .. scratch)
+      eq(H.lines(open()), { kind == "create" and "" or "old" }, "the way out it names must work")
+    end
+  end
+
+  ---The recovery the refusal points to, step by step.
+  for _, kind in ipairs({ "whole", "inline" }) do
+    tests["a " .. kind .. " session whose source changed can be opened again beside the old one"] = function()
+      local source, open = reopenable(kind)
+      local scratch = open()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+      vim.api.nvim_buf_call(source, function()
+        vim.cmd("silent edit!")
+      end)
+      local message = H.write_fails()
+      yes(message:find("ansible-vault-troubleshooting", 1, true), message)
+
+      vim.cmd("file ansible-vault://recovery")
+      vim.cmd("sbuffer " .. source)
+      local reopened = H.open_scratch("VaultEdit", source)
+      no(reopened == scratch)
+      eq(H.lines(reopened), { "old" })
+      eq(H.lines(scratch), { "unsaved" }, "the old text must still be there to copy from")
+      vim.api.nvim_buf_set_lines(reopened, 0, -1, false, { "reapplied" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(reopened)
+      end, "the new session must be able to save")
+    end
+  end
+
+  tests["a whole Edit stays while an inline Edit inside it is open"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local input = table.concat(H.inline("nested"), "\n") .. "\n"
+    local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope(input))
+    vim.cmd("split")
+    local whole = H.open_scratch("VaultEdit", source)
+    local whole_win = vim.api.nvim_get_current_win()
+    local inline = H.open_scratch("VaultEdit", whole)
+    vim.api.nvim_win_close(whole_win, false)
+    vim.wait(50, function()
+      return false
+    end, 10)
+
+    vim.api.nvim_buf_set_lines(inline, 0, -1, false, { "changed" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(inline)
+    end)
+    yes(vim.api.nvim_buf_is_valid(whole), "the value has to have somewhere to go back to")
+    yes(vim.bo[whole].modified)
+  end
+
+  tests["Create accepts a path whose buffer was closed with :bdelete"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local path = fake.dir .. "/new.yml"
+    H.open_file(path)
+    vim.cmd("bdelete")
+
+    vim.cmd("VaultCreate " .. vim.fn.fnameescape(path))
+    local scratch = vim.api.nvim_get_current_buf()
+    eq(vim.api.nvim_buf_get_name(scratch), "ansible-vault://" .. path)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "secret: created" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    eq(vim.api.nvim_buf_get_name(0), path)
+    yes(vim.bo[0].buflisted)
+    yes(H.encrypted(0))
+  end
+
+  --- One session per target ---------------------------------------------
 
   tests["Edit refuses a modified source and a buffer with no file"] = function()
     local fake, source = whole_edit_fixture()
