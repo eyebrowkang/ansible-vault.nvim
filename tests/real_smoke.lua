@@ -1307,6 +1307,58 @@ for _, kind in ipairs({ "file", "inline" }) do
   end)
 end
 
+for _, case in ipairs({
+  { name = "one identity", cfg = "vault_identity_list = dev@a\n", label = "dev", secret = "a" },
+  { name = "one password file", cfg = "vault_password_file = a\n", secret = "a" },
+  { name = "several identities", cfg = "vault_identity_list = dev@a, prod@b\n", choose = "prod", secret = "b" },
+  {
+    name = "an identity and a password file",
+    cfg = "vault_identity_list = dev@a\nvault_password_file = b\n",
+    choose = "default",
+    secret = "b",
+  },
+  { name = "only an encryption identity", cfg = "vault_encrypt_identity = prod\n", label = "prod", secret = "b" },
+  {
+    name = "a script and its settings",
+    cfg = "vault_identity_list = dev@a, prod@script\nvault_encrypt_identity = prod\n[vault]\nusername = alice\n",
+    label = "prod",
+    secret = "b",
+  },
+}) do
+  check("Create saves with credentials only the project has: " .. case.name, function()
+    local dir = temp_dir()
+    local passes = { a = password_file(dir, "a", "secret-a"), b = password_file(dir, "b", "secret-b") }
+    project_script(dir, "secret-b")
+    write_file(dir .. "/ansible.cfg", "[defaults]\n" .. case.cfg)
+    reset({})
+    local path, before = dir .. "/new.yml", vim.api.nvim_get_current_buf()
+    local label = case.label
+    local answer = vim.fn.inputsecret
+    vim.fn.inputsecret = function()
+      return "secret-b"
+    end
+    local ok, err = pcall(function()
+      if case.choose then
+        vim.cmd("VaultCreate " .. path)
+        assert_eq(vim.api.nvim_get_current_buf(), before, "an unsavable buffer must not open")
+        label = case.choose ~= "default" and case.choose or nil
+        vim.cmd("VaultCreate --encrypt-vault-id " .. case.choose .. " " .. path)
+      else
+        vim.cmd("VaultCreate " .. path)
+      end
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "created" })
+      vim.cmd("silent write")
+    end)
+    vim.fn.inputsecret = answer
+    assert_true(ok, err)
+    assert_eq({ opens_with(passes[case.secret], path) }, { true, "created\n" })
+    assert_eq(
+      read_file(path):match("^[^\n]+"),
+      label and "$ANSIBLE_VAULT;1.2;AES256;" .. label or "$ANSIBLE_VAULT;1.1;AES256"
+    )
+  end)
+end
+
 for _, kind in ipairs({ "file", "inline" }) do
   check("an unavailable unselected label does not block encryption: " .. kind, function()
     local dir = temp_dir()

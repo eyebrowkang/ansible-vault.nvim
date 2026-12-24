@@ -1033,6 +1033,29 @@ local function create_target(name)
   return credentials.expand_path(name)
 end
 
+---Refuse a command whose buffer could not be saved, before asking or opening.
+---
+---The save uses the options captured now, so a later `setup()` cannot supply a
+---missing label or source.
+---@param command string
+---@param opts table
+---@param context table
+---@return boolean refused
+local function refuse_unsavable(command, opts, context)
+  local plan, err = credentials.plan(opts.snapshot, context)
+  if not err then
+    err = select(2, credentials.choose(opts.snapshot, plan, context))
+  end
+  if not err then
+    return false
+  end
+  if plan.cfg.ignored then
+    vim.notify(plan.cfg.ignored, vim.log.levels.WARN)
+  end
+  vim.notify(command .. ": " .. err, vim.log.levels.ERROR)
+  return true
+end
+
 ---The settings a session keeps for its saves, whatever `setup()` says by then.
 ---
 ---After `:cd` a relative path would hand the plaintext to another program, or
@@ -1102,9 +1125,7 @@ function M.create(opts)
     return
   end
   opts = { snapshot = snapshot }
-  local _, label_err = credentials.plan(opts.snapshot, context)
-  if label_err then
-    vim.notify("VaultCreate: " .. label_err, vim.log.levels.ERROR)
+  if refuse_unsavable("VaultCreate", opts, context) then
     return
   end
 
@@ -1243,6 +1264,9 @@ function M.edit_file(source, opts)
   if not opts then
     return
   end
+  if opts.snapshot.encrypt_vault_id and refuse_unsavable("VaultEdit", opts, context) then
+    return
+  end
   op.credentials(function(creds)
     if not creds then
       return
@@ -1355,6 +1379,9 @@ function M.edit_inline(source, block, opts)
 
   opts = edit_options(opts)
   if not opts then
+    return
+  end
+  if opts.snapshot.encrypt_vault_id and refuse_unsavable("VaultEdit", opts, context) then
     return
   end
   op.credentials(function(creds)

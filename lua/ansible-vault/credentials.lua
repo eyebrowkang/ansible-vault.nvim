@@ -577,8 +577,9 @@ end
 
 ---Choose the label and the source a write encrypts with.
 ---
----The only place that decides this. It reads no password file, starts no process and
----asks nothing.
+---The only place that decides this. It reads no password file, starts no process
+---and asks nothing, so a command can also call it to refuse before opening a
+---buffer that could never be saved.
 ---@param config table
 ---@param plan AnsibleVaultPlan
 ---@param context? { header_label?: string }
