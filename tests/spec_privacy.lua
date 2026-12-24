@@ -1387,12 +1387,12 @@ return function(H, tests)
     H.wait_until(function()
       return H.encrypted(buf)
     end)
-    eq(prompts, 1)
+    eq(prompts, 2)
     vim.cmd("VaultDecrypt")
     H.wait_until(function()
       return H.lines(buf)[1] == "api_key: value"
     end)
-    eq(prompts, 2, "each operation must ask again rather than cache the password")
+    eq(prompts, 3, "each operation must ask again rather than cache the password")
   end
 
   tests["a stale password helper temporary file does not block interactive encryption"] = function()

@@ -346,7 +346,7 @@ local function write_session(session, path, bang)
       end
       settle(session.publish(session, output, bang))
     end, session.opts, creds)
-  end, session.opts, session.context, "encrypt")
+  end, session.opts, session.context, session.kind == "create" and "encrypt" or "save")
 
   local finished = vim.wait(wait_budget(), function()
     return done

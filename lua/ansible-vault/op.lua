@@ -15,7 +15,7 @@ local credentials = require("ansible-vault.credentials")
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
 ---@param opts? table
 ---@param context? { file_path?: string, header_label?: string }
----@param action? "encrypt"|"rekey"
+---@param action? "encrypt"|"save"|"rekey"
 function M.credentials(callback, opts, context, action)
   credentials.resolve(config.effective(opts), context or {}, callback, action)
 end

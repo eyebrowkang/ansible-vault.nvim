@@ -823,6 +823,34 @@ return function(H, tests)
 
   --- Asking for a password -------------------------------------------------
 
+  for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt --vault-id prod@prompt", "VaultCreate" }) do
+    tests[command .. " refuses a mismatched password confirmation"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local prompts = 0
+      H.patch(vim.fn, "inputsecret", function()
+        prompts = prompts + 1
+        return prompts == 1 and "secret" or "typo"
+      end)
+      local before = { "token: original" }
+      if command == "VaultCreate" then
+        local path = fake.dir .. "/new.yml"
+        vim.cmd("VaultCreate " .. vim.fn.fnameescape(path))
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, before)
+        H.write_fails()
+        yes(vim.bo.modified)
+        eq(vim.fn.filereadable(path), 0)
+      else
+        H.new_buffer(before)
+        vim.cmd(command)
+      end
+      eq(prompts, 2)
+      yes(H.notification_contains("do not match"))
+      eq(H.lines(0), before)
+      eq(H.calls(fake), 0)
+    end
+  end
+
   tests["an explicit ask outranks a configured password file"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
@@ -836,7 +864,7 @@ return function(H, tests)
     H.wait_until(function()
       return H.encrypted(buf)
     end)
-    eq(prompts, 1, "--ask-vault-password is the only way to reach a password nothing has written down")
+    eq(prompts, 2, "the typed password must be confirmed")
     yes(H.log_has_line(fake.log, "ENVPW:set"))
   end
 
@@ -851,7 +879,7 @@ return function(H, tests)
       return "typed"
     end)
     vim.cmd("VaultEncrypt")
-    eq(asked, 1)
+    eq(asked, 2)
     H.wait_until(function()
       return H.encrypted(buf)
     end)
@@ -897,7 +925,7 @@ return function(H, tests)
       return H.encrypted(buf)
     end, "an asking vault id must work without a controlling terminal")
 
-    eq(#asked, 1, "the plugin asks, exactly once")
+    eq(#asked, 2, "the plugin asks for confirmation")
     yes(asked[1]:find("prod", 1, true) ~= nil, "the question must name the identity: " .. asked[1])
     no(H.log_has_line(fake.log, "ARG:prod@prompt"), "the child must never be handed the literal prompt source")
     yes(H.log_has_line(fake.log, "ENVPW:set"), "the answer travels in the environment")
@@ -908,7 +936,7 @@ return function(H, tests)
     H.wait_until(function()
       return H.lines(buf)[1] == "plain: value"
     end, "the same identity must open what it sealed")
-    eq(#asked, 2, "each operation must ask again rather than cache the password")
+    eq(#asked, 3, "each operation must ask again rather than cache the password")
   end
 
   tests["two asking identities never share one password"] = function()
@@ -930,7 +958,7 @@ return function(H, tests)
     H.wait_until(function()
       return H.encrypted(buf)
     end, "encryption with the selected identity did not finish")
-    eq(asked, { "dev" }, "only the selected password is needed for encryption")
+    eq(asked, { "dev", "dev" }, "only the selected password is needed for encryption")
     eq(H.lines(buf)[1], "$ANSIBLE_VAULT;1.2;AES256;dev", "the named identity is the one encrypted with")
 
     asked = {}

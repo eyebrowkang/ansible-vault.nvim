@@ -228,11 +228,12 @@ end
 ---@class AnsibleVaultAnswers
 ---@field env table<string, string> Password variables for the child
 ---@field by_identity table<string, string> Original `label@prompt` -> replacement
+---@field confirm boolean Whether this is a new encryption password
 ---@field count integer Slots handed out so far
 
 ---@return AnsibleVaultAnswers
-local function new_answers()
-  return { env = {}, by_identity = {}, count = 0 }
+local function new_answers(confirm)
+  return { env = {}, by_identity = {}, count = 0, confirm = confirm }
 end
 
 ---Ask for one password and install the helper that will read it back.
@@ -247,6 +248,14 @@ local function ask(answers, label)
 
   if not ok or not is_nonempty_string(password) then
     return nil, "Password is required"
+  end
+
+  if answers.confirm then
+    local confirmed, repeated = pcall(vim.fn.inputsecret, "Confirm " .. question)
+    vim.cmd("redraw")
+    if not confirmed or repeated ~= password then
+      return nil, "Vault passwords do not match. Try again"
+    end
   end
 
   -- Fail closed. The only other way to hand a typed password to `ansible-vault`
@@ -654,10 +663,11 @@ end
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
----@param action? "encrypt"|"rekey"
+---@param action? "encrypt"|"save"|"rekey"
 function M.resolve(config, context, callback, action)
   local plan, label_err = M.plan(config, context)
-  local answers = new_answers()
+  local answers = new_answers(action == "encrypt")
+  local encrypt = action == "encrypt" or action == "save"
 
   if plan.cfg.ignored then
     vim.notify(plan.cfg.ignored, vim.log.levels.WARN)
@@ -674,7 +684,7 @@ function M.resolve(config, context, callback, action)
 
   local identities, args = plan.identities, plan.args
   local selected
-  if action == "encrypt" and not plan.needs_password then
+  if encrypt and not plan.needs_password then
     selected = M.encrypt_label(config, plan, context) or plan.cfg.settings.vault_encrypt_identity
     if not is_nonempty_string(selected) and #identities > 0 then
       if #identities > 1 then
@@ -725,7 +735,7 @@ function M.resolve(config, context, callback, action)
     return fail(configured_err)
   end
 
-  if config.ask_password or rekey or (action == "encrypt" and #ours > 0) then
+  if config.ask_password or rekey or (encrypt and #ours > 0) then
     if rekey then
       -- Ansible loads all --vault-id flags before password files. When
       -- appending a project list, keep our sources ahead of it.

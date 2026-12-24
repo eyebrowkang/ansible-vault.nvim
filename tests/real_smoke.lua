@@ -1484,7 +1484,7 @@ check("a vault id that asks is answered in Neovim", function()
     wait_until(function()
       return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
     end, "an asking vault id must encrypt too")
-    assert_eq(#asked, 2, "each operation asks again; the password is not cached")
+    assert_eq(#asked, 3, "each operation asks again; the password is not cached")
   end)
   vim.cmd("silent write")
 
@@ -1522,7 +1522,7 @@ for _, case in ipairs({
       wait_until(function()
         return #notifications > 0
       end)
-      assert_eq(#asked, 1, "Neovim must ask for the password")
+      assert_eq(#asked, 2, "Neovim must ask and confirm the password")
       assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
     end)
     vim.env.ANSIBLE_VAULT_IDENTITY_LIST = nil
@@ -1551,7 +1551,7 @@ check("an asking identity inherited from ansible.cfg is answered too", function(
     wait_until(function()
       return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
     end, "an inherited asking identity must be answered by the plugin")
-    assert_eq(#asked, 1)
+    assert_eq(#asked, 2)
   end)
   vim.cmd("silent write")
 
@@ -1578,7 +1578,7 @@ check("each asking identity keeps its own password", function()
     wait_until(function()
       return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
     end, "encryption with the selected identity did not finish")
-    assert_eq(#asked, 1, "only the selected identity should ask on write")
+    assert_eq(#asked, 2, "only the selected identity should ask on write")
     assert_true(asked[1]:find("dev", 1, true))
   end)
   vim.cmd("silent write")
