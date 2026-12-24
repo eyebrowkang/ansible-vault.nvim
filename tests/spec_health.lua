@@ -102,6 +102,35 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
     end
   end
 
+  ---Replacing a password never yanks it, but the old one lands in a register too.
+  tests["checkhealth warns that deleted and changed text reaches the shada file"] = function()
+    local script = H.temp_dir() .. "/health_shada.lua"
+    H.write_file(
+      script,
+      string.format(
+        [[
+vim.opt.runtimepath:prepend(%q)
+vim.o.shada = "'100,<50"
+vim.cmd('checkhealth ansible-vault')
+assert(vim.wait(10000, function()
+  return vim.bo.filetype == 'checkhealth'
+end, 10), 'timed out waiting for checkhealth')
+local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+local warning = report:match("WARNING 'shada'[^\n]*")
+assert(warning, report)
+for _, action in ipairs({ 'yanked', 'deleted', 'changed' }) do
+  assert(warning:find(action, 1, true), warning)
+end
+io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
+]],
+        H.root
+      )
+    )
+    local result = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script }):wait(20000)
+    eq(result.code, 0, result.stdout .. result.stderr)
+    yes(result.stdout:find("HEALTH_OK", 1, true))
+  end
+
   ---Both of Ansible's asking sources name a password the user types, not a file
   ---to read, so neither can be "not readable".
   tests["checkhealth does not report an asking vault id as unreadable"] = function()

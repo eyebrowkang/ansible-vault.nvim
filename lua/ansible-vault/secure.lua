@@ -344,7 +344,7 @@ function M.global_warnings()
   if vim.o.shada ~= "" then
     table.insert(
       warnings,
-      "'shada' is enabled: text yanked out of a decrypted buffer is written to the shada file on exit"
+      "'shada' is enabled: text yanked, deleted or changed in a decrypted buffer is written to the shada file on exit"
     )
   end
 
