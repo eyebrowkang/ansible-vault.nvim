@@ -49,7 +49,7 @@ use { "eyebrowkang/ansible-vault.nvim" }
 | 命令 | 整个文件 | inline YAML 值 |
 |------|----------|----------------|
 | `:VaultCreate[!] {file}` | 打开空的受保护 buffer；成功 `:w` 加密写入指定文件、销毁该 buffer 并显示密文 | 不适用 |
-| `:VaultEncrypt` | 加密整个 buffer，再用 `:w` 保存 | 带 `[range]` 时加密一个值，然后保存源 YAML |
+| `:VaultEncrypt` | 加密整个 buffer，看到成功提示后用 `:w` 保存 | 带 `[range]` 时加密一个值，看到成功提示后保存源 YAML |
 | `:VaultDecrypt` | 把密文替换成明文；`:w` 保存明文 | 把一个 `!vault` block 替换成明文；`:w` 按当前所见保存 YAML |
 | `:VaultView` | 只读浮窗，禁止写入 | 单个值的只读浮窗，禁止写入 |
 | `:VaultEdit` | 独立受保护 buffer；成功 `:w` 加密写回原文件、销毁该 buffer 并返回刷新后的密文 | 独立受保护 buffer；成功 `:w` **只**加密回填到源 buffer、销毁该 buffer 并返回源 buffer |
@@ -79,7 +79,8 @@ Create 或 Edit 成功保存会结束受保护的编辑会话；失败时 buffer
   block。
 - 之前的视觉选区不会被之后的普通模式命令复用。
 
-加密普通文件，执行 `:VaultEncrypt`，再 `:w`。新建 vault：
+加密普通文件，执行 `:VaultEncrypt`，再 `:w`。加密在后台进行，完成之前会拒绝写入。
+新建 vault：
 
 ```vim
 :VaultCreate group_vars/prod/vault.yml
@@ -252,15 +253,18 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
   副本。View/Edit/Create 不创建明文编辑文件，交互式密码不写入文件。
 - 保存明文后，当前 buffer 仍受保护。已保存的明文文件以后重新打开就是普通文件，
   不再作为受保护 vault 对待。
-- 就地加密可能让持久 undo 在该 buffer 的剩余使用期间一直关闭，`:edit!` 也不
-  恢复，即没有跨会话 undo；range 加密之后仍能在内存中撤销。重新载入可能清空
-  undo 历史。详见 `:help ansible-vault-security`。
+- 开启 `'autowrite'` 或 `'autowriteall'` 后，Decrypt 得到的明文可能不经 `:w` 就被
+  `:make`、`:!cmd` 等命令保存。想保持文件加密，请改用 Edit 或 View。
+- range 加密会关闭持久 undo 和 swap 文件，但仍能在内存中撤销。关闭 buffer 再打开
+  文件就会恢复；`:edit!` 只在该 buffer 之前执行过 Decrypt 时才能恢复。加密整个
+  buffer 会清空它的 undo 历史。详见 `:help ansible-vault-security`。
 - 受保护 buffer 拒绝 `:1w file` 这样的部分写入和 `:w >> file` 这样的追加写入。
   对有文件名的已解密 buffer，即使随后执行 `:cd`，不带参数的 `:w` 仍写回原目标；
   要在当前目录创建明文副本，请用 `:w ./copy.yml`，或用 `:saveas ./name` 采用新目标。
   Edit/Create 的目标固定，View 完全禁止写入。
 - Decrypt 之后的保存会触发 `BufWritePre`/`BufWritePost`，状态栏和保存钩子能像
-  对待普通写入一样看到它。Create 和 Edit 的保存不会触发：它们把密文写到另一个
+  对待普通写入一样看到它。`BufWritePre` 钩子失败时不会保存。Create 和 Edit 的保存
+  不会触发这两个事件：它们把密文写到另一个
   路径，而这两个事件会把解密后的 buffer 交给所有监听它们的格式化器和 linter。
 - 寄存器、ShaDa、剪贴板、其他插件（包括语言服务器和 AI 补全）、shell 命令和终端
   录制不在保护范围内。

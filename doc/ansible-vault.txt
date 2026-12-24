@@ -123,6 +123,11 @@ and Rekey. Other YAML entries are left unchanged.
     Without a range, replace the whole buffer with ciphertext. This does
     not save the file; use `:write` afterwards.
 
+    Encryption runs in the background, with or without a range. Until it
+    has finished, the buffer is marked as modified and every write is
+    refused, because it would save plaintext. Write once you see the
+    success message.
+
     With a range, replace one scalar with an inline `!vault` value. For
     example, `password: secret` becomes: >yaml
         password: !vault |
@@ -137,7 +142,9 @@ and Rekey. Other YAML entries are left unchanged.
 :[range]VaultDecrypt [args]
     Replace whole-file ciphertext or one inline `!vault` block with
     plaintext in the current buffer. `:write` SAVES PLAINTEXT: no
-    re-encryption, second password prompt or extra confirmation.
+    re-encryption, second password prompt or extra confirmation. With
+    'autowrite' or 'autowriteall' on, Neovim can also save it without
+    `:write`; see |ansible-vault-autowrite|.
 
     For inline decryption, other vault values remain encrypted. `:write`
     saves the YAML as shown, including any decrypted values. To encrypt
@@ -563,8 +570,8 @@ PROTECTED BUFFERS
 - A Decrypt save intentionally produces plaintext, including temporary output
   used during that save. The current buffer remains protected afterwards.
   Encrypting only a range does not remove its protection. Successful
-  whole-buffer encryption restores ordinary writing, but persistent undo
-  may remain disabled as described below.
+  whole-buffer encryption restores ordinary writing; the swap file comes
+  back when the file is next read, for example with `:edit`.
 
 LINKS AND PERMISSIONS                        *ansible-vault-permissions*
 
@@ -594,12 +601,25 @@ plaintext copy in the current directory, or `:saveas ./name` to adopt that new
 target. See |:VaultDecrypt| for the deliberate stale-short-name safety rule.
 Create/Edit cannot redirect their fixed write target; View cannot save at all.
 
+AUTOMATIC SAVES                                *ansible-vault-autowrite*
+
+With 'autowrite' or 'autowriteall' on, Neovim can save a buffer you did not
+`:write`. After |:VaultDecrypt|, that replaces the encrypted file with
+plaintext. Both options do this before commands such as `:make` and `:!cmd`;
+'autowriteall' also does it when you quit. Auto-save plugins have the same
+effect.
+
+To keep the file encrypted, use |:VaultEdit| or |:VaultView| instead, or turn
+both options off before decrypting: >vim
+    :set noautowrite noautowriteall
+<
 WRITE EVENTS
 
 Managed buffers write through a `BufWriteCmd`, for which Neovim fires none of
 its ordinary write events. A save of the buffer's own file after
 |:VaultDecrypt| therefore fires `BufWritePre` and `BufWritePost` itself, so
-statuslines and save hooks see it as the write it is.
+statuslines and save hooks see it as the write it is. If a `BufWritePre`
+autocommand fails, nothing is written; fix or disable it, then save again.
 
 Create and Edit saves deliberately do not. They write ciphertext to another
 path, under a `ansible-vault://` buffer name nothing ever writes, and those
@@ -631,16 +651,18 @@ buffer; save or close that one first.
 
 PERSISTENT UNDO
 
-Persistent undo is disabled in protected plaintext buffers. After range
-encryption, ordinary `:undo` can still recover the value in memory, but that
-buffer has no cross-session undo. A buffer decrypted and re-encrypted in
-place also keeps 'undofile' off for its remaining lifetime; `:edit!` does
-not restore it.
+Persistent undo is disabled in protected plaintext buffers.
 
-Reloading while a buffer is still managed can restore ordinary options but
-clears its undo history. These effects are buffer-local: a fresh buffer
-opened for the same file later is unaffected. Do not manually re-enable
-persistent undo on a buffer that has held secrets.
+After range encryption, ordinary `:undo` can still recover the value in
+memory. Persistent undo and the swap file are off for that buffer and stay
+off, also after `:edit!`, until you close it and open the file again.
+
+Whole-buffer encryption clears the undo history, so `:undo` cannot bring the
+plaintext back, and returns 'undofile' to your setting.
+
+Reloading a buffer after |:VaultDecrypt|, even if you encrypted a range in it
+since, restores both options but clears its undo history. Do not manually
+re-enable persistent undo on a buffer that has held secrets.
 
 OUTSIDE THIS PROTECTION
 

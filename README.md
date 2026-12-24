@@ -54,7 +54,7 @@ or an extra confirmation.
 | Command | Whole file | Inline YAML value |
 |---------|------------|-------------------|
 | `:VaultCreate[!] {file}` | Open an empty protected buffer; a successful `:w` encrypts to the chosen file, disposes it, and shows ciphertext | Not applicable |
-| `:VaultEncrypt` | Encrypt the entire buffer; then `:w` to save | With `[range]`, encrypt one value; then save the source YAML |
+| `:VaultEncrypt` | Encrypt the entire buffer; after the success message, `:w` to save | With `[range]`, encrypt one value; after the success message, save the source YAML |
 | `:VaultDecrypt` | Replace ciphertext with plaintext; `:w` saves plaintext | Replace one `!vault` block with plaintext; `:w` saves the YAML as shown |
 | `:VaultView` | Read-only floating view; writing is refused | Read-only view of one value; writing is refused |
 | `:VaultEdit` | Separate protected buffer; a successful `:w` encrypts to the original file, disposes it, and returns to refreshed ciphertext | Separate protected buffer; a successful `:w` encrypts back into the source buffer **only**, disposes it, and returns there |
@@ -88,7 +88,8 @@ inline Edit, `:wqa` and `:xa` are refused: use `:w` there first, then `:wqa`.
   header there, the command uses the `!vault` block under the cursor.
 - A previous visual selection is not reused by a later normal-mode command.
 
-To encrypt a plain file, run `:VaultEncrypt`, then `:w`. To create a new vault:
+To encrypt a plain file, run `:VaultEncrypt`, then `:w`. Encryption runs in the
+background, and writes are refused until it has finished. To create a new vault:
 
 ```vim
 :VaultCreate group_vars/prod/vault.yml
@@ -282,17 +283,21 @@ save you request with Decrypt.
   plaintext editing files. Interactive passwords are not written to files.
 - Protection remains on the current buffer after a plaintext save. A saved
   plaintext file reopened later is an ordinary file, not a protected vault.
-- In-place encryption can leave persistent undo disabled for the buffer's
-  remaining lifetime, including after `:edit!`. This means no cross-session undo;
-  ordinary in-memory undo remains available after range encryption. Reloads may
-  clear undo history. See `:help ansible-vault-security`.
+- With `'autowrite'` or `'autowriteall'` on, commands such as `:make` and `:!cmd`
+  can save the plaintext after Decrypt without a `:w`. To keep the file encrypted,
+  use Edit or View instead.
+- Encrypting a range turns off persistent undo and the swap file, but `:undo`
+  still works in memory. Closing and reopening the file restores them; `:edit!`
+  does so only if you ran Decrypt in that buffer first. Encrypting the whole
+  buffer clears its undo history. See `:help ansible-vault-security`.
 - Partial writes such as `:1w file` and append writes such as `:w >> file` are
   refused in protected buffers. For a named decrypted buffer, bare `:w` keeps its
   target across `:cd`; use `:w ./copy.yml` for an intentional plaintext copy in
   the current directory, or `:saveas ./name` to adopt a new target. Edit/Create
   have fixed targets and View refuses writing entirely.
 - A save after Decrypt fires `BufWritePre`/`BufWritePost`, so your statusline and
-  save hooks see it like any other write. A Create or Edit save does not: it
+  save hooks see it like any other write. If a `BufWritePre` hook fails, nothing
+  is saved. A Create or Edit save does not fire them: it
   writes ciphertext to a different path, and those events would hand the
   decrypted buffer to every formatter and linter listening for them.
 - Registers, ShaDa, the clipboard, other plugins (including language servers and

@@ -5,6 +5,7 @@
 :VaultRekey	ansible-vault.txt	/*:VaultRekey*
 :VaultView	ansible-vault.txt	/*:VaultView*
 ansible-vault-ansible-cfg	ansible-vault.txt	/*ansible-vault-ansible-cfg*
+ansible-vault-autowrite	ansible-vault.txt	/*ansible-vault-autowrite*
 ansible-vault-command-args	ansible-vault.txt	/*ansible-vault-command-args*
 ansible-vault-commands	ansible-vault.txt	/*ansible-vault-commands*
 ansible-vault-completion	ansible-vault.txt	/*ansible-vault-completion*
