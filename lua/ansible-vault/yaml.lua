@@ -438,6 +438,9 @@ function M.parse_plaintext(lines, last_eol)
   -- A line below the selection indented this far is more of the same literal
   -- block, which means the selection cut the value in half.
   parsed.continues_at = width
+  -- Keep includes every blank line. Otherwise only spaces beyond the
+  -- indentation are part of the value.
+  parsed.blank_continues_at = block.chomp == "+" and 0 or width + 1
   return parsed
 end
 
@@ -471,7 +474,7 @@ end
 
 ---Render arbitrary bytes as the value of `parsed`'s key.
 ---
----A single line becomes a quoted scalar; anything with a newline becomes a
+---A single line becomes a quoted scalar; multiline values normally use a
 ---literal block with an explicit `2` indentation indicator, so a value whose
 ---first line starts with a space is still unambiguous. The chomping indicator
 ---carries the trailing newline: `+` keeps every one of them, `-` says there was
@@ -480,17 +483,29 @@ end
 ---@param value string
 ---@param parsed table From `parse_plaintext` or `parse_block`
 ---@param last_eol boolean Whether a newline will follow the last emitted line
+---@param blank_width? integer Widest blank line immediately following the region
 ---@return string[]
-function M.format_plaintext(value, parsed, last_eol)
+function M.format_plaintext(value, parsed, last_eol, blank_width)
   if not value:find("\n", 1, true) or value:find("\r", 1, true) or value:find("[%z\1-\8\11\12\14-\31]") then
     return { prefix(parsed) .. M.quote_value(value) }
   end
   local trailing = value:sub(-1) == "\n"
+  local style = trailing and "|2+" or "|2-"
+  if blank_width then
+    -- Clip keeps one final newline on a nonempty body. Keep would absorb
+    -- separators too, and spaces past the body indentation are always data.
+    if blank_width > scalar_base(parsed) + 2 or value == "\n" or value:sub(-2) == "\n\n" then
+      return { prefix(parsed) .. M.quote_value(value) }
+    end
+    if trailing then
+      style = "|2"
+    end
+  end
   local body = vim.split(value, "\n", { plain = true })
   if trailing then
     table.remove(body)
   end
-  local lines = { prefix(parsed) .. (trailing and "|2+" or "|2-") }
+  local lines = { prefix(parsed) .. style }
   local indent = (parsed.indent or "") .. string.rep(" ", dash_width(parsed) + 2)
   for _, line in ipairs(body) do
     lines[#lines + 1] = indent .. line

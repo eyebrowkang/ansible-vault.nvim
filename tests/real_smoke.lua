@@ -457,6 +457,34 @@ check("an empty inline value is refused without changing the buffer", function()
   assert_eq(lines(buf)[#lines(buf)], "other: keep")
 end)
 
+check("inline Decrypt keeps blank lines between keys out of the saved value", function()
+  local dir = temp_dir()
+  local pass = password_file(dir, "pass", "secret")
+  reset({ password_files = pass })
+
+  local cases = {
+    { "password: |\n  first", "1,2", "first\n" },
+    { 'password: "first\\n\\n"', "1", "first\n\n" },
+    { 'password: "\\n"', "1", "\n" },
+  }
+  for i, case in ipairs(cases) do
+    local path = dir .. "/vars" .. i .. ".yml"
+    write_file(path, case[1] .. "\n\nother: keep\n")
+    local buf = open_file(path)
+    vim.cmd(case[2] .. "VaultEncrypt")
+    wait_until(function()
+      return lines(buf)[1] == "password: !vault |"
+    end, "inline encrypt did not finish")
+    vim.cmd("1," .. (#lines(buf) - 2) .. "VaultDecrypt")
+    wait_until(function()
+      return lines(buf)[1] ~= "password: !vault |"
+    end, "inline decrypt did not finish")
+    vim.cmd("silent write")
+    assert_eq(lines(buf)[#lines(buf) - 1], "", "the separator should stay in place")
+    assert_eq(yaml_load(read_file(path)), { password = case[3], other = "keep" })
+  end
+end)
+
 check("inline Decrypt then range Encrypt round trips through real Ansible", function()
   local dir = temp_dir()
   local pass = password_file(dir, "pass", "secret")

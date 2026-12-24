@@ -143,6 +143,20 @@ function M.resolve_scope(buf, opts, want)
   return { scope = "file", state = "plain" }, nil
 end
 
+---@return integer|nil blank_width Widest intervening blank line
+---@return integer|nil indent Indentation of the next nonblank line
+local function following_lines(buf, end_row)
+  local width
+  for row = end_row, vim.api.nvim_buf_line_count(buf) - 1 do
+    local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+    if line:find("%S") then
+      return width, yaml.indent_width(line)
+    end
+    width = math.max(width or 0, #line)
+  end
+  return width
+end
+
 ---Whether the value carries on past the end of the selection.
 ---
 ---`parse_plaintext` only sees the selected lines, so on its own it reads `vars:`
@@ -152,25 +166,17 @@ end
 ---silent corruption, so they are refused instead.
 ---@param buf integer
 ---@param region AnsibleVaultRegion
----@param continues_at integer|nil Indentation at which the value would continue
+---@param parsed table From `parse_plaintext`
 ---@return string|nil err
-function M.continues_below(buf, region, continues_at)
-  if not continues_at then
-    return nil
+function M.continues_below(buf, region, parsed)
+  local blank_width, indent = following_lines(buf, region.end_row)
+  if parsed.blank_continues_at and blank_width and blank_width >= parsed.blank_continues_at then
+    return "the selection omits part of the literal value; include the trailing blank lines"
   end
-
-  local line_count = vim.api.nvim_buf_line_count(buf)
-  for row = region.end_row, line_count - 1 do
-    local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ""
-    if line:match("%S") then
-      if yaml.indent_width(line) >= continues_at then
-        return "the selection stops in the middle of this value; select all of it, "
-          .. "or a line that is a value on its own"
-      end
-      return nil
-    end
+  if indent and indent >= parsed.continues_at then
+    return "the selection stops in the middle of this value; select all of it, "
+      .. "or a line that is a value on its own"
   end
-
   return nil
 end
 
@@ -199,7 +205,7 @@ function M.encrypt_region(buf, region, opts)
     return
   end
 
-  local truncated = M.continues_below(buf, region, parsed.continues_at)
+  local truncated = M.continues_below(buf, region, parsed)
   if truncated then
     vim.notify("VaultEncrypt: " .. truncated, vim.log.levels.ERROR)
     return
@@ -315,7 +321,9 @@ function M.decrypt_region(buf, region, opts)
         return
       end
 
-      local replacement = yaml.format_plaintext(output, parsed, has_trailing_eol(buf, region.end_row))
+      local last_eol = has_trailing_eol(buf, region.end_row)
+      local blank_width = following_lines(buf, region.end_row)
+      local replacement = yaml.format_plaintext(output, parsed, last_eol, blank_width)
 
       -- Hardened before the plaintext is spliced in, so it never reaches the swap
       -- file this buffer would otherwise keep. Clearing the undo history is part

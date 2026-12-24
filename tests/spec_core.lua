@@ -152,6 +152,26 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.calls(fake), 0)
   end
 
+  tests["range Encrypt refuses to drop trailing blank lines from a keep scalar"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local input = { "password: |+", "  first", "", "", "other: keep" }
+    local buf = H.new_buffer(input)
+    H.command_fails("1,2VaultEncrypt")
+    yes(H.notification_contains("blank lines"), H.notification_text())
+    eq(H.lines(buf), input)
+    eq(H.calls(fake), 0)
+
+    local stdin = fake.dir .. "/stdin"
+    vim.env.FAKE_VAULT_STDIN_LOG = stdin
+    vim.cmd("1,4VaultEncrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "password: !vault |"
+    end)
+    eq(H.read_file(stdin), "first\n\n\n")
+    eq(H.lines(buf)[#H.lines(buf)], "other: keep")
+  end
+
   tests["range Encrypt rejects multiple plaintext keys before mutation"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
