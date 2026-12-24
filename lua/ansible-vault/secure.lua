@@ -81,8 +81,8 @@ function M.protect(buf)
   return vim.bo[buf].swapfile == false and vim.bo[buf].undofile == false
 end
 
----Restore the options saved by `protect`. Call once the buffer holds ciphertext
----again, so normal crash recovery comes back.
+---Restore the options saved by `protect`, once a read has replaced the buffer's
+---contents.
 ---
 ---'undofile' is the exception. The next ordinary write puts the whole undo
 ---history in the undo file, so persistent undo only comes back when
@@ -93,9 +93,6 @@ end
 ---Where it is safe it has to come back rather than stay off. An undo file from
 ---before the encryption holds plaintext too, and only an ordinary write with
 ---'undofile' on replaces it.
----
----'swapfile' needs no such rule: it is rebuilt from the buffer's current
----contents, which are ciphertext by the time this runs.
 ---@param buf integer
 ---@param history_cleared boolean Whether no undo state can hold the plaintext
 function M.restore(buf, history_cleared)
@@ -117,6 +114,49 @@ function M.restore(buf, history_cleared)
   end)
 
   vim.b[buf][SAVED_OPTS] = nil
+end
+
+---Restore ordinary writes for a buffer that was encrypted in place, with its undo
+---history cleared.
+---
+---'swapfile' has to wait for `restore`. Neovim keeps a buffer in blocks of memory
+---that it reuses without wiping, and a swap file is a copy of those blocks, so
+---one created now would hold pieces of the plaintext the buffer no longer shows.
+---Reading the file again starts from fresh blocks.
+---@param buf integer
+function M.restore_writes(buf)
+  local saved = is_valid(buf) and vim.b[buf][SAVED_OPTS]
+  if not saved then
+    return
+  end
+
+  pcall(function()
+    vim.bo[buf].buftype = saved.buftype or ""
+    vim.bo[buf].undofile = saved.undofile
+  end)
+end
+
+---Replace plaintext with ciphertext, protecting the buffer first.
+---
+---If the text could not be changed, an ordinary buffer is still the user's own
+---unencrypted file and gets its swap and undo files back. One that was protected
+---before may hold decrypted content, so it stays protected.
+---@param buf integer
+---@param replace fun(): boolean, any
+---@return boolean ok
+---@return any err
+function M.replace_plaintext(buf, replace)
+  local was_ordinary = vim.b[buf][SAVED_OPTS] == nil
+  if not M.protect(buf) then
+    return false, "the buffer could not be secured against swap and undo files"
+  end
+
+  local tick = vim.b[buf].changedtick
+  local ok, err = replace()
+  if not ok and was_ordinary and vim.b[buf].changedtick == tick then
+    M.restore(buf, true)
+  end
+  return ok, err
 end
 
 ---Refuse the writes that would otherwise go around this plugin's writer.

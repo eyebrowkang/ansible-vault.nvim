@@ -20,6 +20,9 @@ set -uo pipefail
 ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VAULT_BIN="${ANSIBLE_VAULT_NVIM_REAL_BIN:-$ROOT/.venv/bin/ansible-vault}"
 SECRET="CANARY-9f2b41d7-PLAINTEXT"
+# What to search for. Freed memory that reaches a swap file is often partly
+# overwritten, so any piece of the secret counts, not only a whole one.
+SECRET_PIECES="CANARY-\\|9f2b41d7\\|-PLAINTEXT"
 PASSWORD="vaultsecret-6a1e"
 
 if [ ! -x "$VAULT_BIN" ]; then
@@ -158,6 +161,16 @@ local function holds_secret(buf)
   return text:find(SECRET, 1, true) ~= nil
 end
 
+-- Enough lines to fill several blocks of a swap file, with the secret in all of
+-- them: text that was replaced or deleted survives only in some.
+local function long_text()
+  local lines = {}
+  for i = 1, 500 do
+    lines[i] = ("key_%03d: %s"):format(i, SECRET)
+  end
+  return lines
+end
+
 $body
 
 -- Give Neovim every reason to flush the buffer to disk before it dies.
@@ -196,11 +209,11 @@ LUA
   [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
   wait "$runner" 2>/dev/null
 
-  scan "swap files" "$SECRET" "$STATE/swap"
-  scan "undo files" "$SECRET" "$STATE/undo"
-  scan "backup files" "$SECRET" "$STATE/backup"
-  scan "runtime dir" "$SECRET" "$STATE/run"
-  scan "temp dir" "$SECRET" "$STATE/tmp"
+  scan "swap files" "$SECRET_PIECES" "$STATE/swap"
+  scan "undo files" "$SECRET_PIECES" "$STATE/undo"
+  scan "backup files" "$SECRET_PIECES" "$STATE/backup"
+  scan "runtime dir" "$SECRET_PIECES" "$STATE/run"
+  scan "temp dir" "$SECRET_PIECES" "$STATE/tmp"
   scan "password in runtime dir" "$PASSWORD" "$STATE/run"
   scan "password in temp dir" "$PASSWORD" "$STATE/tmp"
 }
@@ -348,7 +361,42 @@ vim.cmd("silent write")
 '
 expect_absent "the reloaded file holds no plaintext" "$SECRET" "$WORK/vault.yml"
 
-# 11. An interactive password must not be written anywhere, and the helper script
+# 11. Encrypting a file that was plaintext, right after editing it. Its swap and
+#     undo files were the user's own until then; none of that text may outlive the
+#     encryption.
+run_scenario "edited plaintext file, Encrypt then save" '
+-- A backup of the plaintext is the choice of whoever sets this option.
+vim.o.backup = false
+vim.fn.writefile(long_text(), WORK .. "/plain.yml")
+vim.cmd("silent edit " .. WORK .. "/plain.yml")
+local buf = vim.api.nvim_get_current_buf()
+vim.cmd("normal! 2GA_edited")
+vim.cmd("silent write")
+vim.cmd("normal! 3GA_edited")
+vim.cmd("VaultEncrypt")
+assert(wait_for(function() return not holds_secret(buf) end), "encrypt never finished")
+vim.cmd("silent write")
+'
+expect_absent "the encrypted file holds no plaintext" "$SECRET" "$WORK/plain.yml"
+
+# 12. Most of a decrypted file is deleted before it is encrypted again. The
+#     ciphertext then fits in a fraction of the memory the plaintext used.
+run_scenario "Decrypt, shorten, Encrypt then save" '
+vim.cmd("silent edit " .. WORK .. "/vault.yml")
+local buf = vim.api.nvim_get_current_buf()
+vim.cmd("VaultDecrypt")
+assert(wait_for(function() return holds_secret(buf) end), "decrypt never finished")
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, long_text())
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "short: 1" })
+vim.cmd("VaultEncrypt")
+assert(wait_for(function()
+  return vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]:find("$ANSIBLE_VAULT", 1, true)
+end), "re-encrypt never finished")
+vim.cmd("silent write")
+'
+expect_absent "the shortened file holds no plaintext" "$SECRET" "$WORK/vault.yml"
+
+# 13. An interactive password must not be written anywhere, and the helper script
 #     that carries it must contain no secret of its own.
 echo "  interactive password residue:"
 IWORK="$BASE/interactive"

@@ -1081,7 +1081,87 @@ return function(H, tests)
     eq(H.files_under(dir), { dir .. "/vault.yml" }, "viewing must create no file at all")
   end
 
+  ---The buffer still holds the user's own unencrypted file then, so losing its
+  ---crash recovery and undo file would be a cost with nothing gained.
+  for _, scope in ipairs({ "whole", "range" }) do
+    tests["an Encrypt that cannot change the buffer keeps its swap and undo files (" .. scope .. ")"] = function()
+      local dirs = persistence_dirs()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local buf = H.new_file_buffer(dirs.base, "plain.yml", { "api_key: " .. SECRET })
+      vim.bo[buf].modifiable = false
+      vim.cmd(scope == "range" and "1VaultEncrypt" or "VaultEncrypt")
+      H.wait_until(function()
+        return H.notification_contains("Failed to update")
+      end)
+      eq(H.lines(buf), { "api_key: " .. SECRET })
+      yes(vim.fn.swapname(buf) ~= "", "crash recovery must still work")
+      yes(vim.bo[buf].undofile, "persistent undo must still work")
+    end
+
+    tests["a decrypted buffer stays protected when Encrypt cannot change it (" .. scope .. ")"] = function()
+      local dirs = persistence_dirs()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local buf = H.new_file_buffer(dirs.base, "vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.text(buf):find(SECRET, 1, true) ~= nil
+      end)
+      vim.bo[buf].modifiable = false
+      vim.cmd(scope == "range" and "1VaultEncrypt" or "VaultEncrypt")
+      H.wait_until(function()
+        return H.notification_contains("Failed to update")
+      end)
+      H.assert_hardened(buf)
+    end
+  end
+
   --- When protection may be dropped ----------------------------------------
+
+  ---Neovim reuses the memory behind a buffer without wiping it, so a swap file
+  ---created after the encryption still carries pieces of the text it replaced.
+  for name, input in pairs({
+    ["plaintext file"] = { lines = 60 },
+    ["decrypted file"] = { lines = 500, decrypt = true },
+  }) do
+    tests["whole Encrypt keeps old plaintext out of the swap file (" .. name .. ")"] = function()
+      local dirs = persistence_dirs()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local lines = {}
+      for i = 1, input.lines do
+        lines[i] = ("key_%03d: %s"):format(i, SECRET)
+      end
+      local text = table.concat(lines, "\n") .. "\n"
+      local buf = H.new_file_buffer(dirs.base, "vault.yml", input.decrypt and H.envelope(text) or lines)
+      if input.decrypt then
+        vim.cmd("VaultDecrypt")
+        H.wait_until(function()
+          return H.text(buf):find(SECRET, 1, true) ~= nil
+        end)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "short: 1" })
+      end
+
+      vim.cmd("VaultEncrypt")
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end)
+      -- Lazy-loading plugins replay this event without reading anything.
+      vim.cmd("silent doautocmd <nomodeline> BufReadPost")
+      vim.cmd("silent! preserve")
+      assert_no_persisted_copy(dirs)
+      vim.cmd("silent write")
+      vim.cmd("silent! preserve")
+      assert_no_persisted_copy(dirs)
+
+      vim.cmd("silent edit!")
+      yes(vim.fn.swapname(buf) ~= "", "crash recovery must return once the file has been read again")
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "6161" })
+      vim.cmd("silent! preserve")
+      assert_no_persisted_copy(dirs)
+    end
+  end
 
   tests["whole Encrypt restores normal write behaviour but range Encrypt does not"] = function()
     local fake = H.create_fake_vault()
@@ -1097,7 +1177,9 @@ return function(H, tests)
       return H.encrypted(buf)
     end)
     eq(vim.bo[buf].buftype, "", "the whole buffer is ciphertext again, so writes are ordinary again")
-    yes(vim.bo[buf].swapfile, "'swapfile' comes back with it")
+    vim.cmd("silent write")
+    vim.cmd("silent edit!")
+    yes(vim.bo[buf].swapfile, "'swapfile' comes back once the file has been read again")
   end
 
   tests["encrypting one value does not release a buffer that still holds plaintext"] = function()

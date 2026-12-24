@@ -284,15 +284,9 @@ function M.encrypt_region(buf, region, opts)
       -- their next `:w`. The undo history itself is kept: `:undo` bringing back
       -- the value you just encrypted is the behaviour people expect, and it
       -- never leaves memory.
-      if not secure.protect(buf) then
-        vim.notify(
-          "VaultEncrypt: this buffer could not be secured against swap and undo files; nothing was encrypted",
-          vim.log.levels.ERROR
-        )
-        return
-      end
-
-      local ok, err = replace_region(buf, region, lines)
+      local ok, err = secure.replace_plaintext(buf, function()
+        return replace_region(buf, region, lines)
+      end)
       if not ok then
         vim.notify("Failed to update the selection: " .. tostring(err), vim.log.levels.ERROR)
         return

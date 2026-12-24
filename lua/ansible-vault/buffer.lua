@@ -240,11 +240,16 @@ function M.replace_lines(buf, expected_changedtick, output, success_message)
     -- doing it before the plaintext lands is what keeps it off disk.
     ok, err = secure.set_plaintext_lines(buf, lines)
   else
+    -- Protected as well: an ordinary file has a swap file full of the plaintext,
+    -- and it would outlive the encryption.
+    --
     -- A change made while 'undolevels' is -1 discards the undo tree, so the
     -- plaintext this content replaces is not left sitting in undo history that a
     -- later 'undofile' write could persist.
-    ok, err = secure.with_cleared_undo(buf, function()
-      vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    ok, err = secure.replace_plaintext(buf, function()
+      return secure.with_cleared_undo(buf, function()
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+      end)
     end)
   end
 

@@ -104,6 +104,29 @@ function M.invalidate(session, epoch)
   session.epoch = (session.epoch or 0) + 1
 end
 
+---Put a buffer's options back once a read has replaced what it held.
+---@param buf integer
+local function restore_on_read(buf)
+  -- `BufNewFile` as well as `BufReadPost`: re-editing a file that has since
+  -- been deleted fires only the former, and the buffer is just as empty either
+  -- way. A read that fails outright fires neither, and that buffer keeps its
+  -- hardened options deliberately — `:w` then failing with E676 is the correct
+  -- end of a write path whose owner is gone.
+  pcall(vim.api.nvim_create_autocmd, { "BufReadPost", "BufNewFile" }, {
+    buffer = buf,
+    once = true,
+    desc = "Restore normal write behaviour once the plaintext is gone",
+    callback = function()
+      -- A read replaces the *contents*, but it is itself one undoable change,
+      -- so the plaintext it replaced is still one `:undo` away. Persistent undo
+      -- comes back only if the history *actually* went away — a buffer someone
+      -- else made 'nomodifiable' cannot be cleared, and then the safe default is
+      -- to leave 'undofile' off rather than assume the cleanup happened.
+      secure.restore(buf, secure.clear_undo_history(buf))
+    end,
+  })
+end
+
 ---Stop managing a buffer.
 ---
 ---`restore` says when normal write behaviour may come back:
@@ -136,24 +159,7 @@ function M.release(buf, restore)
   end
 
   if restore ~= nil then
-    -- `BufNewFile` as well as `BufReadPost`: re-editing a file that has since
-    -- been deleted fires only the former, and the buffer is just as empty either
-    -- way. A read that fails outright fires neither, and that buffer keeps its
-    -- hardened options deliberately — `:w` then failing with E676 is the correct
-    -- end of a write path whose owner is gone.
-    pcall(vim.api.nvim_create_autocmd, { "BufReadPost", "BufNewFile" }, {
-      buffer = buf,
-      once = true,
-      desc = "Restore normal write behaviour once the plaintext is gone",
-      callback = function()
-        -- A read replaces the *contents*, but it is itself one undoable change,
-        -- so the plaintext it replaced is still one `:undo` away. Persistent undo
-        -- comes back only if the history *actually* went away — a buffer someone
-        -- else made 'nomodifiable' cannot be cleared, and then the safe default is
-        -- to leave 'undofile' off rather than assume the cleanup happened.
-        secure.restore(buf, secure.clear_undo_history(buf))
-      end,
-    })
+    restore_on_read(buf)
   end
 end
 
@@ -517,12 +523,22 @@ end
 ---in its undo history: encrypting one value in a file proves nothing about the
 ---rest of it.
 ---
----Not only for managed buffers: encrypting a single value turns protection on
----without a session.
+---Not only for managed buffers: encrypting turns protection on without a session.
+---
+---The swap file comes back with the next read. That is armed by `BufUnload`, which
+---only a real reload fires, because plugins replay `BufReadPost` on open buffers.
 ---@param buf integer
 function M.leave(buf)
   M.release(buf, "never")
-  secure.restore(buf, true)
+  secure.restore_writes(buf)
+  vim.api.nvim_create_autocmd("BufUnload", {
+    buffer = buf,
+    once = true,
+    desc = "Restore the swap file once the encrypted file is read again",
+    callback = function()
+      restore_on_read(buf)
+    end,
+  })
 end
 
 return M
