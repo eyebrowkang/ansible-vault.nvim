@@ -204,11 +204,12 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   -- credentials, because it is a property of the subcommand: `rekey` inheriting
   -- an encrypt identity re-encrypts with the *old* password and still reports
   -- success, so this must not be something a caller can forget to ask for.
-  local action_env = credentials.action_env(action)
-  local env
-  if (creds and creds.env) or action_env then
-    env = vim.tbl_extend("force", (creds and creds.env) or {}, action_env or {})
-  end
+  -- Ansible writes diagnostics to stdout, where they cannot be distinguished
+  -- from the user's plaintext, even by looking for complete lines.
+  local env = vim.tbl_extend("force", (creds and creds.env) or {}, credentials.action_env(action) or {}, {
+    ANSIBLE_VERBOSITY = "0",
+    ANSIBLE_DEBUG = "False",
+  })
 
   local budget = timeout()
 

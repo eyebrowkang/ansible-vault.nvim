@@ -214,6 +214,26 @@ check("whole Decrypt then :w saves the exact plaintext bytes", function()
   end
 end)
 
+for _, setting in ipairs({ "ANSIBLE_VERBOSITY", "ANSIBLE_DEBUG" }) do
+  check(setting .. " cannot add diagnostics to decrypted bytes", function()
+    local dir = temp_dir()
+    local pass = password_file(dir, "pass", "secret")
+    local content = "Using my own text as config file\nno final newline"
+    local path = make_vault_file(dir, "secret.yml", content, nil, pass)
+    reset({ password_files = pass })
+    local buf = open_file(path)
+    local value = setting == "ANSIBLE_VERBOSITY" and "4" or "1"
+    vim.env[setting] = value
+    vim.cmd("VaultDecrypt")
+    wait_until(function()
+      return not lines(buf)[1]:match("^%$ANSIBLE_VAULT")
+    end, "decrypt did not finish")
+    vim.cmd("silent write")
+    assert_eq(read_file(path), content)
+    assert_eq(vim.env[setting], value, "the editor's own environment must not change")
+  end)
+end
+
 check("whole Encrypt then :w saves ciphertext only", function()
   local dir = temp_dir()
   local pass = password_file(dir, "pass", "secret")
@@ -453,6 +473,7 @@ check("inline Decrypt then range Encrypt round trips through real Ansible", func
   assert_eq(decrypt_inline(buf, pass, dir), "one\ntwo\n")
 
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  vim.env.ANSIBLE_VERBOSITY = "1"
   vim.cmd("VaultDecrypt")
   wait_until(function()
     return table.concat(lines(buf), "\n"):find("!vault", 1, true) == nil
@@ -463,6 +484,7 @@ check("inline Decrypt then range Encrypt round trips through real Ansible", func
   wait_until(function()
     return table.concat(lines(buf), "\n"):find("!vault", 1, true) ~= nil
   end, "re-encrypt did not finish")
+  vim.env.ANSIBLE_VERBOSITY = nil
   assert_eq(decrypt_inline(buf, pass, dir), "one\ntwo\n", "the value must survive a full round trip")
 end)
 
@@ -663,7 +685,7 @@ check("ansible.cfg alone supplies credentials", function()
   local dir = temp_dir()
   vim.fn.mkdir(dir .. "/group_vars/prod", "p")
   local pass = password_file(dir, ".vault_pass", "cfgsecret")
-  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = .vault_pass\n")
+  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = .vault_pass\nverbosity = 1\n")
 
   reset({})
   local path = dir .. "/group_vars/prod/vault.yml"
@@ -682,6 +704,7 @@ check("ansible.cfg alone supplies credentials", function()
   wait_until(function()
     return lines(buf)[1] == "db_password: fromcfg"
   end, "decrypting with ansible.cfg credentials failed")
+  assert_eq(lines(buf), { "db_password: fromcfg" })
 end)
 
 ---A project config may be named `.ansible.cfg`, and Ansible reads that name from
