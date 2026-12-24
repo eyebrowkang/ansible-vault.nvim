@@ -12,7 +12,7 @@
 ---
 ---Coming back out is not symmetrical with going in, which is why `restore` takes
 ---an argument: an undo file can still be written *after* the buffer is ciphertext
----again, carrying the plaintext that change replaced. See `restore`.
+---again, carrying the plaintext the undo history still holds. See `restore`.
 local M = {}
 
 local SAVED_OPTS = "ansible_vault_saved_opts"
@@ -84,26 +84,21 @@ end
 ---Restore the options saved by `protect`. Call once the buffer holds ciphertext
 ---again, so normal crash recovery comes back.
 ---
----'undofile' is the exception, and deliberately so. Clearing the undo tree stops
----the plaintext being *reachable* in this session, but it does not stop Neovim
----writing the text a change replaced into the undo file on the next ordinary
----write. Decrypting and re-encrypting in place therefore leaves a buffer whose
----next `:w` would persist the plaintext it just encrypted away, even though the
----file on disk only ever held ciphertext.
+---'undofile' is the exception. The next ordinary write puts the whole undo
+---history in the undo file, so persistent undo only comes back when
+---`history_cleared` says the caller has thrown that history away: by putting the
+---ciphertext in through `with_cleared_undo`, or with `clear_undo_history` after a
+---read, which is itself one undoable change holding the plaintext it replaced.
 ---
----So persistent undo only comes back when `text_reloaded` says the buffer's
----contents were replaced by a *read* **and** the caller has already thrown the
----undo history away with `clear_undo_history` — a read on its own is not enough,
----because the reload is itself one undoable change holding the plaintext it
----replaced. Otherwise 'undofile' stays off for the rest of that buffer's life.
----The cost is no cross-session undo for a buffer that held a secret; undo within
----the session is unaffected, because 'undolevels' is restored either way.
+---Where it is safe it has to come back rather than stay off. An undo file from
+---before the encryption holds plaintext too, and only an ordinary write with
+---'undofile' on replaces it.
 ---
 ---'swapfile' needs no such rule: it is rebuilt from the buffer's current
 ---contents, which are ciphertext by the time this runs.
 ---@param buf integer
----@param text_reloaded? boolean Whether a read has replaced the buffer's contents
-function M.restore(buf, text_reloaded)
+---@param history_cleared boolean Whether no undo state can hold the plaintext
+function M.restore(buf, history_cleared)
   if not is_valid(buf) then
     return
   end
@@ -116,7 +111,7 @@ function M.restore(buf, text_reloaded)
   pcall(function()
     vim.bo[buf].buftype = saved.buftype or ""
     vim.bo[buf].swapfile = saved.swapfile
-    if text_reloaded then
+    if history_cleared then
       vim.bo[buf].undofile = saved.undofile
     end
   end)
@@ -146,6 +141,21 @@ function M.refuse_partial_writes(buf, message)
   })
 end
 
+---Replace the line Neovim keeps for the `U` command.
+---
+---That copy of the last changed line is separate from the undo tree: it survives
+---clearing the tree, and it is written to the undo file. No command drops it, but
+---changing one line overwrites it, unless that line has the number it already
+---holds. Hence two blank lines, changed in turn and removed again.
+---@param buf integer
+local function forget_changed_line(buf)
+  local last = vim.api.nvim_buf_line_count(buf)
+  vim.api.nvim_buf_set_lines(buf, last, last, false, { "", "" })
+  vim.api.nvim_buf_set_lines(buf, last, last + 1, false, { "" })
+  vim.api.nvim_buf_set_lines(buf, last + 1, last + 2, false, { "" })
+  vim.api.nvim_buf_set_lines(buf, last, last + 2, false, {})
+end
+
 ---Run `fn` with undo disabled, so the change it makes leaves no recoverable
 ---state behind. Restoring the saved 'undolevels' re-enables undo for subsequent
 ---edits; the value may be -123456, meaning "use the global value".
@@ -161,7 +171,10 @@ function M.with_cleared_undo(buf, fn)
   local saved = vim.bo[buf].undolevels
   vim.bo[buf].undolevels = -1
 
-  local ok, result = pcall(fn)
+  local ok, result = pcall(function()
+    fn()
+    forget_changed_line(buf)
+  end)
 
   pcall(function()
     vim.bo[buf].undolevels = saved

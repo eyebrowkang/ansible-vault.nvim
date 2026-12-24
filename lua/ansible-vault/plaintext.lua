@@ -107,11 +107,10 @@ end
 ---Stop managing a buffer.
 ---
 ---`restore` says when normal write behaviour may come back:
----  * `"now"`     — the caller has proved no plaintext is left in the buffer;
 ---  * `"on_read"` — after the buffer's contents have been replaced by a read;
----  * `"never"`   — the buffer is going away.
+---  * `"never"`   — the buffer is going away, or the caller sees to it.
 ---@param buf integer
----@param restore? "now"|"on_read"|"never"
+---@param restore? "on_read"|"never"
 function M.release(buf, restore)
   local session = sessions[buf]
   if not session then
@@ -136,12 +135,7 @@ function M.release(buf, restore)
     return
   end
 
-  if restore == "now" then
-    -- No read replaced this text, so persistent undo stays off: the change that
-    -- made the buffer ciphertext again could otherwise write the plaintext it
-    -- replaced into the undo file. See `secure.restore`.
-    secure.restore(buf, false)
-  elseif restore ~= nil then
+  if restore ~= nil then
     -- `BufNewFile` as well as `BufReadPost`: re-editing a file that has since
     -- been deleted fires only the former, and the buffer is just as empty either
     -- way. A read that fails outright fires neither, and that buffer keeps its
@@ -519,11 +513,16 @@ end
 
 ---Give a buffer its normal write behaviour back.
 ---
----Only correct once the caller has established that no plaintext is left in it:
----encrypting one value in a file proves nothing about the rest of it.
+---Only correct once the caller has established that no plaintext is left in it or
+---in its undo history: encrypting one value in a file proves nothing about the
+---rest of it.
+---
+---Not only for managed buffers: encrypting a single value turns protection on
+---without a session.
 ---@param buf integer
 function M.leave(buf)
-  M.release(buf, "now")
+  M.release(buf, "never")
+  secure.restore(buf, true)
 end
 
 return M

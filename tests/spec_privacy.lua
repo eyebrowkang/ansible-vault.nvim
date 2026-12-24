@@ -276,13 +276,80 @@ return function(H, tests)
     eq(H.lines(buf), after, "undo must not bring the plaintext back")
   end
 
+  ---Neovim keeps the line changed last for the `U` command. That copy is separate
+  ---from the undo tree, survives clearing it, and is written to the undo file.
+  ---
+  ---The file from an earlier session matters as well: turning 'undofile' off
+  ---would leave it behind, plaintext and all, because nothing replaces it.
+  for name, case in pairs({
+    ["one line"] = { lines = { "api_key: " .. SECRET } },
+    ["edited line"] = { lines = { "a: 1", "api_key: " .. SECRET, "c: 3" }, edit = "normal! 2GA_edited" },
+    ["saved before"] = { lines = { "a: 1", "api_key: " .. SECRET }, edit = "normal! 2GA_edited", save = true },
+    ["one value encrypted before"] = {
+      lines = { "a: 1", "api_key: " .. SECRET },
+      edit = "normal! 2GA_edited",
+      save = true,
+      range = "1VaultEncrypt",
+    },
+  }) do
+    tests["whole Encrypt leaves no plaintext for U or the undo file (" .. name .. ")"] = function()
+      local dirs = persistence_dirs()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local buf, path = H.new_file_buffer(dirs.base, "plain.yml", case.lines)
+      if case.edit then
+        vim.cmd(case.edit)
+      end
+      if case.save then
+        vim.cmd("silent write")
+        yes(#H.grep_under(dirs.undo, SECRET) > 0, "precondition: an ordinary save records the old text")
+      end
+      if case.range then
+        vim.cmd(case.range)
+        H.wait_until(function()
+          return H.text(buf):find("!vault", 1, true) ~= nil
+        end)
+      end
+
+      vim.cmd("VaultEncrypt")
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end)
+      local after = H.lines(buf)
+      vim.cmd("silent write")
+      yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))
+      eq(H.grep_under(dirs.undo, SECRET), {}, "the undo directory must hold no text from before the encryption")
+
+      for row = 1, #after do
+        vim.api.nvim_win_set_cursor(0, { row, 0 })
+        vim.cmd("silent! normal! U")
+      end
+      eq(H.lines(buf), after, "U must not bring the plaintext back")
+    end
+  end
+
+  tests["U does not bring plaintext back after a decrypt and encrypt"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local buf = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("a: 1\napi_key: " .. SECRET .. "\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf):find(SECRET, 1, true) ~= nil
+    end)
+    vim.cmd("normal! 2GA_edited")
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    local after = H.lines(buf)
+    vim.cmd("silent! normal! U")
+    eq(H.lines(buf), after)
+  end
+
   ---A decrypt/encrypt round trip on a file that was never plaintext on disk.
   ---
-  ---`with_cleared_undo` empties the undo *tree*, so nothing in the session can
-  ---reach the plaintext — but Neovim still serialises the text a change replaced
-  ---into the persistent undo file. Persistent undo must therefore stay off for a
-  ---buffer that held a secret, or the user's next `:w` writes a plaintext copy
-  ---they never asked for.
+  ---The buffer is an ordinary one again afterwards, persistent undo included, so
+  ---the next `:w` writes out whatever undo state the plaintext left behind.
   tests["a decrypt then encrypt round trip must not write plaintext to the undo file"] = function()
     local dirs = persistence_dirs()
     local fake = H.create_fake_vault()
@@ -707,7 +774,6 @@ return function(H, tests)
     H.wait_until(function()
       return H.encrypted(buf)
     end)
-    no(vim.bo[buf].undofile, "this buffer held a secret, so it keeps persistent undo off")
 
     vim.cmd("silent write")
     pcall(vim.api.nvim_buf_delete, buf, { force = true })
