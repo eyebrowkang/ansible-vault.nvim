@@ -2418,6 +2418,148 @@ end
       eq(H.read_file(path), original)
     end
   end
+  local function rejects_non_ascii(command, prepare)
+    local fake = H.create_fake_vault()
+    local pass = H.make_password_file(fake.dir, "secret", "pass")
+    H.reset_config(fake, { password_files = false, vault_ids = { "开发@" .. pass } })
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return "secret"
+    end)
+    local before = prepare(fake, pass)
+    H.command_fails(command)
+    eq(prompts, 0, command)
+    eq(H.calls(fake), 0, command)
+    yes(H.notification_contains("non-ASCII"), H.notification_text())
+    return before
+  end
+
+  tests["Encrypt refuses a non-ASCII label without asking or changing the buffer"] = function()
+    local before = rejects_non_ascii("VaultEncrypt", function()
+      return H.new_buffer({ "token: value" })
+    end)
+    eq(H.lines(before), { "token: value" })
+  end
+
+  tests["a ranged Encrypt refuses a non-ASCII label and leaves the value"] = function()
+    local before = rejects_non_ascii("1VaultEncrypt", function()
+      return H.new_buffer({ "password: value", "keep: yes" })
+    end)
+    eq(H.lines(before), { "password: value", "keep: yes" })
+  end
+
+  tests["VaultCreate refuses a non-ASCII label before opening"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.make_password_file(fake.dir, "secret", "pass")
+    H.reset_config(fake, { password_files = pass, encrypt_vault_id = "开发" })
+    local path = fake.dir .. "/new.yml"
+    H.command_fails("VaultCreate " .. vim.fn.fnameescape(path))
+    yes(H.notification_contains("non-ASCII"), H.notification_text())
+    eq(vim.fn.bufexists(path), 0)
+  end
+
+  for _, kind in ipairs({ "whole", "inline" }) do
+    tests[kind .. " Edit refuses a non-ASCII --encrypt-vault-id before asking"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local before = kind == "inline" and H.inline("before") or H.envelope("before")
+      local source, path = H.new_file_buffer(fake.dir, "vault.yml", before)
+      local original = H.read_file(path)
+      if kind == "inline" then
+        vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      end
+      local prompts = 0
+      H.patch(vim.fn, "inputsecret", function()
+        prompts = prompts + 1
+        return "secret"
+      end)
+      H.command_fails("VaultEdit --encrypt-vault-id 开发")
+      eq(prompts, 0)
+      eq(H.calls(fake), 0)
+      yes(H.notification_contains("non-ASCII"), H.notification_text())
+      eq(H.read_file(path), original)
+      eq(vim.api.nvim_get_current_buf(), source)
+    end
+  end
+
+  tests["Rekey refuses a non-ASCII --new-vault-id without asking"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.reset_config(fake).password_files
+    local buf, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("token: keep\n"))
+    local original = H.read_file(path)
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return "secret"
+    end)
+    H.command_fails("VaultRekey --new-vault-id " .. vim.fn.fnameescape("开发@" .. pass))
+    eq(prompts, 0)
+    eq(H.calls(fake), 0)
+    yes(H.notification_contains("non-ASCII"), H.notification_text())
+    eq(H.read_file(path), original)
+    yes(H.encrypted(buf))
+  end
+
+  tests["a non-ASCII vault_identity is not written onto a new vault"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({ "[defaults]", "vault_identity = 开发", "vault_password_file = .vault_pass" })
+    local buf = H.new_file_buffer(root, "plain.yml", { "token: value" })
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return "cfgsecret"
+    end)
+    H.command_fails("VaultEncrypt")
+    eq(prompts, 0)
+    eq(H.calls(fake), 0)
+    yes(H.notification_contains("non-ASCII"), H.notification_text())
+    eq(H.lines(buf), { "token: value" })
+  end
+
+  tests["a non-ASCII vault_encrypt_identity is refused even beside other ids"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local dev = H.make_password_file(fake.dir, "dev-secret", "dev")
+    local prod = H.make_password_file(fake.dir, "prod-secret", "prod")
+    local root = H.make_project({
+      "[defaults]",
+      "vault_identity_list = dev@" .. dev .. ", prod@" .. prod,
+      "vault_encrypt_identity = 开发",
+    })
+    local buf = H.new_file_buffer(root, "plain.yml", { "token: value" })
+    H.command_fails("VaultEncrypt")
+    yes(H.notification_contains("non-ASCII"), H.notification_text())
+    eq(H.calls(fake), 0)
+    eq(H.lines(buf), { "token: value" })
+  end
+
+  tests["a non-ASCII id in the list still decrypts, and an ASCII choice still encrypts"] = function()
+    local fake = H.create_fake_vault()
+    local other = H.make_password_file(fake.dir, "other-secret", "other")
+    local prod = H.make_password_file(fake.dir, "prod-secret", "prod")
+    H.reset_config(fake, {
+      password_files = false,
+      vault_ids = { "开发@" .. other, "prod@" .. prod },
+      encrypt_vault_id = "prod",
+    })
+    local sealed = H.new_file_buffer(fake.dir, "old.yml", H.envelope("token: old\n", "other-secret"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(sealed) == "token: old" or H.notified_error()
+    end)
+    eq(H.text(sealed), "token: old")
+
+    local buf = H.new_file_buffer(fake.dir, "new.yml", { "token: new" })
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf) or H.notified_error()
+    end)
+    yes(H.encrypted(buf), H.notification_text())
+    eq(H.lines(buf)[1], "$ANSIBLE_VAULT;1.2;AES256;prod")
+  end
+
   --- Credentials that come only from the project ------------------------------
 
   local function save_and_close(scratch, line)
@@ -2463,6 +2605,51 @@ end
       save_and_close(vim.api.nvim_get_current_buf(), "created")
       eq(H.read_file(path):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;" .. label)
     end
+  end
+
+  for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt", "VaultCreate" }) do
+    tests[command .. " refuses the project's only label when it is not ASCII"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local root = H.make_project({ "[defaults]", "vault_identity_list = 开发@.vault_pass" })
+      local buf = H.new_file_buffer(root, "plain.yml", { "token: value" })
+      H.command_fails(command == "VaultCreate" and "VaultCreate " .. vim.fn.fnameescape(root .. "/new.yml") or command)
+      yes(H.notification_contains("non-ASCII"), H.notification_text())
+      eq(vim.api.nvim_get_current_buf(), buf)
+      eq(H.lines(buf), { "token: value" })
+      eq(H.calls(fake), 0)
+    end
+  end
+
+  for _, kind in ipairs({ "whole", "inline" }) do
+    tests[kind .. " Rekey refuses a non-ASCII vault_identity for a new password without a label"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local root = H.make_project({ "[defaults]", "vault_identity = 开发", "vault_password_file = .vault_pass" })
+      local new = H.make_password_file(fake.dir, "rotated", "new")
+      local before = kind == "inline" and H.inline("keep", nil, "cfgsecret") or H.envelope("keep", "cfgsecret")
+      local buf = H.new_file_buffer(root, "vault.yml", before)
+      H.command_fails("VaultRekey --new-vault-id " .. vim.fn.fnameescape(new))
+      yes(H.notification_contains("non-ASCII"), H.notification_text())
+      eq(H.calls(fake), 0)
+      eq(H.lines(buf), before)
+    end
+  end
+
+  tests["a non-ASCII vault_identity does not matter when another label is written"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({
+      "[defaults]",
+      "vault_identity = 开发",
+      "vault_identity_list = prod@.vault_pass",
+    })
+    local buf = H.new_file_buffer(root, "plain.yml", { "token: value" })
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf) or H.notified_error()
+    end)
+    eq(H.lines(buf)[1], "$ANSIBLE_VAULT;1.2;AES256;prod")
   end
 
   tests["Edit runs a password script kept in the runtime directory"] = function()

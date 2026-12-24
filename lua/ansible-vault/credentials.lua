@@ -137,6 +137,19 @@ function M.is_encrypted_file(source)
   return content ~= nil and content:find("^%s*%$ANSIBLE_VAULT;") ~= nil
 end
 
+---Ansible's vault text must be ASCII, header included. A non-ASCII label is
+---written successfully and then cannot be decrypted by Ansible at all.
+---@param label string
+---@return string|nil
+local function written_label_error(label)
+  if label:find("[\128-\255]") then
+    return "Vault ID '"
+      .. label
+      .. "' contains non-ASCII characters. Ansible cannot decrypt a vault with that label; use an ASCII label"
+  end
+  return yaml.label_error(label)
+end
+
 ---Expand the source of a vault id the way `expand_path` does, leaving Ansible's magic
 ---`prompt` sources alone: they are not paths, and they are answered in `resolve`.
 ---@param vault_id string
@@ -595,6 +608,10 @@ function M.choose(config, plan, context)
     return nil,
       "Multiple vault IDs are available. Choose one with --encrypt-vault-id or set encrypt_vault_id in setup()"
   end
+  local err = written_label_error(label)
+  if err then
+    return nil, err
+  end
   -- A typed password belongs to no identity yet, so it takes the chosen label.
   if plan.needs_password then
     return { label = label, identities = { label .. "@prompt" } }, nil
@@ -860,40 +877,37 @@ function M.rekey_args(config, context)
     return nil, "new_vault_id and new_password_file are mutually exclusive"
   end
 
+  local default_identity = default_label(ansible_cfg.resolve(context and context.file_path or nil))
+  local label, args
   if is_nonempty_string(new_vault_id) then
     local _, source = ansible_cfg.split_vault_id(new_vault_id)
     if M.is_prompt_source(source) then
       return nil, "Cannot prompt for a new vault password yet; use a password file with --new-vault-password-file"
     end
-    local err = yaml.label_error(vault_id_label(new_vault_id, "default"))
-    if err then
-      return nil, err
-    end
-    return { "--new-vault-id", M.expand_vault_id(new_vault_id) }, nil
-  end
-
-  if is_nonempty_string(new_password_file) then
+    label = vault_id_label(new_vault_id, default_identity)
+    args = { "--new-vault-id", M.expand_vault_id(new_vault_id) }
+  elseif is_nonempty_string(new_password_file) then
     local path = M.expand_path(new_password_file)
 
     -- Keep a 1.2 label alive across the rekey. Without a label on the new
     -- identity, a password file resolves to the id "default" and Ansible writes
     -- a 1.1 envelope, dropping the label the file used to carry.
-    local label = config.encrypt_vault_id
-    if not is_nonempty_string(label) then
-      label = context and context.header_label or nil
-    end
+    label = is_nonempty_string(config.encrypt_vault_id) and config.encrypt_vault_id or context and context.header_label
     if is_nonempty_string(label) and label ~= "default" then
-      local err = yaml.label_error(label)
-      if err then
-        return nil, err
-      end
-      return { "--new-vault-id", label .. "@" .. path }, nil
+      args = { "--new-vault-id", label .. "@" .. path }
+    else
+      label = default_identity
+      args = { "--new-vault-password-file", path }
     end
-
-    return { "--new-vault-password-file", path }, nil
+  else
+    return nil, nil
   end
 
-  return nil, nil
+  local err = written_label_error(label)
+  if err then
+    return nil, err
+  end
+  return args, nil
 end
 
 ---Credentials that encrypt with the rekey target, and with nothing else.
