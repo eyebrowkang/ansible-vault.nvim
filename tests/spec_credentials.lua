@@ -160,6 +160,101 @@ return function(H, tests)
 
   --- Vault id labels -------------------------------------------------------
 
+  tests["unsafe header labels are refused before using credentials"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return "secret"
+    end)
+    local cases = {
+      { H.envelope("value", nil, "dev@other"), "VaultDecrypt" },
+      { H.inline("value", nil, nil, "dev,prod"), "VaultView --ask-vault-password" },
+      { H.inline("value", nil, nil, "dev;test"), "1,3VaultRekey --new-vault-password-file new" },
+    }
+    for _, case in ipairs(cases) do
+      local buf = H.new_buffer(case[1])
+      H.command_fails(case[2])
+      yes(H.notification_contains("vault id label"), H.notification_text())
+      eq(H.lines(buf), case[1])
+      eq(prompts, 0)
+      eq(H.calls(fake), 0)
+    end
+  end
+
+  tests["completion only offers safe vault header labels"] = function()
+    H.reset_config(H.create_fake_vault())
+    completion_dir()
+    for _, label in ipairs({ "dev@other", "dev,prod", "dev;test", "de\tv", "dev\1", "-dev" }) do
+      H.new_buffer(H.envelope("value", nil, label))
+      eq(complete("VaultEncrypt --encrypt-vault-id "), {})
+    end
+    for _, label in ipairs({ "dev-1.eu_West", "team/dev", "dev+1", "org:dev", "开发" }) do
+      H.new_buffer(H.envelope("value", nil, label))
+      eq(complete("VaultEncrypt --encrypt-vault-id "), { label })
+    end
+  end
+
+  tests["header labels keep internal spaces and ignore trailing whitespace"] = function()
+    local fake = H.create_fake_vault()
+    local applied = H.reset_config(fake)
+    local buf = H.new_buffer(H.envelope("value", nil, "dev test \r"))
+    eq(complete("VaultEncrypt --encrypt-vault-id "), { "dev\\ test" })
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "value"
+    end)
+    yes(H.log_has_line(fake.log, "ARG:dev test@" .. applied.password_files))
+
+    buf = H.new_buffer(H.inline("value", nil, nil, ""))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "password: value"
+    end)
+    yes(H.log_has_line(fake.log, "ARG:--vault-password-file"))
+  end
+
+  tests["invalid vault ID labels fail before prompting or opening Create"] = function()
+    local fake = H.create_fake_vault()
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return ""
+    end)
+    local buf = H.new_buffer({ "plain: value" })
+    local function refused(command)
+      H.clear_notifications()
+      vim.cmd(command)
+      yes(H.notification_contains("vault ID label"), command .. ": " .. H.notification_text())
+      eq(prompts, 0)
+      eq(H.calls(fake), 0)
+      eq(vim.api.nvim_get_current_buf(), buf)
+    end
+
+    H.reset_config(fake, { password_files = false, vault_ids = { "ok@prompt", "bad,id@prompt" } })
+    refused("VaultEncrypt")
+    refused("VaultCreate " .. vim.fn.fnameescape(fake.dir .. "/new.yml"))
+    refused("1VaultEncrypt --vault-id -dev@prompt")
+    refused("VaultEncrypt --ask-vault-password --encrypt-vault-id bad@id")
+
+    H.reset_config(fake, { password_files = false, encrypt_vault_id = "bad\tid" })
+    refused("VaultEncrypt")
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({ "[defaults]", "vault_identity_list = dev;test@prompt" })
+    refused("VaultCreate " .. vim.fn.fnameescape(root .. "/new.yml"))
+    vim.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY = "bad@id"
+    refused("VaultEncrypt")
+    vim.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY = nil
+
+    buf = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("value"))
+    refused("VaultRekey --new-vault-id bad;id@new")
+    buf = H.new_buffer(H.inline("value"))
+    refused("VaultRekey --new-vault-id bad,id@new")
+    H.reset_config(fake, { password_files = false, encrypt_vault_id = "bad,id" })
+    refused("VaultRekey --new-vault-password-file new")
+  end
+
   tests["completion offers the labels setup() names"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false, vault_ids = { "dev@/1", "prod@/2" } })

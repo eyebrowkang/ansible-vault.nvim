@@ -57,15 +57,16 @@ end
 ---The `!vault` block the cursor is inside, if any.
 ---@param buf integer
 ---@return AnsibleVaultRegion|nil
+---@return string|nil err
 function M.block_under_cursor(buf)
   if vim.api.nvim_win_get_buf(0) ~= buf then
     return nil
   end
 
   local cursor_row = vim.api.nvim_win_get_cursor(0)[1]
-  local start_row, end_row = yaml.find_block(vim.api.nvim_buf_get_lines(buf, 0, -1, false), cursor_row)
+  local start_row, end_row, err = yaml.find_block(vim.api.nvim_buf_get_lines(buf, 0, -1, false), cursor_row)
   if not start_row then
-    return nil
+    return nil, err
   end
 
   local region = M.line_region(buf, start_row, end_row)
@@ -119,16 +120,27 @@ function M.resolve_scope(buf, opts, want)
     if not region then
       return nil, "the given range is empty"
     end
-    region.parsed = yaml.parse_block(table.concat(region.lines, "\n"))
+    local parsed, err = yaml.parse_block(table.concat(region.lines, "\n"))
+    if err then
+      return nil, err
+    end
+    region.parsed = parsed
     return { scope = "inline", state = region.parsed and "ciphertext" or "plain", region = region }, nil
   end
 
-  if buffer.is_buffer_encrypted(buf) then
+  local encrypted, header_err = buffer.is_buffer_encrypted(buf)
+  if header_err then
+    return nil, header_err
+  end
+  if encrypted then
     return { scope = "file", state = "ciphertext" }, nil
   end
 
   if want == "ciphertext" then
-    local region = M.block_under_cursor(buf)
+    local region, err = M.block_under_cursor(buf)
+    if err then
+      return nil, err
+    end
     if region then
       return { scope = "inline", state = "ciphertext", region = region }, nil
     end

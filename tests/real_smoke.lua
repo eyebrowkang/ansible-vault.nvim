@@ -392,6 +392,53 @@ local function decrypt_inline(buf, pass, dir)
   return plaintext
 end
 
+check("a team/dev label works for whole and inline encryption", function()
+  local dir = temp_dir()
+  local pass = password_file(dir, "pass", "secret")
+  reset({ vault_ids = { "team/dev@" .. pass } })
+  local path = dir .. "/vars.yml"
+  write_file(path, "password: value\n")
+  local buf = open_file(path)
+  vim.cmd("1VaultEncrypt")
+  wait_until(function()
+    return lines(buf)[1] == "password: !vault |"
+  end, "inline encryption did not finish")
+  local header = "$ANSIBLE_VAULT;1.2;AES256;team/dev"
+  assert_eq(vim.trim(lines(buf)[2]), header)
+  assert_eq(decrypt_inline(buf, pass, dir), "value")
+
+  vim.cmd("VaultEncrypt")
+  wait_until(function()
+    return lines(buf)[1] == header
+  end, "whole-file encryption did not finish")
+  vim.cmd("silent write")
+  assert_true(select(1, opens_with(pass, path)))
+end)
+
+check("a team/dev label works for Create and Rekey", function()
+  local dir = temp_dir()
+  local old = password_file(dir, "old", "old-secret")
+  local new = password_file(dir, "new", "new-secret")
+  reset({ vault_ids = "team/dev@" .. old })
+  local path = dir .. "/created.yml"
+  vim.cmd("VaultCreate " .. vim.fn.fnameescape(path))
+  local scratch = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: value" })
+  vim.cmd("silent write")
+  wait_until(function()
+    return not vim.api.nvim_buf_is_valid(scratch)
+  end, "Create did not finish")
+  local before = read_file(path)
+  local header = "$ANSIBLE_VAULT;1.2;AES256;team/dev"
+  assert_eq(before:match("^[^\n]*"), header)
+  vim.cmd("VaultRekey --new-vault-id team/dev@" .. vim.fn.fnameescape(new))
+  wait_until(function()
+    return read_file(path) ~= before
+  end, "Rekey did not finish")
+  assert_eq(read_file(path):match("^[^\n]*"), header)
+  assert_rotated(path, old, new, "plain: value\n", "team/dev rekey")
+end)
+
 check("range Encrypt preserves each value's exact bytes through real Ansible", function()
   local dir = temp_dir()
   local pass = password_file(dir, "pass", "secret")

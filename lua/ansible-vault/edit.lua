@@ -733,6 +733,13 @@ function M.create(opts)
     return
   end
 
+  local context = { file_path = path }
+  local _, label_err = credentials.plan(config.effective(opts), context)
+  if label_err then
+    vim.notify("VaultCreate: " .. label_err, vim.log.levels.ERROR)
+    return
+  end
+
   local buf, name_err = named_buffer(scratch_name)
   if not buf then
     vim.notify("VaultCreate: " .. tostring(name_err), vim.log.levels.ERROR)
@@ -751,7 +758,7 @@ function M.create(opts)
     target = path,
     signature = signature,
     opts = opts,
-    context = { file_path = path },
+    context = context,
   }, vim.api.nvim_get_current_win(), false)
 
   if not opened then

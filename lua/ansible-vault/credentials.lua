@@ -29,6 +29,7 @@
 ---question is put here and only the answer is passed on.
 local ansible_cfg = require("ansible-vault.ansible_cfg")
 local fs = require("ansible-vault.fs")
+local yaml = require("ansible-vault.yaml")
 
 local M = {}
 
@@ -354,6 +355,7 @@ end
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@return AnsibleVaultPlan
+---@return string|nil err
 function M.plan(config, context)
   local cfg = ansible_cfg.resolve(context and context.file_path or nil)
   local default_identity = is_nonempty_string(cfg.settings.vault_identity) and cfg.settings.vault_identity or "default"
@@ -421,7 +423,18 @@ function M.plan(config, context)
   -- to be named rather than left to "the only one there is".
   plan.needs_disambiguation = (#plan.args > 0 or plan.needs_password) and cfg.has_credentials
 
-  return plan
+  -- Validate the entire pool before asking for even the first password.
+  -- A source can itself contain @, so only check the label before the first one.
+  local err = yaml.label_error(plan.default_identity) or yaml.label_error(wanted)
+  if not config.new_vault_id and not config.new_password_file then
+    err = err or yaml.label_error(M.encrypt_label(config, plan, context) or cfg.settings.vault_encrypt_identity)
+  end
+  for _, identities in ipairs({ plan.identities, cfg.settings.vault_identity_list }) do
+    for _, identity in ipairs(identities) do
+      err = err or yaml.label_error(vault_id_label(identity, default_identity))
+    end
+  end
+  return plan, err
 end
 
 ---Whether the credential the plugin is about to pass carries `label`.
@@ -586,7 +599,7 @@ end
 ---@param context? { file_path?: string, header_label?: string }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
 function M.resolve(config, context, callback)
-  local plan = M.plan(config, context)
+  local plan, label_err = M.plan(config, context)
   local answers = new_answers()
 
   if plan.cfg.ignored then
@@ -596,6 +609,10 @@ function M.resolve(config, context, callback)
   local function fail(message)
     vim.notify(message, vim.log.levels.ERROR)
     callback(nil)
+  end
+
+  if label_err then
+    return fail(label_err)
   end
 
   local ours, answered, err = without_prompts(answers, plan.identities)
@@ -669,6 +686,10 @@ function M.rekey_args(config, context)
   end
 
   if is_nonempty_string(new_vault_id) then
+    local err = yaml.label_error(vault_id_label(new_vault_id, "default"))
+    if err then
+      return nil, err
+    end
     return { "--new-vault-id", M.expand_vault_id(new_vault_id) }, nil
   end
 
@@ -683,6 +704,10 @@ function M.rekey_args(config, context)
       label = context and context.header_label or nil
     end
     if is_nonempty_string(label) and label ~= "default" then
+      local err = yaml.label_error(label)
+      if err then
+        return nil, err
+      end
       return { "--new-vault-id", label .. "@" .. path }, nil
     end
 
@@ -721,6 +746,10 @@ function M.new_credentials(config, context)
   local identity = args[1] == "--new-vault-id" and args[2] or (default_identity .. "@" .. args[2])
   local label = vault_id_label(identity, default_identity)
 
+  local label_err = yaml.label_error(default_identity)
+  if label_err then
+    return nil, label_err
+  end
   if identity:find(",", 1, true) then
     return nil, string.format("a vault id source contains a comma, which %s cannot express", IDENTITY_LIST_ENV)
   end

@@ -104,18 +104,22 @@ end
 ---Parse the `$ANSIBLE_VAULT` header of some content.
 ---@param content string|string[]
 ---@return AnsibleVaultHeader|nil
+---@return string|nil err
 function M.parse_header(content)
   return yaml.parse_header(first_line_of(content))
 end
 
 ---@param content string|string[]
 ---@return boolean
+---@return string|nil err
 function M.is_encrypted(content)
-  return M.parse_header(content) ~= nil
+  local header, err = M.parse_header(content)
+  return header ~= nil, err
 end
 
 ---@param buf? integer
 ---@return boolean
+---@return string|nil err
 function M.is_buffer_encrypted(buf)
   local target = M.normalize(buf)
   if not M.is_valid(target) then

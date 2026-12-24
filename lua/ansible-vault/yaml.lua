@@ -19,6 +19,18 @@ local M = {}
 
 local BARE_KEY_REJECT_FIRST = "[#!&*%[%]{}|>%%@`,]"
 
+---A label must survive a vault header, a label@source argument and Ansible's
+---comma-separated identity list without changing any of their boundaries.
+---@param label? string
+---@return string|nil err
+function M.label_error(label)
+  if label and (label:find("[@,;%c]") or label:match("^ *%-")) then
+    return "Invalid vault ID label. Remove @, commas, semicolons, control characters and any leading hyphen."
+  end
+end
+
+---@return table|nil header
+---@return string|nil err
 function M.parse_header(line)
   if type(line) ~= "string" then
     return nil
@@ -28,10 +40,15 @@ function M.parse_header(line)
     return nil
   end
   local parts = vim.split(body, ";", { plain = true })
-  if (#parts ~= 3 and #parts ~= 2) or not parts[1]:match("^%d[%d%.]*$") or not parts[2]:match("^%w+$") then
+  if #parts < 2 or not parts[1]:match("^%d[%d%.]*$") or not parts[2]:match("^%w+$") then
     return nil
   end
-  return { version = parts[1], cipher = parts[2], label = parts[3] ~= "" and parts[3] or nil }
+  local label = parts[3] and table.concat(parts, ";", 3):gsub("^ +", "") or ""
+  local err = M.label_error(label)
+  if err then
+    return nil, err
+  end
+  return { version = parts[1], cipher = parts[2], label = label ~= "" and label or nil }
 end
 
 function M.is_vault_header(line)
@@ -288,6 +305,7 @@ end
 ---Parse one `key: !vault |` block, keeping the key exactly as it was written.
 ---@param content string
 ---@return table|nil parsed `indent`, `dash`, `key_raw`, `var_name`, `vault_content`, `header`
+---@return string|nil err
 function M.parse_block(content)
   if type(content) ~= "string" then
     return nil
@@ -305,8 +323,9 @@ function M.parse_block(content)
   end
   local base = scalar_base(parsed)
   local width = M.indent_width(lines[2])
-  if width <= base or not M.is_vault_header(lines[2]) then
-    return nil
+  local header, err = M.parse_header(lines[2])
+  if width <= base or not header then
+    return nil, err
   end
   local cipher = {}
   for i = 2, #lines do
@@ -319,7 +338,7 @@ function M.parse_block(content)
     return nil
   end
   parsed.vault_content = table.concat(cipher, "\n") .. "\n"
-  parsed.header = M.parse_header(cipher[1])
+  parsed.header = header
   return parsed
 end
 
@@ -331,14 +350,12 @@ end
 ---@param lines string[]
 ---@param cursor_row integer 1-based
 ---@return integer|nil start_row, integer|nil end_row both 1-based, inclusive
+---@return string|nil err
 function M.find_block(lines, cursor_row)
   for start = cursor_row, 1, -1 do
     if M.is_block_opener(lines[start]) then
       local width = M.indent_width(lines[start + 1] or "")
       local last = start + 1
-      if not M.is_vault_header(lines[last]) then
-        return nil
-      end
       while
         lines[last + 1]
         and M.indent_width(lines[last + 1]) == width
@@ -353,10 +370,11 @@ function M.find_block(lines, cursor_row)
       for i = start, last do
         block[#block + 1] = lines[i]
       end
-      if M.parse_block(table.concat(block, "\n")) then
+      local parsed, err = M.parse_block(table.concat(block, "\n"))
+      if parsed then
         return start, last
       end
-      return nil
+      return nil, nil, err
     end
   end
 end
