@@ -15,8 +15,9 @@ local credentials = require("ansible-vault.credentials")
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
 ---@param opts? table
 ---@param context? { file_path?: string, header_label?: string }
-function M.credentials(callback, opts, context)
-  credentials.resolve(config.effective(opts), context or {}, callback)
+---@param action? "encrypt"|"rekey"
+function M.credentials(callback, opts, context, action)
+  credentials.resolve(config.effective(opts), context or {}, callback, action)
 end
 
 ---Credentials that encrypt with a rekey's target identity and nothing else.
@@ -50,7 +51,9 @@ function M.with_encrypt_vault_id(args, opts, creds, context)
 
   local label
   if creds and creds.plan then
-    label = credentials.encrypt_label(effective, creds.plan, context)
+    -- Pin the resolved label even when earlier identities are needed to
+    -- unlock its password file and only one of those identities loads.
+    label = creds.encrypt_label or credentials.encrypt_label(effective, creds.plan, context)
   elseif config.is_nonempty_string(effective.encrypt_vault_id) then
     label = effective.encrypt_vault_id
   end

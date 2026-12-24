@@ -1009,6 +1009,34 @@ check("a configured password file works alongside an ansible.cfg identity", func
   assert_true(select(1, opens_with(own, path)), "the configured password file should be the one used")
 end)
 
+for _, setting in ipairs({ "local_tmp", "home" }) do
+  check("isolated encryption keeps the project " .. setting, function()
+    local dir = temp_dir()
+    local mine = password_file(dir, "mine", "selected")
+    password_file(dir, "other", "other")
+    write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = other\n" .. setting .. " = ./project-dir\n")
+    local path = dir .. "/vars.yml"
+    write_file(path, "value: keep\n")
+    reset({ password_files = mine })
+    if setting == "local_tmp" then
+      -- Block the default temp directory even for a privileged test process.
+      vim.env.ANSIBLE_HOME = dir .. "/not-a-directory"
+      write_file(vim.env.ANSIBLE_HOME, "")
+    end
+    open_file(path)
+    vim.cmd("VaultEncrypt")
+    wait_until(function()
+      return #notifications > 0
+    end)
+    vim.env.ANSIBLE_HOME = nil
+    assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+    vim.cmd("silent write")
+    assert_true(select(1, opens_with(mine, path)))
+    local tmp = setting == "home" and "/project-dir/tmp" or "/project-dir"
+    assert_eq(vim.fn.isdirectory(dir .. tmp), 1, "Ansible should create its temporary directory in the project")
+  end)
+end
+
 check("several configured password files still encrypt", function()
   local dir = temp_dir()
   local first = password_file(dir, "first", "secret")
@@ -1024,6 +1052,234 @@ check("several configured password files still encrypt", function()
   end, "several password files must not make encryption unavailable")
   vim.cmd("silent write")
   assert_true(select(1, opens_with(first, path)), "the first identity is the one named for encryption")
+end)
+
+local function failing_script(dir)
+  local path = dir .. "/unavailable"
+  write_file(path, "#!/bin/sh\necho private-diagnostic >&2\nexit 1\n")
+  vim.fn.setfperm(path, "rwx------")
+  return path
+end
+
+local function check_refused(command, buf)
+  local before = lines(buf)
+  notifications = {}
+  vim.cmd(command)
+  wait_until(function()
+    return #notifications > 0
+  end)
+  assert_eq(notifications[1].level, vim.log.levels.ERROR, vim.inspect(notifications))
+  assert_eq(lines(buf), before, "no output from a failed operation should be applied")
+  assert_true(not notifications[1].message:find("private-diagnostic", 1, true))
+end
+
+for _, kind in ipairs({ "missing", "empty", "script", "multiple", "ambiguous", "label" }) do
+  check("credential failure on encrypt: " .. kind, function()
+    local dir = temp_dir()
+    local other = password_file(dir, "other", "other-secret")
+    local path = dir .. "/vars.yml"
+    write_file(path, "token: keep\n")
+    local buf = open_file(path)
+    local script = failing_script(dir)
+    reset({})
+    if kind == "multiple" then
+      reset({ vault_ids = { "prod@" .. script, "dev@" .. other } })
+      check_refused("VaultEncrypt", buf)
+      reset({ vault_ids = { "dev@" .. other, "prod@" .. script, "prod@" .. other }, encrypt_vault_id = "prod" })
+      check_refused("VaultEncrypt", buf)
+      assert_true(notifications[1].message:find("prod", 1, true), notifications[1].message)
+    elseif kind == "ambiguous" then
+      write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = other\n")
+      reset({ vault_ids = { "prod@" .. password_file(dir, "mine", "mine-secret"), "dev@" .. other } })
+      check_refused("VaultEncrypt", buf)
+      assert_true(notifications[1].message:find("--encrypt-vault-id", 1, true))
+      assert_true(notifications[1].message:find("encrypt_vault_id in setup()", 1, true), notifications[1].message)
+    elseif kind == "empty" then
+      vim.env.ANSIBLE_VAULT_PASSWORD_FILE = other
+      reset({ password_files = password_file(dir, "empty", "") })
+      check_refused("1VaultEncrypt", buf)
+    elseif kind == "missing" then
+      write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = other\n")
+      check_refused("VaultEncrypt --vault-password-file " .. dir .. "/missing", buf)
+    else
+      write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = prod@other\n")
+      if kind == "script" then
+        check_refused("VaultEncrypt --vault-id prod@" .. script, buf)
+      else
+        local mine = password_file(dir, "mine", "mine-secret")
+        check_refused("VaultEncrypt --vault-id dev@" .. mine .. " --encrypt-vault-id prod", buf)
+      end
+    end
+  end)
+end
+
+check("a selected project label cannot fall back to another file with the same label", function()
+  local dir = temp_dir()
+  password_file(dir, "other", "other-secret")
+  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = dev@other, prod@missing, prod@other\n")
+  local path = dir .. "/vars.yml"
+  write_file(path, "token: keep\n")
+  reset({})
+  check_refused("VaultEncrypt --encrypt-vault-id prod", open_file(path))
+  assert_true(notifications[1].message:find("prod", 1, true), notifications[1].message)
+end)
+
+local function vault_fixture(dir, kind, pass, label)
+  local path = make_vault_file(dir, "vault.yml", "keep\n", label, pass)
+  if kind == "inline" then
+    write_file(path, "token: !vault |\n  " .. read_file(path):gsub("\n", "\n  ") .. "\n")
+  end
+  return path
+end
+
+for _, source in ipairs({ "ansible.cfg", "setup" }) do
+  for _, command in ipairs({ "VaultEncrypt", "VaultEdit" }) do
+    check(command .. " with an encrypted password file from " .. source, function()
+      local dir = temp_dir()
+      local master = password_file(dir, "master", "master-secret")
+      local prod = password_file(dir, "verify", "prod-secret")
+      local wrapped = make_vault_file(dir, "prodpass", "prod-secret\n", "master", master)
+      local path = dir .. "/vars.yml"
+      if command == "VaultEdit" then
+        make_vault_file(dir, "vars.yml", "original\n", "prod", prod)
+      else
+        write_file(path, "value: keep\n")
+      end
+      if source == "setup" then
+        reset({ vault_ids = { "master@" .. master, "prod@" .. wrapped }, encrypt_vault_id = "prod" })
+      else
+        reset({})
+        write_file(
+          dir .. "/ansible.cfg",
+          "[defaults]\nvault_identity_list = master@master, prod@prodpass\nvault_encrypt_identity = prod\n"
+        )
+      end
+      local buf = open_file(path)
+      vim.cmd(command)
+      if command == "VaultEdit" then
+        wait_until(function()
+          return vim.api.nvim_get_current_buf() ~= buf
+        end)
+        assert_eq(lines(0), { "original" })
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "value: keep" })
+      else
+        wait_until(function()
+          return #notifications > 0
+        end)
+        assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+      end
+      vim.cmd("silent write")
+      local ok, plaintext = opens_with(prod, path)
+      assert_true(ok, "the selected password must open the result")
+      assert_eq(plaintext, "value: keep\n")
+      assert_true(not select(1, opens_with(master, path)), "the earlier identity must only unlock the password file")
+    end)
+  end
+end
+
+for _, kind in ipairs({ "file", "inline" }) do
+  check("an unavailable unselected label does not block encryption: " .. kind, function()
+    local dir = temp_dir()
+    local dev = password_file(dir, "dev", "dev-secret")
+    local path = dir .. "/vars.yml"
+    write_file(path, "token: keep\n")
+    reset({ vault_ids = { "prod@" .. dir .. "/missing", "dev@" .. dev }, encrypt_vault_id = "dev" })
+    local buf = open_file(path)
+    vim.cmd(kind == "inline" and "1VaultEncrypt" or "VaultEncrypt")
+    wait_until(function()
+      return #notifications > 0
+    end)
+    assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+    local result = extract_envelope(buf, dir)
+    local ok, plaintext = opens_with(dev, result)
+    assert_true(ok)
+    assert_eq(plaintext, kind == "inline" and "keep" or "token: keep\n")
+  end)
+
+  check("an unavailable unselected label does not block saving Edit: " .. kind, function()
+    local dir = temp_dir()
+    local dev = password_file(dir, "dev", "dev-secret")
+    local path = vault_fixture(dir, kind, dev, "dev")
+    reset({ vault_ids = { "dev@" .. dev, "prod@" .. dir .. "/missing" } })
+    local source = open_file(path)
+    vim.cmd("VaultEdit")
+    wait_until(function()
+      return vim.api.nvim_get_current_buf() ~= source
+    end)
+    local scratch = vim.api.nvim_get_current_buf()
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+    vim.cmd("silent write")
+    wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    local result = kind == "inline" and extract_envelope(source, dir) or path
+    local ok, plaintext = opens_with(dev, result)
+    assert_true(ok)
+    assert_eq(plaintext, "edited\n")
+  end)
+
+  check("credential failure on rekey: " .. kind, function()
+    local dir = temp_dir()
+    local old = password_file(dir, "old", "old-secret")
+    local path = vault_fixture(dir, kind, old)
+    if kind == "inline" then
+      vim.env.ANSIBLE_VAULT_PASSWORD_FILE = old
+    else
+      write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = old\n")
+    end
+    reset({})
+    local buf = open_file(path)
+    local before = read_file(path)
+    for _, args in ipairs({
+      "--new-vault-password-file " .. dir .. "/missing",
+      "--new-vault-id default@" .. failing_script(dir),
+    }) do
+      check_refused("VaultRekey " .. args, buf)
+      assert_eq(read_file(path), before, "the original ciphertext must stay on disk")
+    end
+  end)
+end
+
+check("credential failure on decrypt warns even when the project password works", function()
+  local dir = temp_dir()
+  local pass = password_file(dir, "project", "project-secret")
+  local path = make_vault_file(dir, "vault.yml", "keep\n", nil, pass)
+  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = project\n")
+  reset({ password_files = failing_script(dir) })
+  local buf = open_file(path)
+  vim.cmd("VaultDecrypt")
+  wait_until(function()
+    return lines(buf)[1] == "keep" or #notifications > 0
+  end)
+  assert_eq(lines(buf), { "keep" })
+  assert_true(
+    vim.iter(notifications):any(function(item)
+      return item.level == vim.log.levels.WARN and item.message:find("password", 1, true)
+    end),
+    vim.inspect(notifications)
+  )
+  assert_true(not vim.inspect(notifications):find("private-diagnostic", 1, true))
+end)
+
+check("credential failure when saving Edit leaves the original and the edit intact", function()
+  local dir = temp_dir()
+  local pass = password_file(dir, "project", "project-secret")
+  local path = make_vault_file(dir, "vault.yml", "original\n", nil, pass)
+  local original = read_file(path)
+  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = project\n")
+  reset({ password_files = failing_script(dir) })
+  local source = open_file(path)
+  vim.cmd("VaultEdit")
+  wait_until(function()
+    return vim.api.nvim_get_current_buf() ~= source
+  end)
+  local scratch = vim.api.nvim_get_current_buf()
+  vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+  local ok, err = pcall(vim.cmd, "silent write")
+  assert_true(not ok and tostring(err):find("password", 1, true), tostring(err))
+  assert_eq(read_file(path), original)
+  assert_eq(lines(scratch), { "edited" })
+  assert_true(vim.bo[scratch].modified)
 end)
 
 ---Behaviour 2, verified against ansible-core 2.21.4.
@@ -1094,6 +1350,86 @@ local function with_answers(answers, fn)
   vim.fn.inputsecret = original
   if not ok then
     error(err, 0)
+  end
+end
+
+for _, kind in ipairs({ "file", "inline" }) do
+  check("Edit with ask_vault_pass keeps the typed password: " .. kind, function()
+    local dir = temp_dir()
+    local mine = password_file(dir, "mine", "global-secret")
+    local typed = password_file(dir, "typed", "typed-secret")
+    local path = vault_fixture(dir, kind, typed)
+    write_file(dir .. "/ansible.cfg", "[defaults]\nask_vault_pass = true\n")
+    reset({ password_files = mine })
+    local source = open_file(path)
+    with_answers({ [""] = "typed-secret" }, function(asked)
+      vim.cmd("VaultEdit")
+      wait_until(function()
+        return vim.api.nvim_get_current_buf() ~= source
+      end)
+      local scratch = vim.api.nvim_get_current_buf()
+      assert_eq(lines(scratch), { "keep" })
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+      vim.cmd("silent write")
+      wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      assert_eq(#asked, 2, "opening and saving must each ask")
+    end)
+    local result = kind == "inline" and extract_envelope(source, dir) or path
+    local ok, plaintext = opens_with(typed, result)
+    assert_true(ok, "the typed password must open the edit")
+    assert_eq(plaintext, "edited\n")
+    assert_true(not select(1, opens_with(mine, result)))
+  end)
+
+  for _, case in ipairs({
+    "ask_vault_pass",
+    "project and prompt",
+    "partial project",
+    "global password",
+    "missing argument",
+  }) do
+    check("Rekey reads old credentials with " .. case .. ": " .. kind, function()
+      local dir = temp_dir()
+      local old = password_file(dir, "old", "old-secret")
+      local new = password_file(dir, "new", "new-secret")
+      local path = vault_fixture(dir, kind, old, "dev")
+      local command = "VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new)
+      reset({})
+      if case == "project and prompt" then
+        write_file(dir .. "/ansible.cfg", "[defaults]\nask_vault_pass = true\nvault_identity_list = dev@old\n")
+      elseif case == "partial project" then
+        write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = dev@old, prod@missing\n")
+      elseif case == "missing argument" then
+        write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = old\n")
+        command = command .. " --vault-password-file " .. vim.fn.fnameescape(dir .. "/missing")
+      else
+        reset({ password_files = password_file(dir, "mine", "global-secret") })
+        if case == "ask_vault_pass" then
+          vim.env.ANSIBLE_ASK_VAULT_PASS = "true"
+        else
+          write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = old\n")
+        end
+      end
+      local buf = open_file(path)
+      local answer = case == "project and prompt" and "different-secret" or "old-secret"
+      with_answers({ [""] = answer }, function(asked)
+        vim.cmd(command)
+        wait_until(function()
+          return #notifications > 0 and notifications[#notifications].level ~= vim.log.levels.WARN
+        end)
+        assert_eq(#asked, (case == "ask_vault_pass" or case == "project and prompt") and 1 or 0)
+      end)
+      vim.env.ANSIBLE_ASK_VAULT_PASS = nil
+      assert_eq(notifications[#notifications].level, vim.log.levels.INFO, vim.inspect(notifications))
+      if case == "partial project" or case == "missing argument" then
+        assert_eq(notifications[1].level, vim.log.levels.WARN)
+        assert_true(notifications[1].message:find("password", 1, true))
+      end
+      local result = kind == "inline" and extract_envelope(buf, dir) or path
+      assert_rotated(result, old, new, "keep\n", case)
+    end)
   end
 end
 
@@ -1213,8 +1549,9 @@ check("each asking identity keeps its own password", function()
     vim.cmd("VaultEncrypt")
     wait_until(function()
       return (lines(buf)[1] or ""):match("^%$ANSIBLE_VAULT") ~= nil
-    end, "two asking identities must both be answered")
-    assert_eq(#asked, 2, "each identity is asked for in its own right")
+    end, "encryption with the selected identity did not finish")
+    assert_eq(#asked, 1, "only the selected identity should ask on write")
+    assert_true(asked[1]:find("dev", 1, true))
   end)
   vim.cmd("silent write")
 
@@ -1299,12 +1636,14 @@ check("ansible.cfg is read the way Ansible reads it", function()
     DEFAULT_VAULT_PASSWORD_FILE = "vault_password_file",
     DEFAULT_VAULT_IDENTITY_LIST = "vault_identity_list",
     DEFAULT_VAULT_IDENTITY = "vault_identity",
+    DEFAULT_VAULT_ID_MATCH = "vault_id_match",
     DEFAULT_VAULT_ENCRYPT_IDENTITY = "vault_encrypt_identity",
     DEFAULT_ASK_VAULT_PASS = "ask_vault_pass",
   }
   local runs = {}
   for _, text in ipairs({
     "[defaults] ; main\nvault_password_file = /p ; old\nask_vault_pass = y",
+    "[defaults]\nvault_id_match = false",
     "[defaults] # main\nvault_password_file = /p # kept;kept",
     "[DEFAULTS]\nvault_password_file = /p",
     "[ defaults ]\nvault_password_file = /p",

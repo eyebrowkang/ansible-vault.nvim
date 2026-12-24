@@ -199,10 +199,7 @@ end
 ---Spawn `ansible-vault` and hand the result to `callback`.
 ---
 ---`vim.system` enforces the timeout itself and reports exit code 124 when it
----fires, so there is no timer to arm, cancel or leak. It also merges `env` into
----the inherited environment rather than replacing it, which is what lets the
----password be passed through `ANSIBLE_VAULT_NVIM_PASSWORD` without stripping
----`PATH` from the child.
+---fires, so there is no timer to arm, cancel or leak.
 ---@param action string
 ---@param args string[]
 ---@param opts table|nil
@@ -233,6 +230,14 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
     ANSIBLE_DEBUG = "False",
   })
 
+  -- vim.system merges by default. Removing a variable needs a full environment.
+  if creds and creds.isolated then
+    local inherited = vim.fn.environ()
+    inherited.ANSIBLE_VAULT_PASSWORD_FILE = nil
+    inherited.ANSIBLE_VAULT_IDENTITY_LIST = nil
+    env = vim.tbl_extend("force", inherited, env)
+  end
+
   local budget = timeout()
 
   -- Deliberately not `text = true`: that would normalize CRLF in the output,
@@ -240,10 +245,16 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   local ok, result = pcall(vim.system, argv, {
     cwd = creds and creds.cwd or nil,
     env = env,
+    clear_env = creds and creds.isolated,
     timeout = budget,
     stdin = stdin,
   }, function(completed)
     vim.schedule(function()
+      -- Ansible skips a failed file or script when another secret loads.
+      -- Never quote the warning: it can include the script's own stderr.
+      local stderr = completed.stderr or ""
+      local skipped = stderr:find("Error getting vault password file", 1, true)
+        or stderr:find("Error in vault password file loading", 1, true)
       if completed.code == 124 then
         callback(false, string.format("ansible-vault %s timed out after %dms", action, budget or 0))
       elseif completed.signal ~= 0 then
@@ -252,10 +263,19 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
           false,
           string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal)
         )
+      elseif skipped and completed.code ~= 0 then
+        local label = creds and creds.encrypt_label
+        local source = label and string.format(" for vault ID '%s'", label) or ""
+        callback(false, "Could not load a vault password" .. source .. ". Check the password file or script and retry")
       elseif completed.code == 0 then
+        -- A successful write with a pinned label can only have skipped
+        -- another label. Reads (including the old side of rekey) still warn.
+        if skipped and not (creds and creds.encrypt_label) then
+          vim.notify("Ansible skipped a vault password; check the password file or script", vim.log.levels.WARN)
+        end
         callback(true, completed.stdout or "")
       else
-        callback(false, failure_message(action, completed.code, completed.stderr or "", argv, creds))
+        callback(false, failure_message(action, completed.code, stderr, argv, creds))
       end
     end)
   end)

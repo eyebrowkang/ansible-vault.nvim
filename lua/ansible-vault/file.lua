@@ -59,7 +59,7 @@ function M.encrypt(target, opts)
         plaintext.leave(target)
       end
     end, opts, creds)
-  end, opts, context)
+  end, opts, context, "encrypt")
 end
 
 ---@param target integer
@@ -241,7 +241,7 @@ function M.rekey(target, opts)
 
       vim.notify("Vault file rekeyed successfully", vim.log.levels.INFO)
     end, opts, creds)
-  end, opts, context)
+  end, opts, context, "rekey")
 end
 
 return M

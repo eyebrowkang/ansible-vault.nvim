@@ -1165,6 +1165,12 @@ return function(H, tests)
       return H.encrypted(buf)
     end)
 
+    -- Only reads need both passwords. Check both operations for leaks.
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "api_key: value"
+    end)
+
     local _, helper_dir = H.askpass_path()
     local helpers = {}
     for _, line in ipairs(H.log_lines(fake.log)) do

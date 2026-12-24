@@ -97,6 +97,8 @@ return function(H, tests)
 
   local arg_errors = {
     { "VaultEncrypt --vault-password-file", "missing value for --vault-password-file" },
+    { "VaultEncrypt --vault-password-file ''", "missing value for --vault-password-file" },
+    { "VaultEncrypt --vault-id ''", "missing value for --vault-id" },
     { "VaultEncrypt --vault-id", "missing value for --vault-id" },
     { "VaultEncrypt --vault-id --encrypt-vault-id", "missing value for --vault-id" },
     { "VaultEncrypt --bogus", "unknown argument: --bogus" },
@@ -118,6 +120,9 @@ return function(H, tests)
       local fake = H.create_fake_vault()
       H.reset_config(fake)
       local buf = H.new_buffer({ "plain: value" })
+      H.patch(vim.fn, "inputsecret", function()
+        return ""
+      end)
       local before = H.lines(buf)
       H.command_fails(case[1])
       yes(H.notification_contains(case[2]), H.notification_text())
@@ -835,6 +840,29 @@ return function(H, tests)
     yes(H.log_has_line(fake.log, "ENVPW:set"))
   end
 
+  tests["a project prompt takes precedence over the configured password for encryption"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local root = H.make_project({ "[defaults]", "ask_vault_pass = true", "vault_identity_list = prod@prompt" })
+    local buf = H.new_file_buffer(root, "vars.yml", { "token: value" })
+    local asked = 0
+    H.patch(vim.fn, "inputsecret", function()
+      asked = asked + 1
+      return "typed"
+    end)
+    vim.cmd("VaultEncrypt")
+    eq(asked, 1)
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    vim.fn.delete(root .. "/ansible.cfg")
+    local typed = H.make_password_file(fake.dir, "typed", "typed-pass")
+    vim.cmd("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(typed))
+    H.wait_until(function()
+      return H.lines(buf)[1] == "token: value"
+    end)
+  end
+
   tests["a cancelled prompt runs nothing"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
@@ -901,17 +929,16 @@ return function(H, tests)
     vim.cmd("VaultEncrypt")
     H.wait_until(function()
       return H.encrypted(buf)
-    end, "both spellings of an asking source must be answered")
-    eq(asked, { "prod", "dev" }, "each identity is asked for in its own right, in the order it was given")
+    end, "encryption with the selected identity did not finish")
+    eq(asked, { "dev" }, "only the selected password is needed for encryption")
     eq(H.lines(buf)[1], "$ANSIBLE_VAULT;1.2;AES256;dev", "the named identity is the one encrypted with")
 
-    -- Which password it really ended up under: if one answer stood in for the
-    -- other, this file is sealed with prod's and does not open.
-    local dev_pass = H.make_password_file(fake.dir, "dev-secret", "dev verify")
-    vim.cmd("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(dev_pass))
+    asked = {}
+    vim.cmd("VaultDecrypt")
     H.wait_until(function()
       return H.lines(buf)[1] == "plain: value"
     end, "the file must be sealed with the answer given for its own label")
+    eq(asked, { "prod", "dev" }, "reads still ask each identity in order")
   end
 
   tests["an asking identity inherited from ansible.cfg is answered too"] = function()
@@ -1164,7 +1191,8 @@ return function(H, tests)
     H.wait_until(function()
       return H.encrypted(buf)
     end)
-    yes(H.log_has_line(fake.log, "ENV:ANSIBLE_CONFIG=" .. outer .. "/ansible.cfg"), H.read_file(fake.log))
+    yes(H.log_has_line(fake.log, "CWD:" .. outer), H.read_file(fake.log))
+    no(H.log_has_line(fake.log, "ENV:ANSIBLE_CONFIG=" .. shared .. "/ansible.cfg"))
     yes(H.notification_contains("Ignoring " .. shared .. "/ansible.cfg"), H.notification_text())
 
     -- A directory is checked as it is named on disk, whatever its name expands to.
@@ -1331,9 +1359,8 @@ io.stdout:write("SEARCH_OK\n")
       return H.encrypted(buf)
     end, "several configured password files must not make encryption unavailable")
     yes(H.log_has_line(fake.log, "ARG:" .. first))
-    yes(H.log_has_line(fake.log, "ARG:" .. second))
-    -- ansible-vault counts secrets rather than labels, and refuses with "The
-    -- vault-ids default,default are available to encrypt" unless one is named.
+    no(H.log_has_line(fake.log, "ARG:" .. second), "the child must not be able to fall back to a second file")
+    -- A project encryption default must not change the chosen label.
     yes(H.log_has_line(fake.log, "ARG:--encrypt-vault-id"))
     yes(H.log_has_line(fake.log, "ARG:default"))
   end
@@ -1425,27 +1452,23 @@ io.stdout:write("SEARCH_OK\n")
 
   tests["inline rekey re-encrypts under the new identity alone"] = function()
     local fake = H.create_fake_vault()
-    H.reset_config(fake)
-    local creds, err = credentials.new_credentials({ new_password_file = "/new" }, { header_label = "prod" })
-    eq(err, nil)
-    eq(creds.args, { "--vault-id", "prod@/new", "--encrypt-vault-id", "prod" })
-    -- Replaces whatever ansible.cfg configured: with the old identities still in
-    -- the pool under the same label, "encrypt with the new password" resolves to
-    -- the old one and the rekey silently changes nothing.
-    eq(creds.env.ANSIBLE_VAULT_IDENTITY_LIST, "prod@/new")
-    eq(creds.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY, "")
-    eq(creds.env.ANSIBLE_ASK_VAULT_PASS, "False")
-    eq(select(1, credentials.new_credentials({}, {})), nil)
-
-    -- The re-encrypt half is a separate run, so it needs the same config the
-    -- decrypt half was given: without it the child finds no `.ansible.cfg` and
-    -- the rekey fails halfway through.
+    H.reset_config(fake, { password_files = false })
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" }, ".ansible.cfg")
-    local rooted = credentials.new_credentials(
-      { new_password_file = "/new" },
-      { file_path = root .. "/group_vars/prod/vault.yml" }
-    )
-    eq(rooted.env.ANSIBLE_CONFIG, root .. "/.ansible.cfg")
-    eq(rooted.cwd, root)
+    local buf = H.new_file_buffer(root, "inline.yml", H.inline("value", nil, "cfgsecret", "prod"))
+    local new = root .. "/new"
+    H.write_file(new, "#!/bin/sh\ncat ./new-pass\n")
+    vim.fn.setfperm(new, "rwx------")
+    H.write_file(root .. "/new-pass", "new-secret\n")
+    vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+    H.wait_until(function()
+      return H.notification_contains("rekeyed successfully")
+    end)
+    eq(vim.trim(H.lines(buf)[2]), "$ANSIBLE_VAULT;1.2;AES256;prod")
+    vim.fn.delete(root .. "/.ansible.cfg")
+    H.command_fails("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(root .. "/.vault_pass"))
+    vim.cmd("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(root .. "/new-pass"))
+    H.wait_until(function()
+      return H.lines(buf)[1] == "password: value"
+    end)
   end
 end

@@ -295,7 +295,7 @@ function M.encrypt_region(buf, region, opts)
 
       vim.notify("Value encrypted successfully", vim.log.levels.INFO)
     end, opts, creds)
-  end, opts, context)
+  end, opts, context, "encrypt")
 end
 
 ---Decrypt one inline value in place. `:w` then saves that plaintext.
@@ -490,7 +490,7 @@ function M.rekey_region(buf, region, opts)
         vim.notify(value_name .. " rekeyed successfully", vim.log.levels.INFO)
       end, opts, new_creds)
     end, opts, creds)
-  end, opts, context)
+  end, opts, context, "rekey")
 end
 
 return M

@@ -25,9 +25,13 @@ local uv = vim.uv
 local CONFIG_NAMES = { "ansible.cfg", ".ansible.cfg" }
 
 local KEYS = {
+  home = "path",
+  local_tmp = "path",
   vault_password_file = "path",
   vault_identity_list = "list",
   vault_identity = "string",
+  vault_id_match = "string",
+  vault_encrypt_salt = "string",
   vault_encrypt_identity = "string",
   ask_vault_pass = "boolean",
 }

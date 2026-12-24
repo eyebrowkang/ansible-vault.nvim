@@ -204,7 +204,7 @@ local function parse_operation_options(args, command)
       local value = true
       if flag.value then
         value = args[index + 1]
-        if value == nil or value:match("^%-%-") then
+        if value == nil or value == "" or value:match("^%-%-") then
           return nil, string.format("missing value for %s", arg)
         end
         index = index + 2
@@ -212,9 +212,9 @@ local function parse_operation_options(args, command)
         index = index + 1
       end
 
-      if value ~= "" and flag.complete == "file" then
+      if flag.complete == "file" then
         value = credentials.expand_path(value)
-      elseif value ~= "" and flag.complete == "vault_id" then
+      elseif flag.complete == "vault_id" then
         value = credentials.expand_vault_id(value)
       end
 

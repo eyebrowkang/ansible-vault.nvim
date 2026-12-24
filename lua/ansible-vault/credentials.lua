@@ -12,14 +12,10 @@
 ---  4. `ansible.cfg`
 ---  5. interactive prompt
 ---
----Layers 3 and 4 are Ansible's own; when nothing above them supplies a credential
----the plugin passes no credential flags at all and just runs in the right
----directory, letting `ansible-vault` resolve them. Passing flags on top of them is
----what triggers "The vault-ids default,default are available to encrypt".
----
----When something above them *does* supply a credential, the precedence has to be
----enforced rather than assumed — see `identity_list_env`, which exists because
----`ansible-vault` otherwise lets `ansible.cfg` outrank the command line.
+---An explicit ask or Ansible's ask_vault_pass overrides stored credentials.
+---Reads, including the old side of rekey, can use project credentials after
+---the plugin's. Encryption and the new side of rekey must never fall back
+---from the selected password to a different one.
 ---
 ---Interactively entered passwords are handed to the child process through its
 ---environment and read back by a static helper script that contains no secret. If
@@ -85,10 +81,7 @@ local askpass_paths = {}
 ---ansible-core 2.21.4.
 ---
 ---An empty string is the clean way to switch it off: Ansible reads it as a set
----but falsy value, so the default is gone while `DEFAULT_VAULT_IDENTITY_LIST` —
----which is what still decrypts the old content — is untouched. Emptying the
----identity list the same way does not work: `ANSIBLE_VAULT_IDENTITY_LIST=""`
----parses as one empty entry and warns about an unreadable password file.
+---but falsy value. The old credentials are passed separately as flags.
 local ACTION_ENV = {
   rekey = { [ENCRYPT_IDENTITY_ENV] = "" },
 }
@@ -321,7 +314,7 @@ end
 ---@field our_label string Vault id label the plugin's own credential carries
 ---@field default_identity string Label a bare password file lands under
 ---@field needs_password boolean Whether an interactive prompt is required
----@field needs_disambiguation boolean Whether Ansible would supply a second identity
+---@field needs_disambiguation boolean Whether to pin our label over a project default
 ---@field cfg AnsibleVaultCfg Resolved ansible.cfg/environment state
 
 ---The flags that hand `source` to `ansible-vault` under `label`.
@@ -375,9 +368,8 @@ function M.plan(config, context)
     wanted = context.header_label
   end
 
-  -- An explicit ask beats everything, including what Ansible's own config would
-  -- supply. This is the only way to reach a vault whose password is not written
-  -- down anywhere the plugin or Ansible can find it.
+  -- Opening and saving an edit must agree on whether to ask, even when
+  -- setup() supplies a global password file.
   if config.ask_password == true or cfg.settings.ask_vault_pass == true then
     plan.needs_password = true
     plan.source = config.ask_password == true and "ask_password" or "ansible.cfg ask_vault_pass"
@@ -408,10 +400,9 @@ function M.plan(config, context)
     plan.our_label = wanted or default_identity
   end
 
-  -- True whenever the child's secret pool can hold more than the one identity
-  -- the plugin supplies, which is exactly when the identity to encrypt with has
-  -- to be named rather than left to "the only one there is".
-  plan.needs_disambiguation = (#plan.args > 0 or plan.needs_password) and cfg.has_credentials
+  -- A project's encrypt identity must not override the sole named source.
+  -- Several labels still need a choice, even in a project with credentials.
+  plan.needs_disambiguation = (#plan.identities == 1 or plan.needs_password) and cfg.has_credentials
 
   -- Validate the entire pool before asking for even the first password.
   -- A source can itself contain @, so only check the label before the first one.
@@ -433,8 +424,8 @@ end
 ---@return boolean
 local function carries_label(plan, label)
   if #plan.identities == 0 and not plan.needs_password then
-    -- Ansible's own configuration supplies the secrets and we cannot enumerate
-    -- them, so name the label and let `ansible-vault` say whether it matched.
+    -- Keep requesting the header label even if the project no longer
+    -- supplies it. A missing source must not silently change the label.
     return true
   end
   if plan.our_label == label then
@@ -476,11 +467,8 @@ function M.encrypt_label(config, plan, context)
     return plan.our_label
   end
 
-  -- Several password files are one credential set under one label, so there is
-  -- nothing for the user to choose between — but `ansible-vault` counts secrets,
-  -- not labels, and refuses with "The vault-ids default,default are available to
-  -- encrypt" unless the label is spelled out. Several vault ids under *different*
-  -- labels is a real choice, and is left to fail rather than picking one.
+  -- Several password files can all belong to the same label.
+  -- Different labels still need a selection before loading any of the files.
   if #plan.identities > 1 then
     for _, identity in ipairs(plan.identities) do
       if vault_id_label(identity, plan.default_identity) ~= plan.our_label then
@@ -500,20 +488,13 @@ end
 ---@field env table|nil Extra environment for the child process
 ---@field cwd string|nil Working directory for the child process
 ---@field executable? string Program to run, when an operation has settled on one
+---@field isolated? boolean Only the supplied credential flags may be used
+---@field encrypt_label? string Only this vault ID may encrypt the content
 ---@field plan? AnsibleVaultPlan Absent for the rekey target's own credentials
 
----Put the plugin's own identities ahead of Ansible's own, for the child only.
----
----`ansible-vault` builds its secret pool as `DEFAULT_VAULT_IDENTITY_LIST` first
----and the `--vault-id` flags after it, then encrypts with the FIRST secret whose
----label matches. So an `ansible.cfg` that happens to use the same label as the
----credential the user named on the command line wins, and the file is encrypted
----with a password the user did not choose — exit 0, the expected header, the
----wrong key. Verified against ansible-core 2.21.4.
----
----Prepending our identities restores the documented precedence without touching
----the user's `ansible.cfg` or this process's environment. The configured entries
----are kept after ours, so content encrypted with one of them still decrypts.
+---Ansible loads the project's list first. On reads, prepend the plugin's
+---identities to keep their priority while still allowing the others to open
+---the content. Writes with explicit credentials use isolated_credentials.
 ---
 ---The configured entries are also what carries an inherited `label@prompt`, and
 ---an answered one has to reach the child in its place — so the list is written
@@ -540,7 +521,7 @@ local function identity_list_env(plan, pool)
     if entry:find(",", 1, true) then
       -- The variable is comma separated with no escape, so a source containing
       -- one cannot be expressed. Failing is the only safe answer: continuing
-      -- would encrypt with ansible.cfg's password instead of the named one.
+      -- would change which credentials the child receives.
       return nil, string.format("a vault id source contains a comma, which %s cannot express", IDENTITY_LIST_ENV)
     end
   end
@@ -577,18 +558,93 @@ local function child_env(plan, pool, extra)
   return vim.tbl_extend("force", env, from_cfg, isolation or {}, extra or {}), nil
 end
 
+---Ansible appends vault_password_file even to the NEW secrets on rekey.
+---An empty environment override resolves to a directory, and an empty
+---identity list to one unreadable file. Omit both settings altogether and
+---pass the selected secrets only as flags. Keep the project's working
+---directory and its other vault settings, including strict ID matching.
+local empty_config
+
+---@param cfg AnsibleVaultCfg
+---@param args string[]
+---@param answers? AnsibleVaultAnswers
+---@return AnsibleVaultCredentials|nil creds, string|nil err
+local function isolated_credentials(cfg, args, answers)
+  local settings = cfg.settings
+  local env = answers and answers.env or {}
+  env[ASK_ENV] = "False"
+  env.ANSIBLE_CONFIG = ansible_cfg.config_env(cfg).ANSIBLE_CONFIG
+  if cfg.cfg_path and cfg.has_credentials then
+    -- Neovim owns this private temporary directory. The file never contains
+    -- a path, a password or any part of the user's configuration.
+    if not empty_config or not uv.fs_stat(empty_config) then
+      local path = vim.fn.tempname() .. ".cfg"
+      if not fs.write_temp(path, "[defaults]\n", 384) then
+        return nil, "Cannot isolate vault credentials; check permissions on Neovim's temporary directory"
+      end
+      empty_config = path
+    end
+    env.ANSIBLE_CONFIG = empty_config
+    env.ANSIBLE_HOME = vim.env.ANSIBLE_HOME or settings.home
+    env.ANSIBLE_LOCAL_TEMP = vim.env.ANSIBLE_LOCAL_TEMP or settings.local_tmp
+    env.ANSIBLE_VAULT_IDENTITY = settings.vault_identity
+    env[ENCRYPT_IDENTITY_ENV] = settings.vault_encrypt_identity
+    -- Ansible treats even the string "false" as a request for strict
+    -- matching. When unset, leave its boolean default alone.
+    env.ANSIBLE_VAULT_ID_MATCH = os.getenv("ANSIBLE_VAULT_ID_MATCH") or settings.vault_id_match
+    env.ANSIBLE_VAULT_ENCRYPT_SALT = vim.env.ANSIBLE_VAULT_ENCRYPT_SALT or settings.vault_encrypt_salt
+  end
+  return { args = args, env = env, cwd = cfg.cwd, isolated = true }, nil
+end
+
+---Ansible can use earlier secrets to open an encrypted password file.
+---Keep them in order without asking for unrelated passwords, and stop at
+---the first match so no other source can supply the selected label.
+---@param plan AnsibleVaultPlan
+---@param label string
+---@return string[]|nil identities, string[]|nil args
+local function encryption_sources(plan, label)
+  local settings = plan.cfg.settings
+  local explicit = #plan.identities > 0
+  local identities = explicit and plan.identities or settings.vault_identity_list or {}
+  local sources, args = {}, {}
+  for i, identity in ipairs(identities) do
+    local selected = vault_id_label(identity, plan.default_identity) == label
+    local _, source = ansible_cfg.split_vault_id(identity)
+    if selected or not M.is_prompt_source(source) then
+      table.insert(sources, identity)
+      if explicit then
+        -- Each planned identity has one flag and its value.
+        vim.list_extend(args, { plan.args[2 * i - 1], plan.args[2 * i] })
+      else
+        vim.list_extend(args, { "--vault-id", identity })
+      end
+      if selected then
+        return sources, args
+      end
+    end
+  end
+  -- Ansible appends the project password file after its identity list.
+  if not explicit and label == plan.default_identity and settings.vault_password_file then
+    table.insert(sources, label .. "@" .. settings.vault_password_file)
+    vim.list_extend(args, { "--vault-password-file", settings.vault_password_file })
+    return sources, args
+  end
+end
+
 ---Resolve credentials, asking for a password only when one has to be asked for.
 ---
 ---Two things are asked for here, and both are answered before the child starts:
 ---the password for an operation nothing supplies a credential for, and the
----password behind every `label@prompt` identity — the plugin's own and the ones
----inherited from `ansible.cfg` or `ANSIBLE_VAULT_IDENTITY_LIST`. Every asking
+---password behind each `label@prompt` identity the operation uses, including
+---those inherited from `ansible.cfg` or `ANSIBLE_VAULT_IDENTITY_LIST`. Every asking
 ---source is replaced by a helper-backed one, so nothing the child is handed can
 ---try to read a password from the pipe carrying its content.
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
-function M.resolve(config, context, callback)
+---@param action? "encrypt"|"rekey"
+function M.resolve(config, context, callback, action)
   local plan, label_err = M.plan(config, context)
   local answers = new_answers()
 
@@ -605,19 +661,37 @@ function M.resolve(config, context, callback)
     return fail(label_err)
   end
 
-  local ours, answered, err = without_prompts(answers, plan.identities)
+  local identities, args = plan.identities, plan.args
+  local selected
+  if action == "encrypt" and not plan.needs_password then
+    selected = M.encrypt_label(config, plan, context) or plan.cfg.settings.vault_encrypt_identity
+    if not is_nonempty_string(selected) and #identities > 0 then
+      if #identities > 1 then
+        return fail(
+          "Multiple vault IDs are available. Choose one with --encrypt-vault-id or set encrypt_vault_id in setup()"
+        )
+      end
+      selected = plan.our_label
+    end
+    if is_nonempty_string(selected) then
+      identities, args = encryption_sources(plan, selected)
+      if not identities then
+        return fail(string.format("No password for vault ID '%s'. Check --vault-id and --encrypt-vault-id", selected))
+      end
+    end
+  end
+
+  local ours, answered, err = without_prompts(answers, identities)
   if not ours then
     return fail(err)
   end
 
-  local args = plan.args
   if answered then
     -- The flags carry the same identity strings, so replacing them where they
     -- appear leaves everything else — order, flag choice, paths — as planned.
-    args = {}
-    for _, arg in ipairs(plan.args) do
-      table.insert(args, answers.by_identity[arg] or arg)
-    end
+    args = vim.tbl_map(function(arg)
+      return answers.by_identity[arg] or arg
+    end, args)
   end
 
   if plan.needs_password then
@@ -629,10 +703,38 @@ function M.resolve(config, context, callback)
     args = credential_flags(plan.our_label, helper, plan.default_identity)
   end
 
-  local configured, configured_answered, configured_err =
-    without_prompts(answers, plan.cfg.settings.vault_identity_list)
+  local rekey = action == "rekey"
+  local inherited
+  if not action or #ours == 0 or rekey then
+    inherited = plan.cfg.settings.vault_identity_list
+  end
+  local configured, configured_answered, configured_err = without_prompts(answers, inherited)
   if not configured then
     return fail(configured_err)
+  end
+
+  if rekey or (action == "encrypt" and #ours > 0) then
+    if rekey then
+      -- Ansible loads all --vault-id flags before password files. When
+      -- appending a project list, keep our sources ahead of it.
+      if #configured > 0 then
+        args = {}
+        for _, id in ipairs(vim.list_extend(ours, configured)) do
+          vim.list_extend(args, { "--vault-id", id })
+        end
+      end
+      local password_file = plan.cfg.settings.vault_password_file
+      if password_file then
+        vim.list_extend(args, { "--vault-password-file", password_file })
+      end
+    end
+    local creds, isolation_err = isolated_credentials(plan.cfg, args, answers)
+    if not creds then
+      return fail(isolation_err)
+    end
+    creds.plan = plan
+    creds.encrypt_label = selected
+    return callback(creds)
   end
 
   local env, env_err = child_env(plan, {
@@ -744,25 +846,7 @@ function M.new_credentials(config, context)
   if label_err then
     return nil, label_err
   end
-  if identity:find(",", 1, true) then
-    return nil, string.format("a vault id source contains a comma, which %s cannot express", IDENTITY_LIST_ENV)
-  end
-
-  return {
-    args = { "--vault-id", identity, "--encrypt-vault-id", label },
-    -- The same config the decrypt half read, so this run resolves the project's
-    -- settings rather than none at all; the identity list below still replaces
-    -- its credentials, which is what keeps the new secret the only one.
-    env = vim.tbl_extend("force", ansible_cfg.config_env(cfg), {
-      [ASK_ENV] = "False",
-      -- Replaces whatever `ansible.cfg` configured, so the old identities cannot
-      -- take the label ahead of this one.
-      [IDENTITY_LIST_ENV] = identity,
-      [ENCRYPT_IDENTITY_ENV] = "",
-    }),
-    cwd = cfg.cwd,
-  },
-    nil
+  return isolated_credentials(cfg, { "--vault-id", identity, "--encrypt-vault-id", label })
 end
 
 --- Diagnostics ------------------------------------------------------------
