@@ -438,7 +438,9 @@ function M.resolve(file_path)
         .. "To use it, run chmod o-w on that directory or set ANSIBLE_CONFIG to the file.",
       ignored
     ) or nil,
-    cwd = cfg_path and vim.fn.fnamemodify(cfg_path, ":h") or nil,
+    -- With no config, Ansible searches its cwd again. Keep that search in
+    -- the directory we checked, even when Neovim is in another project.
+    cwd = cfg_path and vim.fn.fnamemodify(cfg_path, ":h") or start_dir,
     settings = settings,
     env_settings = env_settings,
     has_credentials = has_credentials,
@@ -465,7 +467,9 @@ end
 ---@return table
 function M.config_env(cfg)
   return {
-    ANSIBLE_CONFIG = cfg.cfg_path,
+    -- An empty or missing relative override can become valid after chdir,
+    -- even in a world-writable directory. Keep it missing in the child.
+    ANSIBLE_CONFIG = cfg.cfg_path or (os.getenv("ANSIBLE_CONFIG") and vim.fn.tempname()),
     ANSIBLE_VAULT_PASSWORD_FILE = cfg.env_settings.vault_password_file,
   }
 end

@@ -866,6 +866,38 @@ check("ansible.cfg alone supplies credentials", function()
   assert_eq(lines(buf), { "db_password: fromcfg" })
 end)
 
+check("no project config means no credentials from Neovim's directory or a skipped config", function()
+  local dir, other = temp_dir(), temp_dir()
+  local ours = password_file(dir, "pass", "ours")
+  local theirs = password_file(other, "pass", "theirs")
+  local config = "[defaults]\nvault_identity_list = prod@" .. theirs .. "\nvault_encrypt_identity = prod\n"
+  write_file(other .. "/ansible.cfg", config)
+  write_file(dir .. "/ansible.cfg", config)
+  vim.fn.setfperm(dir, "rwxrwxrwx")
+  local path = dir .. "/vars.yml"
+  write_file(path, "keep: value\n")
+
+  reset({})
+  local original = vim.fn.getcwd()
+  vim.cmd("cd " .. vim.fn.fnameescape(other))
+  vim.env.ANSIBLE_CONFIG = ""
+  vim.env.ANSIBLE_VAULT_PASSWORD_FILE = ours
+  local buf = open_file(path)
+  vim.cmd("VaultEncrypt")
+  wait_until(function()
+    return lines(buf)[1]:match("^%$ANSIBLE_VAULT") or #notifications > 1
+  end)
+  vim.cmd("cd " .. vim.fn.fnameescape(original))
+  vim.env.ANSIBLE_VAULT_PASSWORD_FILE = nil
+  vim.env.ANSIBLE_CONFIG = nil
+  assert_true(notifications[1].message:find("Ignoring", 1, true))
+  vim.cmd("silent write")
+  local ok, plaintext = opens_with(ours, path)
+  assert_true(ok, "only the environment password should work")
+  assert_eq(plaintext, "keep: value\n")
+  assert_true(not select(1, opens_with(theirs, path)))
+end)
+
 ---A project config may be named `.ansible.cfg`, and Ansible reads that name from
 ---`$HOME` only — never from its working directory. So running the child in the
 ---directory the file was found in resolves nothing, and the credentials the
