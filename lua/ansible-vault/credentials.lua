@@ -363,6 +363,7 @@ end
 ---@field default_identity string Label a bare password file lands under
 ---@field needs_password boolean Whether an interactive prompt is required
 ---@field needs_disambiguation boolean Whether to pin our label over a project default
+---@field choice? AnsibleVaultChoice What an Edit was opened with, and is saved with
 ---@field cfg AnsibleVaultCfg Resolved ansible.cfg/environment state
 
 ---What a write encrypts with.
@@ -584,6 +585,10 @@ end
 ---@return AnsibleVaultChoice|nil choice
 ---@return string|nil err
 function M.choose(config, plan, context)
+  if plan.choice then
+    return plan.choice, nil
+  end
+
   local label = M.encrypt_label(config, plan, context)
   if not label then
     return nil,
@@ -608,6 +613,17 @@ function M.choose(config, plan, context)
   return nil, string.format("No password for vault ID '%s'. Check --vault-id and --encrypt-vault-id", label)
 end
 
+---Save an Edit with the source that opened it, whatever the settings say then.
+---@param plan AnsibleVaultPlan
+---@param identities string[] The sources tried, in order
+---@param index integer The one that opened the vault
+---@param header? string Label the vault already carries
+---@return AnsibleVaultPlan
+function M.keep_source(plan, identities, index, header)
+  plan.choice = { label = header or "default", identities = vim.list_slice(identities, 1, index) }
+  return plan
+end
+
 --- Resolution -------------------------------------------------------------
 
 ---@class AnsibleVaultCredentials
@@ -619,6 +635,7 @@ end
 ---@field identities? string[] Sources to load; `cli.load_identity` makes each readable
 ---@field loaded? string[] Those of a write, as the child can read them
 ---@field answers? AnsibleVaultAnswers Passwords this operation already has
+---@field verify? boolean The password must open the original vault before writing
 ---@field encrypt_label? string Only this vault ID may encrypt the content
 ---@field plan? AnsibleVaultPlan Absent for the rekey target's own credentials
 
@@ -698,13 +715,14 @@ local empty_config
 ---@param cfg AnsibleVaultCfg
 ---@param args string[]
 ---@param answers? AnsibleVaultAnswers
+---@param force? boolean Ignore even a project configuration added after opening Edit
 ---@return AnsibleVaultCredentials|nil creds, string|nil err
-local function isolated_credentials(cfg, args, answers)
+local function isolated_credentials(cfg, args, answers, force)
   local settings = cfg.settings
   local env = answers and answers.env or {}
   env[ASK_ENV] = "False"
   env.ANSIBLE_CONFIG = ansible_cfg.config_env(cfg).ANSIBLE_CONFIG
-  if cfg.cfg_path and cfg.has_credentials then
+  if force or (cfg.cfg_path and cfg.has_credentials) then
     -- Neovim owns this private temporary directory. The file never contains
     -- a path, a password or any part of the user's configuration.
     if not empty_config or not uv.fs_stat(empty_config) then
@@ -736,13 +754,20 @@ end
 ---source is replaced by a helper-backed one, so nothing the child is handed can
 ---try to read a password from the pipe carrying its content.
 ---
----A write gets `identities` to load one at a time; `op.load` does that.
+---Edit and the writes get `identities` to load one at a time; `op.load` does that
+---for a write.
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
----@param action? "encrypt"|"save"|"rekey"
+---@param action? "encrypt"|"edit"|"save"|"rekey"
 function M.resolve(config, context, callback, action)
-  local plan, label_err = M.plan(config, context)
+  local plan, label_err = context and context.edit_plan, nil
+  if action == "edit" then
+    -- A requested change of label applies only to the new ciphertext.
+    plan, label_err = M.plan(vim.tbl_extend("force", config, { encrypt_vault_id = false }), context)
+  elseif not plan then
+    plan, label_err = M.plan(config, context)
+  end
 
   if plan.cfg.ignored then
     vim.notify(plan.cfg.ignored, vim.log.levels.WARN)
@@ -758,6 +783,7 @@ function M.resolve(config, context, callback, action)
   end
 
   local identities, choice = plan.identities, nil
+  local replaces_key = action == "encrypt"
   if action == "encrypt" or action == "save" then
     local choice_err
     choice, choice_err = M.choose(config, plan, context)
@@ -765,11 +791,16 @@ function M.resolve(config, context, callback, action)
       return fail(choice_err)
     end
     identities = needed_sources(choice.identities)
-  elseif action == "rekey" and not config.ask_password then
+    -- Another identity's prompt is a new key: confirm it, and do not demand that
+    -- it also decrypt the file it is about to replace.
+    if not plan.needs_password and choice.label ~= (context.header_label or "default") then
+      replaces_key = replaces_key or M.is_prompt_source(select(2, ansible_cfg.split_vault_id(identities[#identities])))
+    end
+  elseif (action == "edit" and not plan.needs_password) or (action == "rekey" and not config.ask_password) then
     identities = vim.list_extend(vim.deepcopy(identities), project_identities(plan.cfg))
   end
 
-  local answers = new_answers(action == "encrypt")
+  local answers = new_answers(replaces_key)
   local ours, _, err = without_prompts(answers, identities, plan.needs_password)
   if not ours then
     return fail(err)
@@ -777,13 +808,15 @@ function M.resolve(config, context, callback, action)
 
   -- An explicit answer must stand on its own, even on a read.
   if action or config.ask_password then
-    local creds, isolation_err = isolated_credentials(plan.cfg, M.flags(ours, plan.default_identity), answers)
+    local creds, isolation_err =
+      isolated_credentials(plan.cfg, M.flags(ours, plan.default_identity), answers, action == "edit" or plan.choice)
     if not creds then
       return fail(isolation_err)
     end
     creds.plan = plan
     creds.identities = identities
     creds.encrypt_label = choice and choice.label
+    creds.verify = action == "save" and not replaces_key and (plan.choice ~= nil or answers.count > 0)
     return callback(creds)
   end
 

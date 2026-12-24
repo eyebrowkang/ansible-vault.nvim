@@ -48,7 +48,7 @@ end
 ---@param callback fun(creds: AnsibleVaultCredentials|nil) nil once the failure is reported
 ---@param opts? table
 ---@param context? { file_path?: string, header_label?: string }
----@param action? "encrypt"|"save"|"rekey"
+---@param action? "encrypt"|"edit"|"save"|"rekey"
 function M.credentials(callback, opts, context, action)
   local executable, err = cli.executable(opts)
   if not executable then

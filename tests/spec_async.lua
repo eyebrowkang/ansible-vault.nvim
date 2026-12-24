@@ -366,6 +366,127 @@ return function(H, tests)
     end
   end
 
+  for _, kind in ipairs({ "whole", "inline" }) do
+    tests[kind .. " Edit checks each typed password against the original before saving"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local before = kind == "inline" and H.inline("before") or H.envelope("before")
+      local source, path = H.new_file_buffer(fake.dir, "vault.yml", before)
+      local original = H.read_file(path)
+      local prompts = 0
+      H.patch(vim.fn, "inputsecret", function()
+        prompts = prompts + 1
+        return prompts == 2 and "typo" or "secret"
+      end)
+      local scratch = H.open_scratch("VaultEdit", source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+      local message = H.write_fails()
+      yes(message:find("password", 1, true), message)
+      eq(prompts, 2)
+      eq(H.read_file(path), original)
+      eq(H.lines(source), before)
+      eq(H.lines(scratch), { "edited" })
+      yes(vim.bo[scratch].modified)
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      eq(prompts, 3)
+    end
+  end
+
+  tests["Edit refuses a password file that changed after opening"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.reset_config(fake).password_files
+    local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+    local original = H.read_file(path)
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+    H.write_file(pass, "changed\n")
+    H.write_fails()
+    eq(H.read_file(path), original)
+    yes(vim.bo[scratch].modified)
+  end
+
+  tests["Edit uses a password script's verified answer for the entire save"] = function()
+    local fake = H.create_fake_vault()
+    local script = fake.dir .. "/pass"
+    H.write_file(
+      script,
+      [[#!/bin/sh
+if test -e second; then
+  echo changed
+else
+  if test -e first; then touch second; else touch first; fi
+  echo secret
+fi
+]]
+    )
+    vim.fn.setfperm(script, "rwx------")
+    H.reset_config(fake, { password_files = script })
+    local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    H.reset_config(fake)
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.notified_error() or H.text(source) == "edited"
+    end)
+    eq(H.text(source), "edited")
+  end
+
+  tests["Edit cannot verify a changed password with an earlier identity"] = function()
+    local fake = H.create_fake_vault()
+    local dev = H.make_password_file(fake.dir, "other", "dev")
+    local prod = H.make_password_file(fake.dir, "secret", "prod")
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev, "prod@" .. prod } })
+    local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before", nil, "prod"))
+    local original = H.read_file(path)
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+    H.write_file(dev, "secret\n")
+    H.write_file(prod, "changed\n")
+    H.write_fails()
+    eq(H.read_file(path), original)
+    yes(vim.bo[scratch].modified)
+  end
+
+  tests["a new Edit label still requires the correct typed password"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+    local original = H.read_file(path)
+    local answer = "secret"
+    H.patch(vim.fn, "inputsecret", function()
+      return answer
+    end)
+    local scratch = H.open_scratch("VaultEdit --ask-vault-password --encrypt-vault-id prod", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+    answer = "typo"
+    H.write_fails()
+    eq(H.read_file(path), original)
+    yes(vim.bo[scratch].modified)
+    answer = "secret"
+    vim.cmd("silent write")
+    eq(H.lines(source)[1], "$ANSIBLE_VAULT;1.2;AES256;prod")
+  end
+
+  tests["resuming Edit keeps the first command and its literal default label"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before", nil, "default"))
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+    vim.api.nvim_set_current_buf(source)
+    eq(H.open_scratch("VaultEdit --encrypt-vault-id prod", source), scratch)
+    vim.cmd("silent write")
+    eq(H.lines(source)[1], "$ANSIBLE_VAULT;1.2;AES256;default")
+  end
+
   tests["no available credentials fails the write instead of writing nothing quietly"] = function()
     local fake = H.create_fake_vault()
     local pass = H.reset_config(fake).password_files
@@ -817,6 +938,74 @@ end
         end)
         eq(vim.fn.filereadable(other.dir .. "/started"), 0, "another program was started")
         no(H.notified_error(), H.notification_text())
+      end
+    end
+  end
+
+  tests["a password script that fails runs once in an operation"] = function()
+    local fake = H.create_fake_vault()
+    local script, record = fake.dir .. "/unavailable", fake.dir .. "/runs"
+    H.write_file(script, "#!/bin/sh\necho run >> '" .. record .. "'\nexit 1\n")
+    vim.fn.setfperm(script, "rwx------")
+    local root = H.make_project({ "[defaults]", "vault_identity_list = dev@" .. script .. ", prod@.vault_pass" })
+    H.reset_config(fake, { password_files = false, vault_ids = "dev@" .. script })
+    local source = H.new_file_buffer(root, "vault.yml", H.envelope("before", "cfgsecret"))
+    H.open_scratch("VaultEdit", source)
+    eq(H.read_file(record), "run\n")
+  end
+
+  ---Neither says anything about the password, so the next source has no better chance.
+  for _, reason in ipairs({ "stopped by signal", "timed out" }) do
+    tests["Edit does not try another source after the decryption " .. reason] = function()
+      local fake = H.create_fake_vault()
+      local wrapper, record = fake.dir .. "/once", fake.dir .. "/runs"
+      H.write_file(
+        wrapper,
+        ("#!/bin/sh\nif [ ! -e '%s' ]; then\n  touch '%s'\n  %s\nfi\nexec '%s' \"$@\"\n"):format(
+          record,
+          record,
+          reason == "timed out" and "exec sleep 5" or "kill -TERM $$",
+          fake.path
+        )
+      )
+      vim.fn.setfperm(wrapper, "rwx------")
+      local first, second = H.make_password_file(fake.dir), H.make_password_file(fake.dir, "secret", "second")
+      H.reset_config(fake, {
+        ansible_vault_path = wrapper,
+        password_files = false,
+        vault_ids = { "dev@" .. first, "prod@" .. second },
+      })
+      cli.timeout_ms = 1000
+      local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+      vim.cmd("VaultEdit")
+      H.wait_until(function()
+        return H.notified_error() or vim.api.nvim_get_current_buf() ~= source
+      end)
+      eq(vim.api.nvim_get_current_buf(), source, "the edit must not open")
+      yes(H.notification_contains(reason), H.notification_text())
+      eq(H.calls(fake), 0, "no other source may be tried")
+    end
+  end
+
+  for _, close in ipairs({ "bwipeout!", "bdelete!" }) do
+    for _, kind in ipairs({ "whole", "inline" }) do
+      tests["a " .. kind .. " Edit tries no further source after :" .. close] = function()
+        local fake = H.create_fake_vault()
+        local script, record = fake.dir .. "/second", fake.dir .. "/runs"
+        H.write_file(script, "#!/bin/sh\ntouch '" .. record .. "'\necho secret\n")
+        vim.fn.setfperm(script, "rwx------")
+        local wrong = H.make_password_file(fake.dir, "wrong")
+        H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. wrong, "prod@" .. script } })
+        H.new_file_buffer(fake.dir, "vault.yml", kind == "whole" and H.envelope("before") or H.inline("before"))
+        slow(0.2)
+        vim.cmd("VaultEdit")
+        vim.cmd(close)
+        H.wait_until(function()
+          return H.notified_error()
+        end)
+        vim.wait(300)
+        eq(vim.fn.filereadable(record), 0, "a script ran for an edit nobody is waiting for")
+        eq(H.calls(fake), 1)
       end
     end
   end
@@ -1890,6 +2079,8 @@ end
     eq(vim.api.nvim_get_current_buf(), before, "a buffer that cannot be saved must not open")
   end
 
+  --- Password scripts must see the project config even while Edit isolates secrets.
+
   local function config_script(dir, record)
     local script = dir .. "/vault-pass"
     H.write_file(
@@ -1908,12 +2099,282 @@ end
     return script
   end
 
+  for _, source_kind in ipairs({ "project", "setup" }) do
+    tests["Edit opens and saves when a " .. source_kind .. " password script reads ansible.cfg"] = function()
+      local fake = H.create_fake_vault()
+      local record = fake.dir .. "/seen"
+      local root = H.make_project({
+        "[defaults]",
+        source_kind == "project" and "vault_password_file = vault-pass" or "forks = 5",
+        "[vault]",
+        "username = alice",
+      })
+      local script = config_script(root, record)
+      if source_kind == "project" then
+        H.reset_config(fake, { password_files = false })
+      else
+        H.reset_config(fake, { password_files = script })
+      end
+      vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+      local source, path = H.new_file_buffer(root, "vault.yml", H.envelope("before"))
+      local scratch = H.open_scratch("VaultEdit", source)
+      local seen = H.read_file(record)
+      eq(select(2, seen:gsub("\n", "")), 2, "the script runs once when it is reached: " .. seen)
+      yes(seen:find(root .. "/ansible.cfg", 1, true) ~= nil, seen)
+      yes(seen:find(root, 1, true) ~= nil, seen)
+      no(seen:find("[defaults]\n", 1, true))
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      eq(select(2, H.read_file(record):gsub("\n", "")), 4, "save runs the script once more, not twice")
+      H.reset_config(fake)
+      vim.cmd("edit " .. vim.fn.fnameescape(path))
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.text(source) == "after" or H.notified_error()
+      end)
+      eq(H.text(source), "after")
+    end
+  end
+
+  tests["an inline Edit password script reads the project ansible.cfg"] = function()
+    local fake = H.create_fake_vault()
+    local record = fake.dir .. "/seen"
+    local root = H.make_project({
+      "[defaults]",
+      "vault_password_file = vault-pass",
+      "[vault]",
+      "username = alice",
+    })
+    config_script(root, record)
+    H.reset_config(fake, { password_files = false })
+    local lines = { "keep: yes" }
+    vim.list_extend(lines, H.inline("before"))
+    local source = H.new_file_buffer(root, "vars.yml", lines)
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    local scratch = H.open_scratch("VaultEdit", source)
+    yes(H.read_file(record):find(root .. "/ansible.cfg", 1, true) ~= nil, H.read_file(record))
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    H.reset_config(fake)
+    vim.cmd("buffer " .. source)
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(source):find("after", 1, true) or H.notified_error()
+    end)
+    yes(H.text(source):find("after", 1, true) ~= nil, H.text(source))
+  end
+
+  tests["Edit does not run a later password script when an earlier source works"] = function()
+    local fake = H.create_fake_vault()
+    local record = fake.dir .. "/seen"
+    local root = H.make_project({ "[defaults]", "forks = 5", "[vault]", "username = alice" })
+    local script = config_script(root, record)
+    local dev = H.make_password_file(fake.dir, "secret", "dev")
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev, "prod@" .. script } })
+    local source = H.new_file_buffer(root, "vault.yml", H.envelope("before"))
+    H.open_scratch("VaultEdit", source)
+    eq(vim.fn.filereadable(record), 0, "a script past the working source must not run")
+  end
+
+  tests["a password client receives its vault id when an Edit is saved"] = function()
+    local fake = H.create_fake_vault()
+    local record = fake.dir .. "/args"
+    local script = fake.dir .. "/team-client"
+    H.write_file(
+      script,
+      "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " .. vim.fn.shellescape(record) .. "\nprintf 'secret\\n'\n"
+    )
+    vim.fn.setfperm(script, "rwx------")
+    H.reset_config(fake, { password_files = false, vault_ids = { "team@" .. script } })
+    local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    local args = H.read_file(record)
+    yes(args:find("--vault-id team", 1, true) ~= nil, args)
+    no(args:find("--vault-id default", 1, true) ~= nil, args)
+    eq(H.text(source):match("^%$ANSIBLE_VAULT;"), "$ANSIBLE_VAULT;")
+  end
+
+  tests["Edit can save when the password comes from a named pipe"] = function()
+    local fake = H.create_fake_vault()
+    local fifo = fake.dir .. "/pass.pipe"
+    assert(vim.fn.system({ "mkfifo", fifo }) == "" or vim.fn.filereadable(fifo) == 1 or vim.uv.fs_stat(fifo))
+    local writer = vim.system({
+      "sh",
+      "-c",
+      "while true; do printf '%s\\n' secret > \"$1\"; sleep 0.05; done",
+      "sh",
+      fifo,
+    })
+    local ok, err = pcall(function()
+      H.reset_config(fake, { password_files = fifo })
+      local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+      local scratch = H.open_scratch("VaultEdit", source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      H.reset_config(fake)
+      vim.cmd("edit " .. vim.fn.fnameescape(path))
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.text(source) == "after" or H.notified_error()
+      end)
+      eq(H.text(source), "after")
+    end)
+    pcall(function()
+      writer:kill(15)
+    end)
+    if not ok then
+      error(err)
+    end
+  end
+
+  tests["Edit refuses a password file that changes during the save"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.reset_config(fake).password_files
+    local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
+    local original = H.read_file(path)
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+    vim.env.FAKE_VAULT_SLEEP = "0.5"
+    vim.defer_fn(function()
+      H.write_file(pass, "changed\n")
+    end, 120)
+    local message = H.write_fails()
+    yes(message:find("changed", 1, true), message)
+    eq(H.read_file(path), original)
+    yes(vim.bo[scratch].modified)
+  end
+
+  for _, kind in ipairs({ "whole", "inline" }) do
+    tests[kind .. " Edit confirms a new prompt identity and does not check it against the old vault"] = function()
+      local fake = H.create_fake_vault()
+      local dev = H.make_password_file(fake.dir, "dev-secret", "dev")
+      H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev, "prod@prompt" } })
+      local before = kind == "inline" and H.inline("before", nil, "dev-secret", "dev")
+        or H.envelope("before", "dev-secret", "dev")
+      local source, path = H.new_file_buffer(fake.dir, "vault.yml", before)
+      local original = H.read_file(path)
+      local prompts, questions = 0, {}
+      H.patch(vim.fn, "inputsecret", function(question)
+        prompts = prompts + 1
+        table.insert(questions, question)
+        if prompts == 1 then
+          return "ignored-open"
+        end
+        return "prod-secret"
+      end)
+      local scratch = H.open_scratch("VaultEdit --encrypt-vault-id prod", source)
+      local opened_at = prompts
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      eq(prompts - opened_at, 2, vim.inspect(questions))
+      yes(questions[#questions]:find("Confirm", 1, true) ~= nil, vim.inspect(questions))
+      no(H.notification_contains("original vault password"), H.notification_text())
+      local header = kind == "inline" and H.text(source):match("%$ANSIBLE_VAULT[^\n]*") or H.lines(source)[1]
+      eq(header, "$ANSIBLE_VAULT;1.2;AES256;prod")
+      H.reset_config(fake, { password_files = H.make_password_file(fake.dir, "prod-secret", "prod") })
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.text(source):find("after", 1, true) or H.notified_error()
+      end)
+      yes(H.text(source):find("after", 1, true) ~= nil, H.text(source))
+      if kind == "whole" then
+        no(H.read_file(path) == original)
+      end
+    end
+  end
+
+  tests["Edit still checks a typed password when --encrypt-vault-id names the original prompt"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false, vault_ids = { "prod@prompt" } })
+    local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before", "secret", "prod"))
+    local original = H.read_file(path)
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      if prompts == 1 then
+        return "secret"
+      end
+      return "typo"
+    end)
+    local scratch = H.open_scratch("VaultEdit --encrypt-vault-id prod", source)
+    eq(prompts, 1)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+    local message = H.write_fails()
+    eq(prompts, 2, "the same identity is asked once, not confirmed as a new key")
+    yes(message:find("original vault password", 1, true) or message:find("verify", 1, true), message)
+    eq(H.read_file(path), original)
+    yes(vim.bo[scratch].modified)
+  end
+
+  tests["mismatched confirmation of a new Edit identity does not blame the original password"] = function()
+    local fake = H.create_fake_vault()
+    local dev = H.make_password_file(fake.dir, "dev-secret", "dev")
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. dev, "prod@prompt" } })
+    local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before", "dev-secret", "dev"))
+    local original = H.read_file(path)
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      if prompts == 1 then
+        return "ignored-open"
+      end
+      return prompts == 2 and "prod-secret" or "typo"
+    end)
+    local scratch = H.open_scratch("VaultEdit --encrypt-vault-id prod", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+    H.write_fails()
+    yes(H.notification_contains("do not match"), H.notification_text())
+    no(H.notification_contains("original vault password"), H.notification_text())
+    eq(H.read_file(path), original)
+    yes(vim.bo[scratch].modified)
+  end
+  --- Credentials that come only from the project ------------------------------
+
   local function save_and_close(scratch, line)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { line })
     vim.cmd("silent write")
     H.wait_until(function()
       return not vim.api.nvim_buf_is_valid(scratch)
     end)
+  end
+
+  tests["Edit runs a password script kept in the runtime directory"] = function()
+    local fake = H.create_fake_vault()
+    local root = H.make_project({ "[defaults]", "forks = 5", "[vault]", "username = alice" })
+    local dir = vim.fn.stdpath("run") .. "/scripts"
+    vim.fn.mkdir(dir, "p")
+    H.reset_config(fake, { password_files = config_script(dir, fake.dir .. "/seen") })
+    local source = H.new_file_buffer(root, "vault.yml", H.envelope("before"))
+    save_and_close(H.open_scratch("VaultEdit", source), "after")
+    yes(H.encrypted(source))
+  end
+
+  tests["a password client without a vault id is not given one"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({ "[defaults]", "vault_identity_list = pass-client" })
+    H.write_file(root .. "/pass-client", "#!/bin/sh\ntest $# -eq 0 && echo secret || echo other\n")
+    vim.fn.setfperm(root .. "/pass-client", "rwx------")
+    local source = H.new_file_buffer(root, "vault.yml", H.envelope("before"))
+    save_and_close(H.open_scratch("VaultEdit", source), "after")
+    yes(H.encrypted(source))
   end
 
   for _, command in ipairs({ "VaultEncrypt", "VaultCreate" }) do

@@ -22,6 +22,7 @@
 ---reload, edit or delete either end of the operation in between.
 local M = {}
 
+local ansible_cfg = require("ansible-vault.ansible_cfg")
 local buffer = require("ansible-vault.buffer")
 local cli = require("ansible-vault.cli")
 local config = require("ansible-vault.config")
@@ -319,7 +320,12 @@ local function write_session(session, path, bang)
   end
 
   local handle
+  local password_file, signature
   local function encrypt(creds)
+    if not current() then
+      return
+    end
+
     local args = vim.deepcopy(creds.args)
     if session.stdin_name then
       table.insert(args, "--stdin-name")
@@ -338,8 +344,74 @@ local function write_session(session, path, bang)
         settle(false, "the protected buffer changed while it was being encrypted; nothing was written")
         return
       end
+      if password_file and not fs.same_signature(signature, fs.signature(password_file)) then
+        settle(false, "the vault password file changed during the write; check the file and retry")
+        return
+      end
+      -- Ansible omits the literal ID "default" even when the original
+      -- envelope explicitly named it. The label is header metadata only.
+      if session.context.edit_plan and session.context.header_label == "default" then
+        output = output:gsub("%$ANSIBLE_VAULT;1%.1;AES256([\r\n])", "$ANSIBLE_VAULT;1.2;AES256;default%1", 1)
+      end
       settle(session.publish(session, output, bang))
     end, session.opts, creds)
+  end
+
+  ---An Edit save proves the password first: this one source, and no other, has to
+  ---open the vault that is about to be replaced.
+  local function verify(creds, source)
+    local header = session.context.header_label
+    local default_identity = creds.plan.default_identity
+    -- With strict matching, the source has to carry the original label.
+    local args = credentials.flags({ (header or default_identity) .. "@" .. source }, default_identity)
+    handle = cli.run("decrypt", session.context.original, args, function(success, output)
+      if not success then
+        local reason = output:match("^ansible%-vault decrypt timed out")
+          or "could not verify the original vault password"
+        settle(false, reason .. "; nothing was written. Check the password or its source and retry")
+        return
+      end
+      creds.args = credentials.write_flags(creds, { creds.encrypt_label .. "@" .. source })
+      encrypt(creds)
+    end, session.opts, creds)
+  end
+
+  local function loaded(creds)
+    if not creds.verify then
+      return encrypt(creds)
+    end
+
+    local last = #creds.loaded
+    local _, source = ansible_cfg.split_vault_id(creds.loaded[last])
+    if last > 1 and credentials.is_encrypted_file(source) then
+      -- Checked together with the sources that open it, one of those could open
+      -- the vault in its place. Get the password out and check that alone.
+      local args = credentials.flags(vim.list_slice(creds.loaded, 1, last - 1), creds.plan.default_identity)
+      handle = cli.run("decrypt", fs.read_file(source) or "", args, function(success, output)
+        if not current() then
+          return
+        end
+        local helper = success and credentials.store_password(creds.answers, output)
+        if not helper then
+          settle(false, "could not load the original vault password; check the password file or script and retry")
+          return
+        end
+        verify(creds, helper)
+      end, session.opts, creds)
+      return
+    end
+
+    -- Ansible reads a password file once to check it and once to encrypt. A named
+    -- pipe has nothing to compare, and a helper repeats the same answer.
+    local stat = vim.uv.fs_stat(source)
+    if creds.loaded[last] == creds.identities[#creds.identities] and (not stat or stat.type == "file") then
+      password_file, signature = source, fs.signature(source)
+      if not signature then
+        settle(false, "cannot read the vault password file; check the file and retry")
+        return
+      end
+    end
+    verify(creds, source)
   end
 
   local sources = 0
@@ -355,12 +427,13 @@ local function write_session(session, path, bang)
       if load_err then
         return settle(false, "nothing was written: " .. load_err)
       end
-      encrypt(creds)
+      loaded(creds)
     end)
   end, session.opts, session.context, session.kind == "create" and "encrypt" or "save")
 
-  -- Each source can be a script, which runs before the encryption does.
-  local finished = vim.wait(wait_budget() * (sources + 1), function()
+  -- Every source, opening the password file, the check and the encryption can each
+  -- be a child of its own.
+  local finished = vim.wait(wait_budget() * (sources + 3), function()
     return done
   end, 20)
 
@@ -1066,6 +1139,80 @@ function M.create(opts)
   vim.notify("New vault buffer. :w encrypts and creates " .. path, vim.log.levels.INFO)
 end
 
+---Ansible does not report which password opened a vault. Add one source at a time,
+---in the order Ansible needs for encrypted password files, and stop at the first
+---that works. Only its name is kept, never the password.
+---@param source integer Buffer the vault is in; once it is closed, no other source is tried
+---@param input string
+---@param opts table
+---@param context table
+---@param creds AnsibleVaultCredentials
+---@param callback fun(success: boolean, output: string)
+local function decrypt_edit(source, input, opts, context, creds, callback)
+  local loaded, skipped = {}, false
+
+  local function closed()
+    if vim.api.nvim_buf_is_loaded(source) then
+      return false
+    end
+    vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
+    return true
+  end
+
+  local function attempt(index, reason)
+    if index > #creds.identities then
+      return callback(false, skipped and cli.load_error() or reason)
+    end
+    if closed() then
+      return
+    end
+    cli.load_identity(creds.identities[index], creds, function(identity)
+      if closed() then
+        return
+      end
+      if not identity then
+        skipped = true
+        return attempt(index + 1, reason)
+      end
+      table.insert(loaded, identity)
+      cli.run(
+        "decrypt",
+        input,
+        credentials.flags(loaded, creds.plan.default_identity),
+        function(success, output, interrupted)
+          if interrupted then
+            return callback(false, output)
+          end
+          if not success then
+            return attempt(index + 1, output)
+          end
+          if skipped then
+            vim.notify("Skipped a vault password; check the password file or script", vim.log.levels.WARN)
+          end
+          context.original = input
+          if not opts.snapshot.encrypt_vault_id then
+            context.edit_plan = credentials.keep_source(creds.plan, creds.identities, index, context.header_label)
+          end
+          callback(true, output)
+        end,
+        opts,
+        creds
+      )
+    end)
+  end
+
+  attempt(1)
+end
+
+local function edit_options(opts)
+  local snapshot = session_settings(opts)
+  if not snapshot then
+    return nil
+  end
+  snapshot.encrypt_vault_id = opts and opts.overrides and opts.overrides.encrypt_vault_id
+  return { snapshot = snapshot }
+end
+
 ---Edit a whole encrypted file in a protected scratch buffer.
 ---@param source integer
 ---@param opts? table
@@ -1092,11 +1239,10 @@ function M.edit_file(source, opts)
   local signature = fs.signature(file)
   local context = buffer.capture_context(source)
 
-  local snapshot = session_settings(opts)
-  if not snapshot then
+  opts = edit_options(opts)
+  if not opts then
     return
   end
-  opts = { snapshot = snapshot }
   op.credentials(function(creds)
     if not creds then
       return
@@ -1106,7 +1252,7 @@ function M.edit_file(source, opts)
       return
     end
 
-    cli.run("decrypt", buffer.content(source), creds.args, function(success, output)
+    decrypt_edit(source, buffer.content(source), opts, context, creds, function(success, output)
       if not success then
         vim.notify("Decryption failed: " .. output, vim.log.levels.ERROR)
         return
@@ -1167,8 +1313,8 @@ function M.edit_file(source, opts)
       end
 
       vim.notify("Editing decrypted content. :w encrypts and saves " .. file, vim.log.levels.INFO)
-    end, opts, creds)
-  end, opts, context)
+    end)
+  end, opts, context, "edit")
 end
 
 ---Edit one inline `!vault` value in a protected scratch buffer.
@@ -1205,15 +1351,12 @@ function M.edit_inline(source, block, opts)
   local win = vim.api.nvim_get_current_win()
   local tick = buffer.changedtick(source)
   local context = buffer.capture_context(source)
-  if parsed.header and parsed.header.label then
-    context.header_label = parsed.header.label
-  end
+  context.header_label = parsed.header.label
 
-  local snapshot = session_settings(opts)
-  if not snapshot then
+  opts = edit_options(opts)
+  if not opts then
     return
   end
-  opts = { snapshot = snapshot }
   op.credentials(function(creds)
     if not creds then
       return
@@ -1223,7 +1366,7 @@ function M.edit_inline(source, block, opts)
       return
     end
 
-    cli.run("decrypt", parsed.vault_content, creds.args, function(success, output)
+    decrypt_edit(source, parsed.vault_content, opts, context, creds, function(success, output)
       if not success then
         vim.notify("Decryption failed: " .. output, vim.log.levels.ERROR)
         return
@@ -1282,8 +1425,8 @@ function M.edit_inline(source, block, opts)
         string.format("Editing %s. :w encrypts it back into %s, which you then save.", value_name, source_label),
         vim.log.levels.INFO
       )
-    end, opts, creds)
-  end, opts, context)
+    end)
+  end, opts, context, "edit")
 end
 
 return M

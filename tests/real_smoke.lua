@@ -1183,6 +1183,55 @@ local function vault_fixture(dir, kind, pass, label)
   return path
 end
 
+for _, kind in ipairs({ "file", "inline" }) do
+  for _, case in ipairs({ "password files", "same label", "project file", "project list", "default", "override" }) do
+    check("Edit keeps the key and header unless explicitly changed: " .. kind .. " " .. case, function()
+      local dir = temp_dir()
+      local first = password_file(dir, "first", "first-secret")
+      local second = password_file(dir, "second", "second-secret")
+      local label, command = "prod", "VaultEdit"
+      if case == "password files" then
+        reset({ password_files = { first, second } })
+        label = nil
+      elseif case == "same label" then
+        reset({ vault_ids = { "prod@" .. first, "prod@" .. second } })
+      elseif case == "project file" then
+        write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = second\n")
+        reset({})
+      elseif case == "project list" then
+        write_file(
+          dir .. "/ansible.cfg",
+          "[defaults]\nvault_identity_list = dev@first, prod@second\nvault_encrypt_identity = dev\n"
+        )
+        reset({ password_files = first })
+        label = nil
+      else
+        reset({ vault_ids = { "dev@" .. first, "prod@" .. second }, encrypt_vault_id = "dev" })
+        if case == "override" then
+          command = "VaultEdit --encrypt-vault-id dev"
+        end
+      end
+      local path = vault_fixture(dir, kind, second, label)
+      local source = open_file(path)
+      vim.cmd(command)
+      wait_until(function()
+        return vim.api.nvim_get_current_buf() ~= source
+      end)
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "edited" })
+      vim.cmd("silent write")
+      local result = kind == "inline" and extract_envelope(source, dir) or path
+      if case == "override" then
+        label, first, second = "dev", second, first
+      end
+      assert_rotated(result, first, second, "edited\n", case)
+      assert_eq(
+        read_file(result):match("^[^\n]+"),
+        label and "$ANSIBLE_VAULT;1.2;AES256;" .. label or "$ANSIBLE_VAULT;1.1;AES256"
+      )
+    end)
+  end
+end
+
 for _, source in ipairs({ "ansible.cfg", "setup" }) do
   for _, command in ipairs({ "VaultEncrypt", "VaultEdit" }) do
     check(command .. " with an encrypted password file from " .. source, function()
@@ -1226,6 +1275,36 @@ for _, source in ipairs({ "ansible.cfg", "setup" }) do
       assert_true(not select(1, opens_with(master, path)), "the earlier identity must only unlock the password file")
     end)
   end
+end
+
+---A script that finds the password only while it can read the project's config.
+local function project_script(dir, secret)
+  local path = dir .. "/script"
+  write_file(path, "#!/bin/sh\ngrep -q '^username = alice' \"$ANSIBLE_CONFIG\" && echo " .. secret .. "\n")
+  vim.fn.setfperm(path, "rwx------")
+  return path
+end
+
+for _, kind in ipairs({ "file", "inline" }) do
+  check("Edit saves when a script opens the encrypted password file: " .. kind, function()
+    local dir = temp_dir()
+    local master = password_file(dir, "master", "master-secret")
+    local prod = password_file(dir, "prod", "prod-secret")
+    local wrapped = make_vault_file(dir, "wrapped", "prod-secret\n", nil, master)
+    write_file(dir .. "/ansible.cfg", "[defaults]\nforks = 5\n[vault]\nusername = alice\n")
+    reset({ vault_ids = { "dev@" .. project_script(dir, "master-secret"), "prod@" .. wrapped } })
+    local source = open_file(vault_fixture(dir, kind, prod, "prod"))
+    vim.cmd("VaultEdit")
+    wait_until(function()
+      return vim.api.nvim_get_current_buf() ~= source or #notifications > 0
+    end)
+    assert_true(vim.api.nvim_get_current_buf() ~= source, vim.inspect(notifications))
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "edited" })
+    vim.cmd("silent write")
+    local result = extract_envelope(source, dir)
+    assert_rotated(result, master, prod, "edited\n", kind)
+    assert_eq(read_file(result):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;prod")
+  end)
 end
 
 for _, kind in ipairs({ "file", "inline" }) do
@@ -1326,8 +1405,9 @@ check("credential failure when saving Edit leaves the original and the edit inta
   end)
   local scratch = vim.api.nvim_get_current_buf()
   vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
+  vim.fn.delete(pass)
   local ok, err = pcall(vim.cmd, "silent write")
-  assert_true(not ok and tostring(err):find("nothing was written", 1, true), tostring(err))
+  assert_true(not ok and tostring(err):find("password", 1, true), tostring(err))
   assert_eq(read_file(path), original)
   assert_eq(lines(scratch), { "edited" })
   assert_true(vim.bo[scratch].modified)

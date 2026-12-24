@@ -215,7 +215,8 @@ end
 ---@param creds AnsibleVaultCredentials|nil
 ---@param stdin string|nil Content to pipe in, or nil when operating on a file
 ---@param file string|nil File to operate on, or nil when piping stdin
----@param callback fun(success: boolean, output: string)
+---@param callback fun(success: boolean, output: string, interrupted?: boolean) The last is set when the run was cut
+---short, which says nothing about its credentials
 ---@return vim.SystemObj|nil
 local function spawn(action, args, opts, creds, stdin, file, callback)
   local executable, executable_err = creds and creds.executable, nil
@@ -265,12 +266,13 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
       local skipped = stderr:find("Error getting vault password file", 1, true)
         or stderr:find("Error in vault password file loading", 1, true)
       if completed.code == 124 then
-        callback(false, string.format("ansible-vault %s timed out after %dms", action, budget or 0))
+        callback(false, string.format("ansible-vault %s timed out after %dms", action, budget or 0), true)
       elseif completed.signal ~= 0 then
         -- A killed child can report exit code zero with only part of the plaintext.
         callback(
           false,
-          string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal)
+          string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal),
+          true
         )
       elseif skipped and completed.code ~= 0 then
         callback(false, M.load_error(creds))
@@ -357,7 +359,7 @@ end
 ---@param action string The vault action (encrypt, decrypt, encrypt_string)
 ---@param input string Input content
 ---@param args string[] Additional arguments
----@param callback fun(success: boolean, output: string): nil
+---@param callback fun(success: boolean, output: string, interrupted?: boolean): nil
 ---@param opts? table
 ---@param creds? AnsibleVaultCredentials Supplies the child cwd and environment
 ---@return vim.SystemObj|nil
