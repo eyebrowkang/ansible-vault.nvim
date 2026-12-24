@@ -2271,9 +2271,18 @@ end
     local scratch = H.open_scratch("VaultEdit", source)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "edited" })
     vim.env.FAKE_VAULT_SLEEP = "0.5"
-    vim.defer_fn(function()
+    -- The check against the original has to read the old password first.
+    local function consumed()
+      return select(2, H.read_file(fake.log):gsub("CONSUMED", ""))
+    end
+    local before = consumed()
+    local function change_when_read()
+      if consumed() == before then
+        return vim.defer_fn(change_when_read, 10)
+      end
       H.write_file(pass, "changed\n")
-    end, 120)
+    end
+    change_when_read()
     local message = H.write_fails()
     yes(message:find("changed", 1, true), message)
     eq(H.read_file(path), original)
