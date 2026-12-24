@@ -35,10 +35,13 @@ end
 
 ---Uses Neovim's process-owned temporary tree, removed when that process exits.
 ---Suites still own buffer teardown and environment/option restoration.
+---
+---Resolved, because macOS keeps its temporary files behind a symbolic link and
+---Neovim reports some paths with the link followed.
 function S.temp_dir()
   local dir = vim.fn.tempname()
   vim.fn.mkdir(dir, "p")
-  return dir
+  return assert(vim.uv.fs_realpath(dir))
 end
 
 function S.lines(buf)
