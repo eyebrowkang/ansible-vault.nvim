@@ -56,8 +56,9 @@ use { "eyebrowkang/ansible-vault.nvim" }
 | `:VaultRekey` | 更换凭据，并把新密文保存到文件 | 更换一个 block 的凭据，然后保存源 YAML |
 
 Create 和 Edit 的 buffer 是 **unlisted** 的：它们名为 `ansible-vault://…`，若列出
-就会与来源文件同名并排出现。它们只存在于自己的窗口中，直到结束会话的那次保存。
-如果窗口切走时还有未保存的修改，用 `<C-^>` 可以切回来，`:ls!` 能列出它。
+就会与来源文件同名并排出现。成功保存会结束会话并销毁 buffer；没有未保存的修改时，
+关闭最后一个窗口也会销毁它。有未保存的修改时 buffer 会保留，再次执行同一命令就能
+回到它，也可以用 `<C-^>` 或 `:ls!`。
 
 Create 和整文件 Edit 的保存目标**固定**，不能用 `:w other-file` 或 `:saveas`
 改写到其他文件。inline Edit 在分屏窗口中打开该值，且不保存源文件：其受保护写入成功后
@@ -66,7 +67,8 @@ Create 和整文件 Edit 的保存目标**固定**，不能用 `:w other-file` �
 
 Create 或 Edit 成功保存会结束受保护的编辑会话；失败时 buffer 保持打开并保留修改，
 可供重试。整文件 Edit 和 Rekey 要求文件已加密，且 buffer 没有未保存修改；`:wq` 和
-`:x` 会等待保存完成。
+`:x` 会等待保存完成。inline Edit 有未保存的修改时，`:wqa` 和 `:xa` 会被拒绝：
+先在其中 `:w`，再 `:wqa`。
 
 ### 选择作用目标
 
@@ -252,7 +254,8 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 - Decrypt 之后的保存会触发 `BufWritePre`/`BufWritePost`，状态栏和保存钩子能像
   对待普通写入一样看到它。Create 和 Edit 的保存不会触发：它们把密文写到另一个
   路径，而这两个事件会把解密后的 buffer 交给所有监听它们的格式化器和 linter。
-- 寄存器、ShaDa、剪贴板、其他插件、shell 命令和终端录制不在保护范围内。
+- 寄存器、ShaDa、剪贴板、其他插件（包括语言服务器和 AI 补全）、shell 命令和终端
+  录制不在保护范围内。
   全局 `'shada'`、`'backup'`、`'writebackup'` 不会被修改。进程内存、操作系统
   swap、core dump 和其他系统级副本也不受保护。
 

@@ -62,9 +62,9 @@ or an extra confirmation.
 
 Create and Edit buffers are **unlisted**: they are named `ansible-vault://…` and
 would otherwise show up beside the file they came from under the same name. They
-live in their window until the save that ends the session. If you navigate a
-window away from one with unsaved changes, `<C-^>` goes back to it, and `:ls!`
-lists it.
+last until the save that ends the session, or until you close their last window
+without unsaved changes. A buffer with unsaved changes is kept: run the same
+command again to return to it, or use `<C-^>` or `:ls!`.
 
 Create and whole-file Edit save to a **fixed target**. They do not allow
 `:w other-file` or `:saveas` to choose a different file. Inline Edit opens the
@@ -75,7 +75,8 @@ normal `:w` yourself. View refuses all writes; press `q` or `<Esc>` to close it.
 A successful Create or Edit save ends its protected editing session. Failed
 saves keep the protected buffer open and retain your changes for retry.
 Whole-file Edit and Rekey require an encrypted file with no unsaved buffer
-changes; `:wq` and `:x` wait for the save to finish.
+changes; `:wq` and `:x` wait for the save to finish. With unsaved changes in an
+inline Edit, `:wqa` and `:xa` are refused: use `:w` there first, then `:wqa`.
 
 ### Choosing the target
 
@@ -281,8 +282,9 @@ save you request with Decrypt.
   save hooks see it like any other write. A Create or Edit save does not: it
   writes ciphertext to a different path, and those events would hand the
   decrypted buffer to every formatter and linter listening for them.
-- Registers, ShaDa, the clipboard, other plugins, shell commands and terminal
-  recording are outside this protection. Global `'shada'`, `'backup'` and
+- Registers, ShaDa, the clipboard, other plugins (including language servers and
+  AI completion), shell commands and terminal recording are outside this
+  protection. Global `'shada'`, `'backup'` and
   `'writebackup'` settings are not changed. Neither process memory nor OS swap,
   core dumps or other system-level copies are protected.
 

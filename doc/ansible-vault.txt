@@ -171,7 +171,8 @@ and Rekey. Other YAML entries are left unchanged.
     ciphertext file.
 
     An existing file requires `:VaultCreate!`; it is not overwritten before
-    saving. A path already open in another buffer is refused even with `!`.
+    saving. A path already open in another buffer is refused even with `!`;
+    a buffer closed with `:bdelete` does not count.
     The target directory must already exist. For symbolic links, see
     |ansible-vault-permissions|.
 
@@ -218,6 +219,10 @@ and Rekey. Other YAML entries are left unchanged.
         and returns to the source. Use a second normal `:write` there to
         save the YAML file. Unsaved source changes already present when
         Edit opened are kept. Keyless blocks and list items are supported.
+
+        `:wqa` and `:xa` are refused while the value has unsaved changes,
+        because Neovim would quit before the source file is saved. Use
+        `:write` in the editing buffer first, then `:wqa`.
 
         Any source buffer change after opening blocks write-back, even
         outside the selected block. Renaming or deleting the source also
@@ -573,11 +578,19 @@ value. Unlisted because that name ends in the file name it came from: listed,
 it would sit beside that file under the same name in anything showing only the
 last path component.
 
-The buffer exists for one edit and is disposed by the save that ends the
-session, so it is not part of the buffer list. It is still reachable while it
-holds unsaved changes: `<C-^>` returns to it from the window that left it,
-`:ls!` lists it, and `:buffer {full-name}` selects it. `:buffer` completion
-does not offer unlisted names.
+The buffer exists for one edit. It is disposed by the save that ends the
+session, or when its last window is closed without unsaved changes. Opening
+the target again then decrypts it again.
+
+A buffer with unsaved changes is kept. Run the same command on the same target
+to return to it, with the arguments it was first opened with. `<C-^>` also
+returns to it from the window that left it, `:ls!` lists it, and
+`:buffer {full-name}` selects it. `:buffer` completion does not offer unlisted
+names.
+
+Two values with the same key in one file share a buffer name, so only one of
+them can be open at a time. Editing the other reports the number of the open
+buffer; save or close that one first.
 
 PERSISTENT UNDO
 
@@ -601,9 +614,11 @@ OUTSIDE THIS PROTECTION
   with secrets, and review your clipboard settings.
 - Global 'backup' and 'writebackup' remain unchanged and still apply outside
   managed writes. The health check reports relevant warnings.
-- Other plugins, shell commands (including write-to-shell and filter
-  commands), external processes and terminal/session recording are not
-  controlled by this plugin.
+- Other plugins, including language servers and AI completion, can read
+  decrypted text. A language server already attached to a buffer receives
+  what |:VaultDecrypt| puts in it.
+- Shell commands (including write-to-shell and filter commands), external
+  processes and terminal/session recording are not controlled by this plugin.
 - Plaintext and passwords exist in process memory while used. Memory
   erasure, OS swap, core dumps and access by other processes are not covered.
 
@@ -652,7 +667,8 @@ Invalid inline selection or no block under cursor ~
 
 Create or whole-file Edit/Rekey refused ~
     Create needs an existing parent directory and a path not open in another
-    buffer. Use `:VaultCreate!` only when replacement is intended.
+    buffer; close that buffer with `:bdelete` if you no longer need it. Use
+    `:VaultCreate!` only when replacement is intended.
     Whole-file Edit/Rekey need an encrypted file with no unsaved buffer
     changes. Save the intended ciphertext changes before retrying; do not
     save plaintext unless that is what you want on disk.
@@ -669,24 +685,26 @@ Write refused ~
     Only use `:write!` when you intentionally want to overwrite those file
     changes. Force does not fix a changed inline source buffer.
 
-Inline Edit source changed, moved or renamed ~
+Edit source changed, moved, renamed or closed ~
     The old editing buffer retains your changes, but cannot write back to
     the changed source. Undoing the source change does not reset this check.
-    To reopen the value without discarding your work:
+    To reopen the file or value without discarding your work:
 
     1. Keep the old editing buffer open. Give it an unused buffer name,
        for example `:file ansible-vault://recovery`. This does not save or
        export its text; do not try to save from this renamed buffer.
     2. Use `:ls` and `:sbuffer {number}` to open the current source buffer
-       in another window. Locate the intended block and run `:VaultEdit`.
+       in another window, or `:split {file}` if it was closed. For an inline
+       value, move to the intended block. Run `:VaultEdit`.
     3. Reapply the wanted changes in the new protected editing buffer,
        referring to the old one. Leave the source unchanged while doing so.
-    4. Save the new editing buffer, then the source YAML. Only after both
-       succeed, close the old recovery buffer with `:bwipeout! {number}`.
+    4. Save the new editing buffer and, for an inline value, the source YAML.
+       Only after that succeeds, close the old recovery buffer with
+       `:bwipeout! {number}`.
 
     If you do not need the old edits, discard that editing buffer first,
-    then reopen Edit on the current source block. Do not export secrets or
-    disable protection to work around the conflict.
+    then reopen Edit on the current source. Do not export secrets or disable
+    protection to work around the conflict.
 
 Reload failed; subsequent write reports E676 ~
     Fix the file path or permissions and reload successfully, or use
