@@ -47,6 +47,33 @@ return function(H, tests)
     eq(config.values.password_files, applied.password_files, "a rejected setup must not replace the configuration")
   end
 
+  tests["setup rejects malformed credentials and keeps using the original password file"] = function()
+    local fake = H.create_fake_vault()
+    local applied = H.reset_config(fake)
+    local cases = {
+      { { prod = "other" }, " must be a list" },
+      { { [2] = "other" }, " must be a list" },
+      { { false, "other" }, "[1] must be a non-empty string" },
+      { { "other", "" }, "[2] must be a non-empty string" },
+      { "", " must be a non-empty string" },
+    }
+    for _, case in ipairs(cases) do
+      H.clear_notifications()
+      require("ansible-vault").setup({ password_files = case[1], vault_ids = case[1] })
+      yes(H.notified_error(), "setup accepted " .. vim.inspect(case[1]))
+      for _, key in ipairs({ "password_files", "vault_ids" }) do
+        yes(H.notification_contains(key .. case[2]), H.notification_text())
+      end
+    end
+
+    local buf = H.new_buffer({ "plain: value" })
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    yes(H.log_has_line(fake.log, "ARG:" .. applied.password_files))
+  end
+
   tests["a later setup replaces list values instead of merging them"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false, vault_ids = { "a@/1", "b@/2" } })

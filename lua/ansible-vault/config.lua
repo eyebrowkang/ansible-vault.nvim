@@ -67,12 +67,29 @@ end
 function M.validate(opts)
   local errors = {}
 
+  local function check_credential(name, value)
+    if not M.is_nonempty_string(value) then
+      local got = value == "" and "empty string" or type(value)
+      table.insert(errors, string.format("%s must be a non-empty string, got %s", name, got))
+    end
+  end
+
   for key, value in pairs(opts) do
     local expected = TYPES[key]
     if not expected then
       table.insert(errors, string.format("unknown option: %s", key))
     elseif not vim.tbl_contains(expected, type(value)) then
       table.insert(errors, string.format("%s must be %s, got %s", key, table.concat(expected, " or "), type(value)))
+    elseif vim.tbl_contains(LISTS, key) then
+      if type(value) == "string" then
+        check_credential(key, value)
+      elseif not vim.islist(value) then
+        table.insert(errors, string.format("%s must be a list with consecutive indices starting at 1", key))
+      else
+        for i, item in ipairs(value) do
+          check_credential(string.format("%s[%d]", key, i), item)
+        end
+      end
     end
   end
 
