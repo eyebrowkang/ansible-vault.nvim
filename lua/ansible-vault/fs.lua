@@ -7,6 +7,7 @@
 ---Nothing here touches a buffer, so it is safe to call from any code path.
 local M = {}
 
+local bit = require("bit")
 local uv = vim.uv
 
 local DEFAULT_MODE = 384 -- 0600
@@ -28,14 +29,44 @@ local function sync_and_close(fd)
   return true, nil
 end
 
+local function set_permissions(fd, mode, original)
+  -- We already requested 0600 at open. Some mounts report fixed
+  -- permissions and reject any attempt to set them again.
+  if not original and mode == DEFAULT_MODE then
+    return true
+  end
+
+  local temp, err = uv.fs_fstat(fd)
+  if not temp then
+    return false, err
+  end
+  if original and uv.getuid then
+    -- A user who cannot restore the owner may still belong to the original
+    -- group. Never grant that group's access to a different group.
+    if temp.gid ~= original.gid and not uv.fs_fchown(fd, -1, original.gid) then
+      mode = bit.band(mode, 455) -- 0707
+    end
+    if temp.uid ~= original.uid then
+      uv.fs_fchown(fd, original.uid, -1)
+    end
+  end
+  -- Some mounts deny chmod even when the requested permissions already match.
+  if temp.mode % 512 == mode then
+    return true
+  end
+  return uv.fs_fchmod(fd, mode)
+end
+
 ---Prepare a complete file for publication by rename.
 ---@param tmp string
 ---@param data string
 ---@param mode integer
+---@param original? table
 ---@return boolean ok
 ---@return string|nil err
-function M.write_temp(tmp, data, mode)
-  local fd, open_err = uv.fs_open(tmp, "wx", mode)
+function M.write_temp(tmp, data, mode, original)
+  -- The temporary file's initial group may have no right to the contents.
+  local fd, open_err = uv.fs_open(tmp, "wx", DEFAULT_MODE)
   if not fd then
     return false, open_err or "failed to create temporary output file"
   end
@@ -47,7 +78,13 @@ function M.write_temp(tmp, data, mode)
     return false, write_err or "incomplete write to temporary file"
   end
 
-  local ok, err = sync_and_close(fd)
+  local ok, err = set_permissions(fd, mode, original)
+  if ok then
+    ok, err = sync_and_close(fd)
+  else
+    uv.fs_close(fd)
+    err = err or "failed to set file permissions"
+  end
   if not ok then
     os.remove(tmp)
   end
@@ -56,8 +93,7 @@ end
 
 ---Write `data` to `path` atomically, inheriting the existing file's mode.
 ---
----A new file is created `0600`: the content is a secret, and widening that is
----the user's decision to make, not a default to inherit from the umask.
+---We request `0600` for new files even on mounts that impose their own permissions.
 ---@param path string
 ---@param data string
 ---@param expected? table|false Target checked by the caller, or false for a new file
@@ -81,12 +117,8 @@ function M.atomic_write(path, data, expected)
   local nonce = bytes:byte(1) * 16777216 + bytes:byte(2) * 65536 + bytes:byte(3) * 256 + bytes:byte(4)
   local tmp = string.format("%s/.%s.ansible-vault.nvim.%d.%d", dir, tail, uv.getpid(), nonce)
 
-  local mode = DEFAULT_MODE
-  if current then
-    mode = current.mode % 512
-  end
-
-  local written, write_err = M.write_temp(tmp, data, mode)
+  local mode = current and current.mode % 512 or DEFAULT_MODE
+  local written, write_err = M.write_temp(tmp, data, mode, current)
   if not written then
     return false, write_err
   end

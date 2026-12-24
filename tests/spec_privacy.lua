@@ -714,6 +714,103 @@ return function(H, tests)
     end
   end
 
+  local function shared_vault(mode)
+    H.reset_config(H.create_fake_vault())
+    local buf, path = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("plain: shared\n"))
+    assert(vim.uv.fs_chmod(path, mode or 432)) -- 0660 by default
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+    return buf, path
+  end
+
+  tests["saving a shared vault preserves group write access despite the umask"] = function()
+    local _, path = shared_vault()
+    local before = vim.uv.fs_stat(path)
+    vim.cmd("silent write")
+    eq(H.read_file(path), "plain: shared\n")
+    eq(vim.fn.getfperm(path), "rw-rw----")
+    local after = vim.uv.fs_stat(path)
+    eq(after.uid, before.uid)
+    eq(after.gid, before.gid)
+  end
+
+  tests["saving a shared vault never gives a different group access to plaintext"] = function()
+    local _, path = shared_vault()
+    -- Model a file belonging to a group we cannot join, even on single-group CI hosts.
+    local stat = vim.uv.fs_stat
+    H.patch(vim.uv, "fs_stat", function(name)
+      local info = stat(name)
+      if name == path then
+        info.gid = info.gid + 1
+      end
+      return info
+    end)
+    H.patch(vim.uv, "fs_fchown", function()
+      return nil, "EPERM"
+    end)
+    vim.cmd("silent write")
+    eq(H.read_file(path), "plain: shared\n")
+    eq(vim.fn.getfperm(path), "rw-------")
+  end
+
+  tests["a filesystem without chmod can create a vault and a decrypted copy"] = function()
+    H.reset_config(H.create_fake_vault())
+    local dir = H.temp_dir()
+    local path, copy = dir .. "/vault.yml", dir .. "/plain.yml"
+    -- Some mounts report 0777 regardless of the mode requested at creation.
+    local stat = vim.uv.fs_fstat
+    H.patch(vim.uv, "fs_fstat", function(fd)
+      local info = stat(fd)
+      info.mode = 511
+      return info
+    end)
+    H.patch(vim.uv, "fs_fchmod", function()
+      return nil, "EPERM"
+    end)
+
+    local scratch = H.open_scratch("VaultCreate " .. vim.fn.fnameescape(path))
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: created" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    local ciphertext = H.read_file(path)
+    yes(ciphertext:match("^%$ANSIBLE_VAULT;"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(0) == "plain: created"
+    end)
+    vim.cmd("silent write " .. vim.fn.fnameescape(copy))
+    eq(H.read_file(copy), "plain: created\n")
+    eq(H.read_file(path), ciphertext)
+  end
+
+  tests["a filesystem without chmod can save when permissions already match"] = function()
+    local buf, path = shared_vault(384) -- 0600
+    H.patch(vim.uv, "fs_fchmod", function()
+      return nil, "EPERM"
+    end)
+    vim.cmd("silent write")
+    eq(H.read_file(path), "plain: shared\n")
+    eq(vim.fn.getfperm(path), "rw-------")
+    no(vim.bo[buf].modified)
+  end
+
+  tests["saving a shared vault fails safely if permissions cannot be set"] = function()
+    local buf, path = shared_vault()
+    local before = H.read_file(path)
+    H.patch(vim.uv, "fs_fchmod", function()
+      return nil, "EPERM"
+    end)
+    local message = H.write_fails()
+    yes(message:find("EPERM", 1, true), message)
+    eq(H.read_file(path), before)
+    eq(vim.fn.readdir(vim.fn.fnamemodify(path, ":h")), { "vault.yml" })
+    yes(vim.bo[buf].modified)
+  end
+
   for _, operation in ipairs({ "fs_fsync", "fs_close" }) do
     tests["a late write error from " .. operation .. " keeps the original vault"] = function()
       H.reset_config(H.create_fake_vault())

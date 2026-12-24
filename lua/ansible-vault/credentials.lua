@@ -225,11 +225,6 @@ local function ensure_askpass(slot)
   if not written then
     return nil, write_err
   end
-  local executable, chmod_err = uv.fs_chmod(tmp, DIR_MODE)
-  if not executable then
-    os.remove(tmp)
-    return nil, chmod_err or ("could not make " .. path .. " executable")
-  end
 
   local renamed, rename_err = uv.fs_rename(tmp, path)
   if not renamed then
