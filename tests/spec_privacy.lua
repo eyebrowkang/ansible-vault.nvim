@@ -1081,6 +1081,41 @@ return function(H, tests)
     eq(H.files_under(dir), { dir .. "/vault.yml" }, "viewing must create no file at all")
   end
 
+  --- Writes the user did not type --------------------------------------------
+
+  ---Neovim saves the buffer by itself with these options on. That is the user's
+  ---setting, so nothing is refused, but `:w` is no longer the only way the
+  ---plaintext reaches the file.
+  for _, option in ipairs({ "autowrite", "autowriteall" }) do
+    for _, scope in ipairs({ "whole", "inline" }) do
+      tests[scope .. " Decrypt says that '" .. option .. "' can save the plaintext"] = function()
+        local fake = H.create_fake_vault()
+        H.reset_config(fake)
+        local input = scope == "whole" and H.envelope("api_key: " .. SECRET .. "\n") or H.inline(SECRET, "api_key:")
+
+        local buf = H.new_file_buffer(fake.dir, "quiet.yml", input)
+        vim.cmd("VaultDecrypt")
+        H.wait_until(function()
+          return H.notification_contains(":w saves it as plaintext")
+        end)
+        no(H.notification_contains("autowrite"), "nothing to warn about while the option is off")
+        vim.bo[buf].modified = false
+
+        vim.o[option] = true
+        local path
+        buf, path = H.new_file_buffer(fake.dir, "vault.yml", input)
+        vim.cmd("VaultDecrypt")
+        H.wait_until(function()
+          return H.notification_contains("'" .. option .. "'")
+        end, "the option must be named in the message")
+
+        vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "more: text" })
+        vim.cmd("silent !true")
+        eq(H.read_file(path), H.text(buf) .. "\n", "the user's own option must keep working")
+      end
+    end
+  end
+
   ---The buffer still holds the user's own unencrypted file then, so losing its
   ---crash recovery and undo file would be a cost with nothing gained.
   for _, scope in ipairs({ "whole", "range" }) do

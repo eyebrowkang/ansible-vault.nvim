@@ -300,6 +300,12 @@ function M.create_buffer(listed, scratch)
   return buf
 end
 
+---The option that lets Neovim save a modified buffer without being told to.
+---@return "autowriteall"|"autowrite"|nil
+function M.autowrite_option()
+  return vim.o.autowriteall and "autowriteall" or vim.o.autowrite and "autowrite" or nil
+end
+
 ---Global options the plugin deliberately does not change, but which can still
 ---leak plaintext the user put somewhere we do not control.
 ---@return string[]
@@ -319,6 +325,17 @@ function M.global_warnings()
 
   if vim.o.writebackup and vim.o.backupcopy:match("yes") then
     table.insert(warnings, "'writebackup' with 'backupcopy=yes' writes a plaintext copy during unmanaged writes")
+  end
+
+  local autowrite = M.autowrite_option()
+  if autowrite then
+    table.insert(
+      warnings,
+      string.format(
+        "'%s' is enabled: after :VaultDecrypt, commands such as :make or :!cmd can save the plaintext without :w",
+        autowrite
+      )
+    )
   end
 
   return warnings

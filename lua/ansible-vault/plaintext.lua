@@ -453,7 +453,17 @@ function M.enter(buf)
     return false
   end
 
-  vim.notify("Buffer holds decrypted content. :w saves it as plaintext.", vim.log.levels.INFO)
+  local message, level = "Buffer holds decrypted content. :w saves it as plaintext.", vim.log.levels.INFO
+  local option = secure.autowrite_option()
+  if option then
+    message = message
+      .. string.format(
+        " '%s' is on, so Neovim may also save it without :w; use :VaultEdit or :VaultView to keep the file encrypted.",
+        option
+      )
+    level = vim.log.levels.WARN
+  end
+  vim.notify(message, level)
   return true
 end
 

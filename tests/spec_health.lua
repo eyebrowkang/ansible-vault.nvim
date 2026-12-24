@@ -74,6 +74,34 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
     yes(result.stdout:find("HEALTH_OK", 1, true))
   end
 
+  for _, option in ipairs({ "autowrite", "autowriteall" }) do
+    tests["checkhealth warns that '" .. option .. "' can save decrypted content"] = function()
+      local script = H.temp_dir() .. "/health_autowrite.lua"
+      H.write_file(
+        script,
+        string.format(
+          [[
+vim.opt.runtimepath:prepend(%q)
+vim.o[%q] = true
+vim.cmd('checkhealth ansible-vault')
+assert(vim.wait(10000, function()
+  return vim.bo.filetype == 'checkhealth'
+end, 10), 'timed out waiting for checkhealth')
+local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
+assert(report:find(%q, 1, true), report)
+io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
+]],
+          H.root,
+          option,
+          "WARNING '" .. option .. "' is enabled"
+        )
+      )
+      local result = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script }):wait(20000)
+      eq(result.code, 0, result.stdout .. result.stderr)
+      yes(result.stdout:find("HEALTH_OK", 1, true))
+    end
+  end
+
   ---Both of Ansible's asking sources name a password the user types, not a file
   ---to read, so neither can be "not readable".
   tests["checkhealth does not report an asking vault id as unreadable"] = function()

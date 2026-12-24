@@ -323,6 +323,8 @@ function H.run(test)
     "swapfile",
     "backup",
     "writebackup",
+    "autowrite",
+    "autowriteall",
     "directory",
     "undodir",
     "backupdir",
