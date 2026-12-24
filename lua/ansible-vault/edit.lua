@@ -669,6 +669,23 @@ local function open_session(session, win, split)
   return true, nil
 end
 
+---The names Vim's command line has for a file it already knows: `%`, `#`, `#3`
+---and `<cfile>`, with the modifiers that pick a part of it. Only a whole argument
+---counts, because a `%` inside a file name is part of that name. `:s` is left out:
+---its replacement can be an expression, and a file can be named like one.
+local FILE_KEYWORD = vim.regex([[^\%(%\|#\d*\|<cfile>\)\%(:[p~.htre]\)*$]])
+
+---The absolute path a `:VaultCreate` argument names.
+---
+---Neovim expands `%` for a user command only when it completes with Neovim's own
+---file completion, which `:VaultCreate` cannot use, so it is done here.
+---@param name string
+---@return string
+local function create_target(name)
+  local path = FILE_KEYWORD:match_str(name) and vim.fn.expand(name) or credentials.expand_path(name)
+  return path ~= "" and vim.fn.fnamemodify(path, ":p") or ""
+end
+
 ---Create a new vault file.
 ---
 ---Nothing is created on disk until the first `:w`, and that write is ciphertext.
@@ -676,13 +693,12 @@ end
 ---is a new file, not a blank slate over someone's work.
 ---@param opts table
 function M.create(opts)
-  local path = opts and opts.positionals and opts.positionals[1]
-  if not config.is_nonempty_string(path) then
+  local name = opts and opts.positionals and opts.positionals[1]
+  local path = config.is_nonempty_string(name) and create_target(name) or ""
+  if path == "" then
     vim.notify("VaultCreate requires a file path", vim.log.levels.ERROR)
     return
   end
-
-  path = vim.fn.fnamemodify(credentials.expand_path(path), ":p")
 
   local signature, target_err = fs.signature(path)
   if target_err then

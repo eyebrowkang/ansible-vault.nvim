@@ -18,6 +18,7 @@ local config = require("ansible-vault.config")
 local credentials = require("ansible-vault.credentials")
 local edit = require("ansible-vault.edit")
 local file = require("ansible-vault.file")
+local fs = require("ansible-vault.fs")
 local inline = require("ansible-vault.inline")
 
 local is_nonempty_string = config.is_nonempty_string
@@ -310,10 +311,57 @@ local function unescape_lead(arg_lead)
   return parse_command_args(arg_lead)[1] or ""
 end
 
+---The files whose path starts with `lead`, each spelled so that the command finds
+---that very file.
+---
+---Read from the directory rather than asked of `getcompletion()`, which treats
+---`lead` as a pattern and starts a shell for some of what it can hold. The
+---directory is found by the rules the command itself uses.
+---@param lead string
+---@return string[]
+local function file_names(lead)
+  local dir, prefix = lead:match("^(.*/)([^/]*)$")
+  dir, prefix = dir or "", prefix or lead
+  local expanded_dir = fs.expand(dir)
+
+  -- `~` or `$VAR` as it stands is a directory of its own, not the start of a name.
+  local expanded = fs.expand(lead)
+  if expanded ~= expanded_dir .. prefix and vim.fn.isdirectory(fs.absolute(expanded)) == 1 then
+    return { lead .. "/" }
+  end
+
+  local names = { ".", ".." }
+  -- Not `vim.fs.dir()`, which expands `$VAR` in the directory once more.
+  local entries = vim.uv.fs_scandir(fs.absolute(expanded_dir))
+  while entries do
+    local name = vim.uv.fs_scandir_next(entries)
+    if not name then
+      break
+    end
+    table.insert(names, name)
+  end
+  table.sort(names)
+
+  local paths = {}
+  for _, name in ipairs(names) do
+    if vim.startswith(name, prefix) and (prefix ~= "" or name:sub(1, 1) ~= ".") then
+      -- `~name`, a flag, and `:VaultCreate`'s `%`, `#` and `<cfile>` are only
+      -- special at the start of an argument.
+      local path = (dir == "" and name:find("^[~%%#<-]") and "./" or dir) .. name
+      -- A name holding `$VAR` has no spelling that would survive the command.
+      if fs.expand(path):sub(-#name) == name then
+        local is_dir = vim.fn.isdirectory(fs.absolute(expanded_dir .. name)) == 1
+        table.insert(paths, is_dir and path .. "/" or path)
+      end
+    end
+  end
+  return paths
+end
+
 ---@param arg_lead string
 ---@return string[]
 local function complete_file(arg_lead)
-  return vim.tbl_map(escape_arg, vim.fn.getcompletion(unescape_lead(arg_lead), "file"))
+  return vim.tbl_map(escape_arg, file_names(unescape_lead(arg_lead)))
 end
 
 ---The vault id labels this project already uses.
@@ -402,7 +450,7 @@ local function complete_vault_id(arg_lead)
       table.insert(candidates, escape_arg(label .. "@" .. prompt))
     end
   end
-  for _, path in ipairs(vim.fn.getcompletion(source, "file")) do
+  for _, path in ipairs(file_names(source)) do
     table.insert(candidates, escape_arg(label .. "@" .. path))
   end
   return candidates

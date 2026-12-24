@@ -18,6 +18,8 @@
 ---"The vault-ids default,default are available to encrypt".
 local M = {}
 
+local fs = require("ansible-vault.fs")
+
 local uv = vim.uv
 
 local CONFIG_NAMES = { "ansible.cfg", ".ansible.cfg" }
@@ -50,7 +52,7 @@ end
 ---@param base_dir string|nil
 ---@return string
 local function resolve_path(value, base_dir)
-  local expanded = vim.fn.expand(value)
+  local expanded = fs.expand(value)
   if expanded:sub(1, 1) == "/" or not base_dir then
     return expanded
   end
@@ -131,7 +133,7 @@ local function config_from_env()
     return nil
   end
 
-  local expanded = vim.fn.expand(configured)
+  local expanded = fs.expand(configured)
   local stat = uv.fs_stat(expanded)
   if not stat then
     return nil
@@ -165,7 +167,7 @@ local function find_config(start_dir)
     end
   end
 
-  local home = vim.fn.expand("~/.ansible.cfg")
+  local home = fs.expand("~/.ansible.cfg")
   if uv.fs_stat(home) then
     return home, "home"
   end
@@ -185,7 +187,7 @@ function M.env_settings()
 
   local password_file = vim.env.ANSIBLE_VAULT_PASSWORD_FILE
   if password_file and password_file ~= "" then
-    settings.vault_password_file = vim.fn.expand(password_file)
+    settings.vault_password_file = fs.expand(password_file)
   end
 
   local identity_list = vim.env.ANSIBLE_VAULT_IDENTITY_LIST

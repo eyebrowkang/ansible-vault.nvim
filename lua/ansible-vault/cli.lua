@@ -22,6 +22,7 @@ local M = {}
 
 local config = require("ansible-vault.config")
 local credentials = require("ansible-vault.credentials")
+local fs = require("ansible-vault.fs")
 
 ---How long to let `ansible-vault` run before giving up.
 ---
@@ -60,7 +61,7 @@ function M.executable_argv(opts)
   local effective = config.effective(opts)
   local executable = "ansible-vault"
   if config.is_nonempty_string(effective.ansible_vault_path) then
-    executable = vim.fn.expand(effective.ansible_vault_path)
+    executable = fs.expand(effective.ansible_vault_path)
   end
 
   return { executable }

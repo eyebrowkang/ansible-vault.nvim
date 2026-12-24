@@ -107,7 +107,7 @@ end
 ---@param path string
 ---@return string
 function M.expand_path(path)
-  return vim.fn.expand(path)
+  return fs.expand(path)
 end
 
 ---Whether a vault id source is one that makes `ansible-vault` ask for itself.

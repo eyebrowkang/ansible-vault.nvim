@@ -807,6 +807,49 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(vim.api.nvim_buf_get_name(0), target)
   end
 
+  ---`host[1].yml` is also a pattern matching `host1.yml`, which `!` would then
+  ---overwrite.
+  tests["Create targets exactly the file name it is given"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    H.write_file(fake.dir .. "/host1.yml", "keep me\n")
+    vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+    vim.o.wildignore = "*.yml"
+    vim.env.AVN_TEST_DIR = fake.dir
+    for name, target in pairs({
+      ["host[1].yml"] = "host[1].yml",
+      ["a%b#c.yml"] = "a%b#c.yml",
+      ["`echo`.yml"] = "`echo`.yml",
+      ["%:s?a?b?"] = "%:s?a?b?",
+      ["${AVN_TEST_DIR}/{a,b}.yml"] = "{a,b}.yml",
+    }) do
+      vim.cmd("VaultCreate! " .. name)
+      eq(vim.api.nvim_buf_get_name(0), "ansible-vault://" .. fake.dir .. "/" .. target)
+    end
+  end
+
+  ---Neovim does not expand these for a command that completes its own arguments,
+  ---so nothing else would.
+  tests["Create accepts the current and alternate file names"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local dir = H.temp_dir()
+    H.open_file(dir .. "/dev.yml")
+    local current = H.open_file(dir .. "/prod[1].yml")
+    for name, target in pairs({
+      ["%"] = "prod[1].yml",
+      ["%:p"] = "prod[1].yml",
+      ["%:r"] = "prod[1]",
+      ["#:p:r"] = "dev",
+    }) do
+      vim.api.nvim_set_current_buf(current)
+      vim.fn.setreg("#", dir .. "/dev.yml")
+      H.clear_notifications()
+      vim.cmd("VaultCreate " .. name)
+      yes(H.notification_contains(dir .. "/" .. target), name .. ": " .. H.notification_text())
+    end
+  end
+
   tests["Create never clears an existing unsaved buffer at the target name"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

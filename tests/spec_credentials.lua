@@ -354,6 +354,187 @@ return function(H, tests)
     )
   end
 
+  --- Paths ------------------------------------------------------------------
+
+  ---The names are commands on purpose: a project's config is text someone else
+  ---wrote, and neither a keystroke nor a diagnostic may run what it says.
+  tests["a path in ansible.cfg is never run as a command"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local mark = H.temp_dir() .. "/mark"
+    local root = H.make_project({
+      "[defaults]",
+      "vault_password_file = `touch " .. mark .. "`",
+      "vault_identity_list = prod@`touch " .. mark .. "`",
+    })
+    H.open_file(root .. "/group_vars/prod/vault.yml")
+
+    eq(complete("VaultEncrypt --encrypt-vault-id "), { "prod" })
+    eq(vim.fn.filereadable(mark), 0, "completing a label must not run anything")
+
+    credentials.describe(config.values, { file_path = vim.api.nvim_buf_get_name(0) })
+    eq(vim.fn.filereadable(mark), 0, "describing credentials must not run anything")
+  end
+
+  ---Neovim hands a name it cannot expand itself to 'shell', so the shell here
+  ---is one that leaves a trace.
+  tests["neither completing nor resolving a path starts a shell"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local mark = H.temp_dir() .. "/mark"
+    local shell = H.temp_dir() .. "/shell"
+    H.write_file(shell, "#!/bin/sh\ntouch '" .. mark .. "'\n")
+    vim.fn.setfperm(shell, "rwx------")
+    vim.o.shell = shell
+    vim.env.AVN_TEST_UNSET = nil
+
+    local dir = completion_dir()
+    vim.fn.mkdir(dir .. "/`touch mark`")
+    H.write_file(dir .. "/`touch mark`/pass", "secret\n")
+    local root = H.make_project({ "[defaults]", "vault_identity_list = dev@~avn_no_such_user/pass" })
+    H.open_file(root .. "/group_vars/prod/vault.yml")
+
+    eq(complete("VaultEncrypt --encrypt-vault-id "), { "dev" })
+    eq(complete("VaultEncrypt --vault-password-file ~avn_no_such_user/"), {})
+    eq(complete("VaultEncrypt --vault-id dev@$AVN_TEST_UNSET/"), {})
+    yes(vim.endswith(credentials.expand_path("~avn_no_such_user/pass"), "~avn_no_such_user/pass"))
+    eq(vim.fn.filereadable(mark), 0, "a shell was started")
+    eq(complete("VaultEncrypt --vault-password-file `touch\\ mark`/"), { "`touch\\ mark`/pass" })
+    eq(vim.fn.filereadable(dir .. "/mark"), 0, "a directory name was run")
+  end
+
+  tests["completion lists the directory the command would look in"] = function()
+    local dir = completion_dir()
+    for _, name in ipairs({ "dir[1]", "dir1", "home", "home/sub" }) do
+      vim.fn.mkdir(dir .. "/" .. name)
+    end
+    H.write_file(dir .. "/dir[1]/localpass", "")
+    H.write_file(dir .. "/dir1/remotepass", "")
+    H.write_file(dir .. "/home/.vault_pass", "")
+    H.write_file(dir .. "/home/notes", "")
+    vim.uv.fs_symlink(dir .. "/dir1", dir .. "/linked")
+    vim.env.HOME = dir .. "/home"
+    vim.env.AVN_TEST_DIR = dir .. "/dir1"
+
+    local prefix = "VaultEdit --vault-password-file "
+    for lead, expected in pairs({
+      ["dir[1]/"] = { "dir[1]/localpass" },
+      ["dir"] = { "dir1/", "dir[1]/" },
+      ["link"] = { "linked/" },
+      ["~"] = { "~/" },
+      ["~/"] = { "~/notes", "~/sub/" },
+      ["~/.v"] = { "~/.vault_pass" },
+      ["$AVN_TEST_DIR"] = { "$AVN_TEST_DIR/" },
+      ["${AVN_TEST_DIR}/r"] = { "${AVN_TEST_DIR}/remotepass" },
+      ["../"] = { "../" .. vim.fs.basename(dir) .. "/" },
+      [".."] = { "../" },
+      ["dir*"] = {},
+    }) do
+      local offered = vim.tbl_filter(function(name)
+        return lead ~= "../" or name == expected[1]
+      end, complete(prefix .. lead))
+      eq(offered, expected, lead)
+    end
+  end
+
+  ---Some names mean something else when they are typed: `%` is the current file
+  ---and `~name` a home directory.
+  tests["every file name completion offers Create is the file it targets"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local dir = H.temp_dir()
+    vim.cmd("cd " .. vim.fn.fnameescape(dir))
+    dir = vim.fn.getcwd()
+    vim.env.AVN_TEST_DIR = "/elsewhere"
+    local names = {
+      "%",
+      "#",
+      "#1",
+      "%:r",
+      "%:s?test?\\=40+2?",
+      "<cfile>",
+      "~root",
+      "a b",
+      "a[1]",
+      "`echo x`",
+      "it's",
+      "-minus",
+      "--vault-id",
+    }
+    for _, name in ipairs(names) do
+      H.write_file(dir .. "/" .. name, "")
+    end
+    -- No spelling of this one survives, so it is not offered at all.
+    H.write_file(dir .. "/$AVN_TEST_DIR", "")
+    local current = H.open_file(H.temp_dir() .. "/test.txt")
+
+    local targets = {}
+    for _, candidate in ipairs(complete("VaultCreate! ")) do
+      if not vim.startswith(candidate, "--") then
+        vim.api.nvim_set_current_buf(current)
+        vim.cmd("VaultCreate! " .. candidate)
+        table.insert(targets, vim.fs.basename(vim.api.nvim_buf_get_name(0)))
+      end
+    end
+    table.sort(names)
+    table.sort(targets)
+    eq(targets, names)
+  end
+
+  ---`pass[1]` is also a pattern matching `pass1`, and 'wildignore' hides names
+  ---from patterns. Either one used to swap the credential for another file.
+  tests["a credential path names exactly the file it spells"] = function()
+    local fake = H.create_fake_vault()
+    local dir = H.temp_dir()
+    local literal = dir .. "/pass[1]"
+    H.write_file(literal, "literal\n")
+    H.write_file(dir .. "/pass1", "matched\n")
+    vim.o.wildignore = "*]"
+
+    H.reset_config(fake, { password_files = false })
+    eq(H.resolve_credentials({ password_files = { literal } }).args, { "--vault-password-file", literal })
+    eq(H.resolve_credentials({ vault_ids = { "prod@" .. literal } }).args, { "--vault-id", "prod@" .. literal })
+    eq(
+      credentials.rekey_args(config.effective({ new_password_file = literal })),
+      { "--new-vault-password-file", literal }
+    )
+
+    -- Ansible's own list is only rewritten when the plugin adds to it.
+    local mine = H.make_password_file(fake.dir)
+    H.reset_config(fake, { password_files = false, vault_ids = "mine@" .. mine })
+    local expected = "mine@" .. mine .. ",prod@" .. literal
+    vim.env.ANSIBLE_VAULT_IDENTITY_LIST = "prod@" .. literal
+    eq(H.resolve_credentials().env.ANSIBLE_VAULT_IDENTITY_LIST, expected)
+    vim.env.ANSIBLE_VAULT_IDENTITY_LIST = nil
+    local root = H.make_project({ "[defaults]", "vault_identity_list = prod@" .. literal })
+    eq(
+      H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" }).env.ANSIBLE_VAULT_IDENTITY_LIST,
+      expected
+    )
+  end
+
+  tests["a path expands the home directory and environment variables"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local home = H.temp_dir()
+    vim.env.HOME = home
+    vim.env.AVN_TEST_DIR = "/from/env"
+    vim.env.AVN_TEST_UNSET = nil
+    for path, expected in pairs({
+      ["~/pass"] = home .. "/pass",
+      ["~root/pass"] = vim.fn.expand("~root") .. "/pass",
+      ["$AVN_TEST_DIR/pass"] = "/from/env/pass",
+      ["${AVN_TEST_DIR}/pass"] = "/from/env/pass",
+      -- Left alone, as Ansible does: dropping it would name a file in `/`.
+      ["/x/$AVN_TEST_UNSET/pass"] = "/x/$AVN_TEST_UNSET/pass",
+      ["/x/~/{a,b}*?/`c`"] = "/x/~/{a,b}*?/`c`",
+    }) do
+      eq(H.resolve_credentials({ password_files = { path } }).args, { "--vault-password-file", expected }, path)
+    end
+  end
+
+  --- Asking for a password -------------------------------------------------
+
   tests["an explicit ask outranks a configured password file"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

@@ -12,6 +12,51 @@ local uv = vim.uv
 
 local DEFAULT_MODE = 384 -- 0600
 
+---Expand `~` and environment variables in a path, and nothing else.
+---
+---Not `vim.fn.expand()`: that runs backticks, evaluates `` `=expr` ``, matches
+---wildcards, drops what 'wildignore' lists, and starts a shell for a user name it
+---does not know. A path here can come from a project's `ansible.cfg`, so it must
+---not be able to do any of that. An unset variable and an unknown user are left as
+---they are written, which is what Ansible does.
+---@param path string
+---@return string
+function M.expand(path)
+  local expanded = path:gsub("%$({?)([%w_]*)(}?)", function(open, name, close)
+    local value = name ~= "" and os.getenv(name)
+    if not value or (open ~= "" and close == "") then
+      return nil
+    end
+    return open ~= "" and value or value .. close
+  end)
+
+  local user = expanded:match("^~([%w._-]*)")
+  local rest = user and expanded:sub(#user + 2)
+  if not user or not (rest == "" or rest:sub(1, 1) == "/") then
+    return expanded
+  end
+  if user == "" then
+    return uv.os_homedir() .. rest
+  end
+  -- Looks the name up without a shell, and hands an unknown one back unchanged.
+  local home = vim.fn.fnamemodify("~" .. user, ":p")
+  return home:sub(1, 1) == "/" and home:gsub("(.)/$", "%1") .. rest or expanded
+end
+
+---Make an expanded path absolute, against Neovim's working directory.
+---
+---Everything handed to `ansible-vault` goes through here, because the child runs
+---somewhere else: in the directory `ansible.cfg` was found in.
+---@param path string
+---@return string
+function M.absolute(path)
+  if path:sub(1, 1) ~= "/" then
+    -- Joined first, so a literal leading `~` is not taken for a home directory.
+    path = vim.fn.getcwd() .. "/" .. path
+  end
+  return vim.fn.fnamemodify(path, ":p")
+end
+
 -- Either operation can be the first to report a delayed write error. Always
 -- close the descriptor, even when the sync failed.
 local function sync_and_close(fd)
