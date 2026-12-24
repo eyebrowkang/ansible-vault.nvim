@@ -344,12 +344,28 @@ end
 ---announcing one as a file write would be a lie — and would hand a buffer full
 ---of decrypted content to every formatter and linter hooked on these events.
 ---@param buf integer
----@param event "BufWritePre"|"BufWritePost"
-local function announce_write(buf, event)
+local function announce_write(buf)
   if not buffer.is_valid(buf) then
     return
   end
-  pcall(vim.api.nvim_exec_autocmds, event, { buffer = buf, modeline = false })
+  pcall(vim.api.nvim_exec_autocmds, "BufWritePost", { buffer = buf, modeline = false })
+end
+
+---Run the `BufWritePre` autocommands, reporting whether they all succeeded.
+---
+---Through `nvim_exec2`, because `nvim_exec_autocmds` called from Lua shows the
+---user a failing handler but does not tell its caller.
+---@param buf integer
+---@return boolean ok
+---@return string|nil err What the failing handler said
+local function before_write(buf)
+  local command = "call nvim_exec_autocmds('BufWritePre', #{buffer: %d, modeline: v:false})"
+  local ok, err = pcall(vim.api.nvim_exec2, command:format(buf), {})
+  if ok then
+    return true
+  end
+  -- Without the chain of callers in front and the Lua traceback behind.
+  return false, tostring(err):gsub('^.*BufWritePre Autocommands for ".-": ', ""):match("^[^\n]*")
 end
 
 ---Save the plaintext a `:VaultDecrypt`ed buffer is holding.
@@ -386,9 +402,12 @@ local function write_plaintext(session, path, bang)
   -- Before the bytes are read, so an autocmd that reformats on save still
   -- decides what gets written, exactly as it would for an ordinary buffer.
   if own then
-    announce_write(buf, "BufWritePre")
+    local ready, hook_err = before_write(buf)
     if not buffer.is_valid(buf) then
       return false, "the buffer went away while it was being written"
+    end
+    if not ready then
+      return false, "nothing was written because a BufWritePre autocommand failed: " .. hook_err
     end
   end
 
@@ -408,7 +427,7 @@ local function write_plaintext(session, path, bang)
     if buffer.is_valid(buf) then
       vim.bo[buf].modified = false
     end
-    announce_write(buf, "BufWritePost")
+    announce_write(buf)
   end
 
   vim.notify("Saved decrypted content: " .. path, vim.log.levels.INFO)

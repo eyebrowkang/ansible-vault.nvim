@@ -264,6 +264,37 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     yes(vim.bo[buf].modified)
   end
 
+  ---Formatters and checks hook BufWritePre. One that fails has not finished with
+  ---the text, so nothing may be saved until it is fixed.
+  for name, hook in pairs({
+    ["Lua error"] = "lua vim.api.nvim_buf_set_lines(0, 0, 1, false, { 'plain: half' }) error('not allowed')",
+    ["Vim exception"] = "throw 'not allowed'",
+  }) do
+    tests["a save after Decrypt stops when a write hook fails (" .. name .. ")"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local buf, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("plain: old\n"))
+      local before = H.read_file(path)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(buf)[1] == "plain: old"
+      end)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "plain: new" })
+
+      local id = H.sabotage("BufWritePre", { buffer = buf, command = hook })
+      H.clear_notifications()
+      local err = H.write_fails()
+      yes(err:find("not allowed", 1, true), "the message must give the hook's reason: " .. err)
+      eq(H.read_file(path), before, "the file must be left alone")
+      yes(vim.bo[buf].modified, "the buffer must still count as unsaved")
+      no(H.notification_contains("Saved"), H.notification_text())
+
+      vim.api.nvim_del_autocmd(id)
+      vim.cmd("silent write")
+      eq(H.read_file(path), H.text(buf) .. "\n", "the buffer must be saveable once the hook is out of the way")
+    end
+  end
+
   tests["a decrypted file reopened later is an ordinary plaintext file"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
