@@ -159,6 +159,12 @@ function M.release(buf, restore)
   end
 
   if restore ~= nil then
+    -- `:edit!` reads by the short name, so it has to be right before the read.
+    local buftype = vim.bo[buf].buftype
+    vim.bo[buf].buftype = ""
+    secure.refresh_name(buf)
+    vim.bo[buf].buftype = buftype
+
     restore_on_read(buf)
   end
 end

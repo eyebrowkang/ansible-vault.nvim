@@ -587,7 +587,7 @@ end
   }
 
   for move, change_directory in pairs(moves) do
-    for _, scope in ipairs({ "whole", "range" }) do
+    for _, scope in ipairs({ "whole", "range", "decrypted" }) do
       for _, outcome in ipairs({ "succeeds", "fails" }) do
         local name = ("a write goes to its own file after %s during an Encrypt that %s (%s)"):format(
           move,
@@ -649,6 +649,35 @@ end
     eq(vim.fn.getcwd(), current)
     vim.cmd("silent cd -")
     eq(vim.fn.getcwd(), previous)
+  end
+
+  for _, action in ipairs({ "encrypting", "reloading" }) do
+    tests[action .. " a decrypted buffer after :cd stays with its own file"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local dir, elsewhere = H.temp_dir(), H.temp_dir()
+      H.write_file(dir .. "/vars.yml", table.concat(H.envelope("plain: secret\n"), "\n") .. "\n")
+      local buf, path = H.open_file_relative(dir, "vars.yml")
+      local before = H.lines(buf)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(buf)[1] == "plain: secret"
+      end)
+      vim.cmd("cd " .. vim.fn.fnameescape(elsewhere))
+      if action == "encrypting" then
+        vim.cmd("VaultEncrypt")
+        H.wait_until(function()
+          return H.encrypted(buf)
+        end)
+      else
+        vim.cmd("silent edit!")
+        eq(H.lines(buf), before, ":edit! must read the buffer's own file")
+      end
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "6161" })
+      vim.cmd("silent write")
+      eq(H.read_file(path), H.text(buf) .. "\n")
+      eq(H.files_under(elsewhere), {}, "nothing may be written to the new directory")
+    end
   end
 
   --- Results that arrive too late ---------------------------------------

@@ -134,6 +134,7 @@ function M.restore_writes(buf)
     vim.bo[buf].buftype = saved.buftype or ""
     vim.bo[buf].undofile = saved.undofile
   end)
+  M.refresh_name(buf)
 end
 
 ---Replace plaintext with ciphertext, protecting the buffer first.
