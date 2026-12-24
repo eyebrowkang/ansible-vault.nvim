@@ -124,6 +124,78 @@ return function(H, tests)
     yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))
   end
 
+  ---`vim.lsp.enable()` attaches to any buffer that looks like an ordinary file
+  ---when its filetype is set, and then sends the server everything in it.
+  for _, kind in ipairs({ "whole", "create" }) do
+    tests["a " .. kind .. " session buffer is not offered to a language server"] = function()
+      local received = {}
+      vim.lsp.config("vault_probe", {
+        filetypes = { "yaml" },
+        cmd = function()
+          local closing = false
+          return {
+            request = function(method, _, callback)
+              callback(nil, method == "initialize" and { capabilities = { textDocumentSync = 1 } } or nil)
+              return true, 1
+            end,
+            notify = function(method, params)
+              table.insert(received, method .. ": " .. vim.inspect(params))
+              return true
+            end,
+            is_closing = function()
+              return closing
+            end,
+            terminate = function()
+              closing = true
+            end,
+          }
+        end,
+      })
+      vim.lsp.enable("vault_probe")
+      local filetypes = {}
+      H.sabotage("FileType", {
+        callback = function(event)
+          filetypes[event.buf] = event.match
+        end,
+      })
+
+      local ok, err = pcall(function()
+        local fake = H.create_fake_vault()
+        H.reset_config(fake)
+
+        local plain = H.new_file_buffer(fake.dir, "plain.yml", { "ordinary: file" })
+        vim.bo[plain].filetype = "yaml"
+        H.wait_until(function()
+          return table.concat(received):find("ordinary: file", 1, true) ~= nil
+        end, "precondition: the server attaches to an ordinary file")
+
+        local scratch
+        if kind == "create" then
+          vim.cmd("VaultCreate " .. vim.fn.fnameescape(fake.dir .. "/created.yml"))
+          scratch = vim.api.nvim_get_current_buf()
+        else
+          local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
+          vim.bo[source].filetype = "yaml"
+          scratch = H.open_scratch("VaultEdit", source)
+        end
+        vim.api.nvim_buf_set_lines(scratch, -1, -1, false, { "typed: " .. SECRET })
+        -- Attaching and sending changes are both deferred.
+        vim.wait(300, function()
+          return false
+        end, 10)
+
+        no(table.concat(received):find(SECRET, 1, true) ~= nil, "the server must not receive decrypted content")
+        eq(vim.lsp.get_clients({ bufnr = scratch }), {})
+        eq(vim.bo[scratch].filetype, "yaml", "the filetype still has to be set")
+        eq(filetypes[scratch], "yaml", "and announced, because highlighting starts from it")
+      end)
+      vim.lsp.enable("vault_probe", false)
+      if not ok then
+        error(err, 0)
+      end
+    end
+  end
+
   ---A Create or Edit scratch writes ciphertext to a *different* path, under a
   ---`ansible-vault://` name nothing ever writes. Announcing that as a file write
   ---would hand a buffer full of decrypted content to every formatter, linter and
@@ -487,6 +559,57 @@ return function(H, tests)
       end
       eq(vim.fn.filereadable(dir .. "/new.yml"), 0, "nothing may be created on disk")
       eq(H.read_file(path), before)
+    end
+  end
+
+  ---Setting the filetype runs the user's own configuration for it.
+  for _, command in ipairs({ "VaultCreate", "VaultEdit" }) do
+    local function open_with(setting)
+      local dirs = persistence_dirs()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local source = H.new_file_buffer(dirs.base, "vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
+      vim.bo[source].filetype = "yaml"
+      H.sabotage("FileType", { pattern = "yaml", callback = setting })
+      return dirs, source, command == "VaultCreate" and ("VaultCreate " .. dirs.base .. "/new.yml") or command
+    end
+
+    tests[command .. " stays protected from a filetype autocmd"] = function()
+      local dirs, source, open = open_with(function()
+        vim.cmd("setlocal swapfile undofile buftype=")
+      end)
+      local scratch = H.open_scratch(open, source)
+      H.assert_hardened(scratch)
+      eq(vim.bo[scratch].buftype, "acwrite")
+      eq(vim.bo[scratch].filetype, "yaml")
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "api_key: " .. SECRET })
+      vim.cmd("silent! preserve")
+      assert_no_persisted_copy(dirs)
+
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end, "the session must still be able to save")
+      eq(H.grep_under(dirs.base, SECRET), {})
+    end
+
+    tests[command .. " opens nothing when a filetype autocmd will not leave it protected"] = function()
+      local dirs, source, open = open_with(function()
+        vim.cmd("setlocal swapfile")
+        H.sabotage("OptionSet", {
+          pattern = "swapfile",
+          callback = function()
+            vim.bo.swapfile = true
+          end,
+        })
+      end)
+      H.command_fails(open)
+      yes(H.notification_contains("could not be secured"), H.notification_text())
+      eq(vim.api.nvim_get_current_buf(), source)
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        no(vim.api.nvim_buf_get_name(buf):find("ansible-vault://", 1, true) ~= nil, "nothing may be left open")
+      end
+      assert_no_persisted_copy(dirs)
     end
   end
 

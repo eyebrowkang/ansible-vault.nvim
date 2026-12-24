@@ -38,6 +38,7 @@ local yaml = require("ansible-vault.yaml")
 ---@field write_name string Fixed buffer name accepted by the writer
 ---@field opts? table Per-command options, without resolved credentials
 ---@field context { file_path?: string, header_label?: string }
+---@field filetype? string
 ---@field stdin_name? string Name echoed by encrypt_string
 ---@field source_buf? integer Buffer the ciphertext came from
 ---@field source_name? string Original source buffer name
@@ -696,7 +697,17 @@ end
 local function open_session(session, win, split)
   session.write = write_session
   session.on_write_success = finish_successful_write
-  if not plaintext.manage(session) then
+  local secured = plaintext.manage(session)
+  if secured and session.filetype then
+    -- Only now that 'buftype' says this is not an ordinary file. Neovim decides
+    -- whether to attach a language server while `FileType` runs, and one that
+    -- attaches is sent the whole buffer.
+    vim.bo[session.buf].filetype = session.filetype
+    -- The user's own settings for the filetype ran as well, and any of them may
+    -- have turned the swap file back on.
+    secured = plaintext.manage(session)
+  end
+  if not secured then
     discard_buffer(session.buf)
     return false, "secure"
   end
@@ -790,12 +801,10 @@ function M.create(opts)
     return
   end
 
-  vim.bo[buf].filetype = vim.filetype.match({ filename = path }) or ""
-  vim.bo[buf].modified = false
-
   local opened, failure = open_session({
     buf = buf,
     kind = "create",
+    filetype = vim.filetype.match({ filename = path }) or "",
     action = "encrypt",
     publish = publish_file,
     write_name = scratch_name,
@@ -888,11 +897,11 @@ function M.edit_file(source, opts)
         vim.notify("VaultEdit: the decrypted content could not be put in a buffer", vim.log.levels.ERROR)
         return
       end
-      vim.bo[buf].filetype = filetype
 
       local opened, failure = open_session({
         buf = buf,
         kind = "file",
+        filetype = filetype,
         action = "encrypt",
         publish = publish_file,
         write_name = scratch_name,
