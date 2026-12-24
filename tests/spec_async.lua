@@ -335,20 +335,45 @@ return function(H, tests)
     yes(vim.bo[scratch].modified, "nor may it clear 'modified'")
   end
 
+  for _, kind in ipairs({ "whole", "inline", "create" }) do
+    tests["setup leaves an open " .. kind .. " session with its original credentials"] = function()
+      local fake = H.create_fake_vault()
+      local original = H.reset_config(fake)
+      local path = fake.dir .. "/vault.yml"
+      local source
+      if kind == "create" then
+        vim.cmd("VaultCreate " .. vim.fn.fnameescape(path))
+      else
+        local lines = kind == "inline" and H.inline("before") or H.envelope("before")
+        source = H.new_file_buffer(fake.dir, "vault.yml", lines)
+        H.open_scratch("VaultEdit", source)
+      end
+      local scratch = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+      H.reset_config(fake, { password_files = H.make_password_file(fake.dir, "other", "other") })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      source = source or H.open_file(path)
+      require("ansible-vault").setup(original)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.notified_error() or H.text(source):find("after", 1, true)
+      end)
+      yes(H.text(source):find("after", 1, true), "the original password must open the result")
+    end
+  end
+
   tests["no available credentials fails the write instead of writing nothing quietly"] = function()
     local fake = H.create_fake_vault()
-    H.reset_config(fake)
+    local pass = H.reset_config(fake).password_files
     local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("plain: old\n"))
     local scratch = H.open_scratch("VaultEdit", source)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: edited" })
     local before = H.read_file(path)
 
-    -- The credential the buffer opened with is resolved again for every save, so
-    -- a save can find itself without one.
-    H.reset_config(fake, { password_files = false })
-    H.patch(vim.fn, "inputsecret", function()
-      return ""
-    end)
+    vim.fn.delete(pass)
     H.write_fails()
     eq(H.read_file(path), before)
     yes(vim.bo[scratch].modified)
@@ -1480,5 +1505,94 @@ end
     no(reentered, "a re-entrant write must be refused, not run twice")
     yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))
     eq(H.calls(fake, "encrypt"), 1, "exactly one child per write")
+  end
+
+  for _, command in ipairs({ "VaultEdit", "VaultCreate" }) do
+    tests["a " .. command .. " buffer saves with the program it was opened with after :cd"] = function()
+      local fake, other = H.create_fake_vault(), H.create_fake_vault()
+      H.write_file(other.path, "#!/bin/sh\ntouch '" .. other.dir .. "/started'\nexit 1\n")
+      H.reset_config(fake, { ansible_vault_path = "./fake vault" })
+      vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
+      local source, path = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("before"))
+      if command == "VaultCreate" then
+        path = vim.fs.dirname(path) .. "/new.yml"
+        command = command .. " " .. vim.fn.fnameescape(path)
+      end
+      local scratch = H.open_scratch(command, source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+      vim.cmd("cd " .. vim.fn.fnameescape(other.dir))
+      local saved, err = pcall(vim.cmd, "silent write")
+      eq(vim.fn.filereadable(other.dir .. "/started"), 0, "another program was started")
+      yes(saved, err)
+      yes(H.read_file(path):match("^%$ANSIBLE_VAULT;"))
+    end
+  end
+
+  ---Whether an envelope, whole or inside YAML, was sealed with this password.
+  local function sealed_with(text, password)
+    return text:gsub("%s", ""):find(H.hex(vim.fn.sha256(password)), 1, true) ~= nil
+  end
+
+  for _, case in ipairs({
+    { "Create", { password_files = "./pass" } },
+    { "Create", { vault_ids = { "dev@other", "prod@$AVN_TEST_DIR/pass" }, encrypt_vault_id = "prod" } },
+    { "whole Edit", { vault_ids = { "dev@./other", "prod@./pass" } } },
+    { "inline Edit", { vault_ids = { "dev@./other", "prod@./pass" } } },
+  }) do
+    local kind, settings = unpack(case)
+    local from = settings.password_files and "password_files" or "vault_ids"
+    tests["a " .. kind .. " saves with the " .. from .. " it was opened with after :cd"] = function()
+      local fake, here, there = H.create_fake_vault(), H.temp_dir(), H.temp_dir()
+      for _, dir in ipairs({ here, there }) do
+        H.write_file(dir .. "/other", "secret\n")
+        H.write_file(dir .. "/pass", dir == here and "old\n" or "wrong\n")
+      end
+      H.reset_config(fake, vim.tbl_extend("keep", settings, { password_files = false }))
+      vim.cmd("cd " .. vim.fn.fnameescape(here))
+      vim.env.AVN_TEST_DIR = here
+      local input = (kind == "inline Edit" and H.inline or H.envelope)("before")
+      local source, path = H.new_file_buffer(H.temp_dir(), "vault.yml", input)
+      local command = "VaultEdit --encrypt-vault-id prod"
+      if kind == "Create" then
+        path = vim.fs.dirname(path) .. "/new.yml"
+        command = "VaultCreate " .. vim.fn.fnameescape(path)
+      end
+      local scratch = H.open_scratch(command, source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })
+      vim.cmd("cd " .. vim.fn.fnameescape(there))
+      vim.env.AVN_TEST_DIR = there
+      -- Only the path is kept: the password is read again for each save.
+      H.write_file(here .. "/pass", "current\n")
+      vim.cmd("silent write")
+      local result = kind == "inline Edit" and H.text(source) or H.read_file(path)
+      no(sealed_with(result, "wrong"), "the password file of another directory was used")
+      yes(sealed_with(result, "current"), result)
+    end
+  end
+
+  ---Read twice, the name of this directory would be taken for a variable.
+  tests["Create saves from a directory with a $ in its name"] = function()
+    local fake = H.create_fake_vault()
+    local dir = H.temp_dir() .. "/$HOME"
+    vim.fn.mkdir(dir)
+    H.write_file(dir .. "/pass", "secret\n")
+    vim.uv.fs_symlink(fake.path, dir .. "/tool")
+    H.reset_config(fake, { ansible_vault_path = "./tool", password_files = "./pass" })
+    -- :cd would expand the name; this is like starting Neovim there.
+    assert(vim.uv.chdir(dir))
+    local scratch = H.open_scratch("VaultCreate new.yml")
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "created" })
+    vim.cmd("silent write")
+    yes(sealed_with(H.read_file(dir .. "/new.yml"), "secret"))
+  end
+
+  tests["Create does not open without the program it needs to save"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { ansible_vault_path = "./fake vault" })
+    vim.cmd("cd " .. vim.fn.fnameescape(H.temp_dir()))
+    local before = vim.api.nvim_get_current_buf()
+    H.command_fails("VaultCreate new.yml")
+    yes(H.notification_contains("ansible-vault executable not found"), H.notification_text())
+    eq(vim.api.nvim_get_current_buf(), before, "a buffer that cannot be saved must not open")
   end
 end

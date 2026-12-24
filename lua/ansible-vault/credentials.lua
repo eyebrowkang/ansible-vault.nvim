@@ -334,6 +334,20 @@ local function credential_flags(label, source, default_identity)
   return { "--vault-id", label .. "@" .. source }
 end
 
+---The sources of the configuration, as absolute paths.
+---
+---Expanded once: in a path that already was, a `$` is part of a name.
+---@param config table Effective plugin configuration
+---@return string[] password_files
+---@return string[] vault_ids
+function M.sources(config)
+  local password_files, vault_ids = M.as_list(config.password_files), M.as_list(config.vault_ids)
+  if config.settled then
+    return password_files, vault_ids
+  end
+  return vim.tbl_map(M.expand_path, password_files), vim.tbl_map(M.expand_vault_id, vault_ids)
+end
+
 ---Work out where credentials come from, without prompting for anything.
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
@@ -355,8 +369,7 @@ function M.plan(config, context)
     source = "interactive",
   }
 
-  local password_files = M.as_list(config.password_files)
-  local vault_ids = M.as_list(config.vault_ids)
+  local password_files, vault_ids = M.sources(config)
 
   -- The label the result should carry, when the caller knows one. A password
   -- file has no label of its own, so this is what decides whether re-encrypting
@@ -378,19 +391,17 @@ function M.plan(config, context)
     plan.source = #password_files > 1 and string.format("password_files (%d)", #password_files) or "password_files"
     plan.our_label = wanted or default_identity
     for _, path in ipairs(password_files) do
-      local expanded = M.expand_path(path)
-      vim.list_extend(plan.args, credential_flags(plan.our_label, expanded, default_identity))
-      table.insert(plan.identities, plan.our_label .. "@" .. expanded)
+      vim.list_extend(plan.args, credential_flags(plan.our_label, path, default_identity))
+      table.insert(plan.identities, plan.our_label .. "@" .. path)
     end
   elseif #vault_ids > 0 then
     plan.source = #vault_ids > 1 and string.format("vault_ids (%d)", #vault_ids) or "vault_ids"
     for _, vault_id in ipairs(vault_ids) do
-      local expanded = M.expand_vault_id(vault_id)
       table.insert(plan.args, "--vault-id")
-      table.insert(plan.args, expanded)
-      table.insert(plan.identities, expanded)
+      table.insert(plan.args, vault_id)
+      table.insert(plan.identities, vault_id)
     end
-    plan.our_label = vault_id_label(M.expand_vault_id(vault_ids[1]), default_identity)
+    plan.our_label = vault_id_label(vault_ids[1], default_identity)
   elseif cfg.has_credentials then
     -- Ansible resolves these itself; adding flags would create a second identity.
     plan.source = cfg.credential_source or "ansible.cfg"

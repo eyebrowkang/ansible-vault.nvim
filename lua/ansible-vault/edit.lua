@@ -948,6 +948,24 @@ local function create_target(name)
   return credentials.expand_path(name)
 end
 
+---The settings a session keeps for its saves, whatever `setup()` says by then.
+---
+---After `:cd` a relative path would hand the plaintext to another program, or
+---encrypt it with another password, so the paths are settled now.
+---@param opts? table
+---@return table|nil snapshot nil once the failure is reported
+local function session_settings(opts)
+  local executable, err = cli.executable(opts)
+  if not executable then
+    vim.notify(err, vim.log.levels.ERROR)
+    return nil
+  end
+  local snapshot = vim.deepcopy(config.effective(opts))
+  snapshot.password_files, snapshot.vault_ids = credentials.sources(snapshot)
+  snapshot.ansible_vault_path, snapshot.settled = executable, true
+  return snapshot
+end
+
 ---Create a new vault file.
 ---
 ---Nothing is created on disk until the first `:w`, and that write is ciphertext.
@@ -994,7 +1012,12 @@ function M.create(opts)
   end
 
   local context = { file_path = path }
-  local _, label_err = credentials.plan(config.effective(opts), context)
+  local snapshot = session_settings(opts)
+  if not snapshot then
+    return
+  end
+  opts = { snapshot = snapshot }
+  local _, label_err = credentials.plan(opts.snapshot, context)
   if label_err then
     vim.notify("VaultCreate: " .. label_err, vim.log.levels.ERROR)
     return
@@ -1057,6 +1080,11 @@ function M.edit_file(source, opts)
   local signature = fs.signature(file)
   local context = buffer.capture_context(source)
 
+  local snapshot = session_settings(opts)
+  if not snapshot then
+    return
+  end
+  opts = { snapshot = snapshot }
   op.credentials(function(creds)
     if not creds then
       return
@@ -1169,6 +1197,11 @@ function M.edit_inline(source, block, opts)
     context.header_label = parsed.header.label
   end
 
+  local snapshot = session_settings(opts)
+  if not snapshot then
+    return
+  end
+  opts = { snapshot = snapshot }
   op.credentials(function(creds)
     if not creds then
       return

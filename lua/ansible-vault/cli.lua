@@ -66,7 +66,7 @@ function M.executable(opts)
   local effective = config.effective(opts)
   local executable = "ansible-vault"
   if config.is_nonempty_string(effective.ansible_vault_path) then
-    executable = fs.expand(effective.ansible_vault_path)
+    executable = effective.settled and effective.ansible_vault_path or fs.expand(effective.ansible_vault_path)
     if executable:find("/", 1, true) then
       executable = fs.absolute(executable)
     end

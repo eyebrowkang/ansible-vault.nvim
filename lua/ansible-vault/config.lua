@@ -123,6 +123,9 @@ end
 ---@param opts? table
 ---@return table
 function M.effective(opts)
+  if opts and opts.snapshot then
+    return opts.snapshot
+  end
   local overrides = opts and (opts.overrides or opts) or {}
   local config = vim.tbl_deep_extend("force", M.values, overrides)
   for _, key in ipairs(LISTS) do
