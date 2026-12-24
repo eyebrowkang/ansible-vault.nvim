@@ -1449,4 +1449,23 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     H.command_fails("1,3VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
     eq(H.lines(buf), input, "a failed second stage must leave the original block")
   end
+
+  tests["Rekey rejects a wrong --ask-vault-password even when the project password works"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
+    local buf, path = H.new_file_buffer(root, "vault.yml", H.envelope("token: keep\n", "cfgsecret"))
+    local original = H.read_file(path)
+    local new = H.make_password_file(fake.dir, "rotated", "new")
+    H.patch(vim.fn, "inputsecret", function()
+      return "typo"
+    end)
+    vim.cmd("VaultRekey --ask-vault-password --new-vault-password-file " .. vim.fn.fnameescape(new))
+    H.wait_until(function()
+      return H.notified_error() or H.notification_contains("success")
+    end)
+    no(H.notification_contains("rekeyed successfully"), H.notification_text())
+    eq(H.read_file(path), original)
+    yes(H.encrypted(buf))
+  end
 end

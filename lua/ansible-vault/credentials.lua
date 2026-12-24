@@ -714,9 +714,10 @@ function M.resolve(config, context, callback, action)
     args = credential_flags(plan.our_label, helper, plan.default_identity)
   end
 
-  local rekey = action == "rekey"
+  -- An explicit answer must stand on its own, even on a read.
+  local rekey = action == "rekey" and not config.ask_password
   local inherited
-  if not action or #ours == 0 or rekey then
+  if not config.ask_password and (not action or #ours == 0 or rekey) then
     inherited = plan.cfg.settings.vault_identity_list
   end
   local configured, configured_answered, configured_err = without_prompts(answers, inherited)
@@ -724,7 +725,7 @@ function M.resolve(config, context, callback, action)
     return fail(configured_err)
   end
 
-  if rekey or (action == "encrypt" and #ours > 0) then
+  if config.ask_password or rekey or (action == "encrypt" and #ours > 0) then
     if rekey then
       -- Ansible loads all --vault-id flags before password files. When
       -- appending a project list, keep our sources ahead of it.
