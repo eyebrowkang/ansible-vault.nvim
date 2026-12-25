@@ -1226,6 +1226,34 @@ return function(H, tests)
     end
   end
 
+  for _, command in ipairs({ "VaultDecrypt", "1,3VaultDecrypt", "VaultRekey", "1,3VaultRekey" }) do
+    tests[command .. " holds the buffer while a password script runs"] = function()
+      local fake = H.create_fake_vault()
+      local record, script = fake.dir .. "/record", fake.dir .. "/script"
+      H.write_file(script, ("#!/bin/sh\necho RUN >> '%s'\nsleep 0.3\necho secret\n"):format(record))
+      vim.fn.setfperm(script, "rwx------")
+      H.reset_config(fake, { password_files = script })
+      local inline = command:find("1,3", 1, true)
+      local buf = H.new_file_buffer(fake.dir, "vault.yml", inline and H.inline("value") or H.envelope("value\n"))
+      local rekey = command:find("Rekey") and " --new-vault-password-file " or nil
+      local full = command
+        .. (rekey and rekey .. vim.fn.fnameescape(H.make_password_file(fake.dir, "new", "new")) or "")
+
+      -- One that could not start does not hold it.
+      H.command_fails(command .. (rekey and " --new-vault-id new@/no/such" or " --vault-id x@/no/such"))
+      H.clear_notifications()
+      H.write_file(record, "")
+      local before = H.text(buf)
+      vim.cmd(full)
+      vim.cmd(full)
+      yes(H.notification_contains("already running"), H.notification_text())
+      H.wait_until(function()
+        return H.text(buf) ~= before
+      end)
+      eq(H.read_file(record), "RUN\n")
+    end
+  end
+
   --- What the child is actually given ------------------------------------
 
   tests["the plugin identity is put ahead of the ansible.cfg list, which is kept"] = function()

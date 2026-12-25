@@ -71,18 +71,19 @@ end
 ---@param target integer
 ---@param opts table
 function M.decrypt(target, opts)
+  -- Before any password script runs: started twice, it could ask the user twice.
+  local operation = buffer.start_operation(target, "decrypt")
+  if not operation then
+    return
+  end
   local context = buffer.capture_context(target)
 
   op.credentials(function(creds)
     if not creds then
-      return
+      return buffer.finish_operation(target, operation)
     end
     if not buffer.is_valid(target) then
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
-      return
-    end
-    local operation = buffer.start_operation(target, "decrypt")
-    if not operation then
       return
     end
 
@@ -169,18 +170,19 @@ function M.rekey(target, opts)
     return
   end
 
+  -- Before any password script runs: started twice, it could ask the user twice.
+  local operation = buffer.start_operation(target, "rekey")
+  if not operation then
+    return
+  end
   local context = buffer.capture_context(target)
 
   op.credentials(function(creds)
     if not creds then
-      return
+      return buffer.finish_operation(target, operation)
     end
     if not buffer.is_valid(target) then
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
-      return
-    end
-    local operation = buffer.start_operation(target, "rekey")
-    if not operation then
       return
     end
 

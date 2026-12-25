@@ -342,6 +342,11 @@ end
 function M.decrypt_region(buf, region, opts)
   local parsed = region.parsed
   local planned_tick = buffer.changedtick(buf)
+  -- Before any password script runs: started twice, it could ask the user twice.
+  local operation = buffer.start_operation(buf, "decrypt_string")
+  if not operation then
+    return
+  end
   local context = buffer.capture_context(buf)
   if parsed.header and parsed.header.label then
     context.header_label = parsed.header.label
@@ -349,14 +354,10 @@ function M.decrypt_region(buf, region, opts)
 
   op.credentials(function(creds)
     if not creds then
-      return
+      return buffer.finish_operation(buf, operation)
     end
     if not buffer.is_valid(buf) then
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
-      return
-    end
-    local operation = buffer.start_operation(buf, "decrypt_string")
-    if not operation then
       return
     end
 
@@ -449,6 +450,11 @@ function M.rekey_region(buf, region, opts)
   local parsed = region.parsed
   local value_name = parsed.var_name or "encrypted_string"
 
+  -- Before any password script runs: started twice, it could ask the user twice.
+  local operation = buffer.start_operation(buf, "rekey")
+  if not operation then
+    return
+  end
   local context = buffer.capture_context(buf)
   if parsed.header and parsed.header.label then
     context.header_label = parsed.header.label
@@ -458,14 +464,10 @@ function M.rekey_region(buf, region, opts)
 
   op.credentials(function(creds)
     if not creds then
-      return
+      return buffer.finish_operation(buf, operation)
     end
     if not buffer.is_valid(buf) then
       vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
-      return
-    end
-    local operation = buffer.start_operation(buf, "rekey")
-    if not operation then
       return
     end
 
