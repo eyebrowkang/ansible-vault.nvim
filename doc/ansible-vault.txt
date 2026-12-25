@@ -300,7 +300,7 @@ and Rekey. Other YAML entries are left unchanged.
         Write-back is refused if the ciphertext of the value itself was
         changed, deleted or replaced. `:edit!` in the source and formatters
         that replace the whole buffer do that even if the text stays the
-        same. Renaming or wiping the source buffer also blocks write-back.
+        same. Closing the source buffer also blocks write-back.
         `:write!` cannot override these conflicts. Recovery steps are at
         |ansible-vault-troubleshooting|.
 
@@ -316,6 +316,11 @@ and Rekey. Other YAML entries are left unchanged.
 
     Decrypting an inline value inside a whole-file Edit buffer does not
     change its save behaviour: `:write` still encrypts the whole file.
+
+    An inline value can also be edited inside a whole-file Edit buffer. Save
+    the value first, then the whole file: saving the file closes the buffer
+    that the value has to go back into. If that already happened, run
+    |:VaultEdit| on the file, then on the value; this returns to your edit.
 
                                                  *:VaultRekey*
 :[range]VaultRekey [args]
@@ -903,7 +908,7 @@ Edit source changed, renamed or closed ~
     The old editing buffer retains your changes, but cannot write them back.
 
     If the ciphertext is still what you opened, for example because the
-    source was only wiped or read again, open the file in another window. For
+    source was only closed or read again, open the file in another window. For
     an inline value, move to its block. Run |:VaultEdit|: it returns to the
     old editing buffer, and `:write` works again. If you changed the
     ciphertext by accident, undo that in the source, then save the edit.
@@ -923,8 +928,8 @@ Edit source changed, renamed or closed ~
        Only after that succeeds, close the old editing buffer with
        `:bwipeout! {number}`.
 
-    A buffer without a file name cannot be opened again once it is wiped. Copy
-    the value from the editing buffer.
+    A buffer without a file name cannot be opened again once it is closed.
+    Copy the value from the editing buffer.
 
     If you do not need the old edits, discard that editing buffer first,
     then reopen Edit on the current source. Do not export secrets or disable
