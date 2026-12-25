@@ -15,11 +15,14 @@ git pull --ff-only origin main
 git status --short
 ```
 
-Choose a new valid tag in the form `vX.Y.Z` (optionally with a SemVer prerelease
-or build suffix) and make sure it does not already exist:
+Choose a new SemVer tag such as `v1.2.3` or `v1.2.3-rc.1+build.07`. Use no
+leading zeroes in the three version numbers or in numeric prerelease identifiers.
+Each dot-separated part of a prerelease or build suffix must be nonempty.
+The format check requires Python 3. Verify the tag before creating it.
 
 ```sh
 VERSION=vX.Y.Z
+make check-version VERSION="$VERSION"
 git fetch origin --tags
 git tag -l "$VERSION"
 ```
@@ -61,7 +64,11 @@ tag as the release title. It fails when `CHANGELOG.md` does not contain exactly
 one nonempty section with the canonical heading for the proposed tag. Treat a
 failure as a changelog error; do not tag until it is fixed.
 
-Run the complete local release gate and commit the reviewed entry:
+Run the complete local release gate and commit the reviewed entry. The test
+suites use private home and XDG directories and clear inherited `ANSIBLE_*`
+settings. If the tests detect an Ansible config above the temporary directory,
+set `TMPDIR` to a directory outside that tree. If a system config is present,
+use an environment without `/etc/ansible/ansible.cfg`.
 
 ```sh
 make check
@@ -87,7 +94,7 @@ git tag -a "$VERSION" -m "$VERSION"
 git push origin "$VERSION"
 ```
 
-The tag-triggered **Release** workflow first validates the curated section,
+The tag-triggered **Release** workflow first validates the tag and curated section,
 runs `make check`, extracts the same section body with `make release-notes`,
 and creates the GitHub Release. It writes only a temporary file on the runner:
 it does not regenerate the changelog, make a commit, or push anything to the
