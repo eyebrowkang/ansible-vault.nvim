@@ -1350,16 +1350,9 @@ function M.edit_file(source, opts)
     return
   end
 
-  local existing, stale, target_err = buffer.file_state(source)
+  local existing, target_err = buffer.unchanged_file(source)
   if target_err then
     vim.notify("VaultEdit: " .. target_err, vim.log.levels.ERROR)
-    return
-  end
-  if stale then
-    vim.notify(
-      string.format("VaultEdit: %s %s on disk since it was read; reload it with :edit first", file, stale),
-      vim.log.levels.ERROR
-    )
     return
   end
 

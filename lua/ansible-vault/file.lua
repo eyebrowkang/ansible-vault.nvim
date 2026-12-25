@@ -174,6 +174,12 @@ function M.rekey(target, opts)
     vim.notify("VaultRekey cannot read " .. file .. ": " .. (read_err or "file not found"), vim.log.levels.ERROR)
     return
   end
+  -- The label comes from the buffer, and must not end up on another vault.
+  local _, stale = buffer.unchanged_file(target)
+  if stale then
+    vim.notify("VaultRekey: " .. stale, vim.log.levels.ERROR)
+    return
+  end
   if buffer.is_readonly(target) and not opts.bang then
     vim.notify(file .. " is read-only; use :VaultRekey! to overwrite it", vim.log.levels.ERROR)
     return

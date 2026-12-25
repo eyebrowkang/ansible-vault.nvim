@@ -231,6 +231,19 @@ function M.file_state(buf)
   return signature, not same and "changed" or nil
 end
 
+---Snapshot the file of a buffer for a command that takes the two to be the same.
+---@param buf integer
+---@return table|nil signature
+---@return string|nil err
+function M.unchanged_file(buf)
+  local signature, conflict, err = M.file_state(buf)
+  if conflict then
+    local name = vim.api.nvim_buf_get_name(buf)
+    return nil, string.format("%s %s on disk since it was read; reload it with :edit first", name, conflict)
+  end
+  return signature, err
+end
+
 -- A plugin manager can load the plugin just after Neovim read its first files. One
 -- that still has the text of its file is as good as read now.
 for _, buf in ipairs(vim.api.nvim_list_bufs()) do

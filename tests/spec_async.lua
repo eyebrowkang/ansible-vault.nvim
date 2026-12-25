@@ -2054,6 +2054,44 @@ end
     no(vim.bo[buf].modified)
   end
 
+  ---A rekey takes the label from the buffer and the content from the file.
+  for name, case in pairs({
+    ["another program changed"] = { label = "stage", refused = true },
+    ["another program changed, with !"] = { label = "stage", bang = "!", refused = true },
+    ["was only touched"] = { label = "prod" },
+  }) do
+    tests["whole-file Rekey and a file that " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local input = H.envelope("plain: old\n", nil, "prod")
+      local buf, path = H.new_file_buffer(fake.dir, "vault.yml", input)
+      vim.bo[buf].autoread = false
+      H.write_file(path, table.concat(H.envelope("plain: old\n", nil, case.label), "\n") .. "\n")
+      yes(vim.uv.fs_utime(path, 1, 1))
+      local before = H.read_file(path)
+      local new = vim.fn.fnameescape(H.make_password_file(fake.dir, "new", "new"))
+      local command = "VaultRekey" .. (case.bang or "") .. " --new-vault-password-file " .. new
+      if case.refused then
+        H.command_fails(command)
+        yes(
+          H.notification_contains("VaultRekey: " .. path .. " changed on disk since it was read"),
+          H.notification_text()
+        )
+        yes(H.notification_contains("reload it with :edit first"))
+        eq({ H.read_file(path), H.lines(buf), H.calls(fake) }, { before, input, 0 })
+        vim.cmd("silent edit")
+        H.clear_notifications()
+      end
+      vim.cmd(command)
+      H.wait_until(function()
+        return H.notification_contains("rekeyed")
+      end)
+      eq(H.read_file(path):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;" .. case.label)
+      yes(H.read_file(path) ~= before)
+      eq(H.read_file(path), H.text(buf) .. "\n")
+    end
+  end
+
   --- External change before decryption ------------------------------------
 
   ---A file with a vault in it, open in a buffer that does not reload by itself.
