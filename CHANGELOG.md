@@ -4,6 +4,116 @@ All notable changes to this project are documented here.
 [git-cliff](https://git-cliff.org) seeds a draft from commit history; maintainers
 then curate and commit each release entry before its tag is created.
 
+## [0.5.0](https://github.com/eyebrowkang/ansible-vault.nvim/releases/tag/v0.5.0) - 2026-12-25
+
+This release settles the behaviour that v1.0.0 is meant to keep. Encrypting now
+always pairs a vault ID label with the password that belongs to it, decrypted
+values stay readable YAML, and an open Edit survives most of what can happen to
+its file. If a project sets `vault_encrypt_identity`, or you use passwords from
+both `setup()` and a project, read the first two breaking changes.
+
+### Security
+
+- Password scripts are run by the plugin before `ansible-vault` starts. A
+  password you type for one identity is no longer visible to the script of
+  another.
+- Error messages show only the line in which `ansible-vault` gives the reason.
+  Ansible quotes input that it cannot decrypt, so a damaged vault could put its
+  text in `:messages`. A line that contains the password is not shown.
+- Swap and undo files stay off in protected buffers when an autocommand, a view
+  or a plugin turns them on again.
+- After you encrypt a value or a file and save it, an older undo file that still
+  holds the plaintext is removed.
+- Encrypting a plaintext file warns when `'backup'` or `'patchmode'` can leave a
+  copy of it at the next `:w`.
+
+### Breaking Changes
+
+- **BREAKING** Encrypt and Create follow the project's `vault_encrypt_identity`,
+  as `ansible-vault` does, unless `encrypt_vault_id` is set in `setup()`. New
+  files and files without a label used to get a password from `setup()` instead.
+  If the project asks for a label that has no password, they stop and say what
+  to change.
+- **BREAKING** A file or value that you decrypt and encrypt again keeps its label
+  and the password that opened it. Earlier versions could switch to a password
+  from `setup()` without a message, and lock out others who use the project's.
+  **If you have both kinds of passwords, check that files you encrypted again
+  still open with the project's.**
+- **BREAKING** When you choose a label, it selects the password of the identity
+  with that label, from `setup()` or else from the project.
+- **BREAKING** `:VaultRekey` on a read-only file needs `:VaultRekey!`, and saving
+  an Edit of one needs `:w!`. Rekey also stops if the file changed on disk since
+  it was read.
+- **BREAKING** `--vault-id` together with `--vault-password-file` is an error, as
+  are other arguments given twice and quotes that are not closed.
+- **BREAKING** Whitespace around a typed password is ignored, as in
+  `ansible-vault`. A vault that you encrypted by typing a password with leading or
+  trailing spaces now opens only through a password script that prints them.
+- **BREAKING** An `ANSIBLE_*` variable that is set but empty switches off the
+  setting in `ansible.cfg`, as in Ansible.
+- **BREAKING** Password scripts get no standard input, so they cannot ask
+  questions in Neovim's terminal. They have 30 seconds to finish, including any
+  process they leave behind that still holds their standard output.
+- **BREAKING** An `ansible.cfg` that Ansible itself would reject stops the
+  operation and names the line.
+- **BREAKING** After `:VaultDecrypt`, `:w ++ff=…`, `++enc=…` and `++bin` are
+  refused. Set `'fileformat'` or `'fileencoding'` instead.
+- **BREAKING** `[range]VaultEncrypt` refuses YAML that it cannot keep correct:
+  explicit keys (`? key`), document markers and values inside multiline `[…]` or
+  `{…}`.
+
+### Features
+
+- `:VaultRekey` accepts a typed password: `--new-vault-id prod@prompt`. It is
+  asked for twice.
+- Several inline values can be open in Edit at the same time, also with the same
+  key. Meanwhile the source file can be edited, saved and renamed.
+- `:VaultCreate %:h/new.yml` creates a file next to the current one.
+- `:checkhealth ansible-vault` reports on the file you came from: which
+  credentials apply to it, whether each can be read, and what a new encryption
+  would use.
+- Completion handles quoted paths, escaped spaces and command modifiers, and
+  never changes the arguments after the cursor.
+- The help is rewritten and opens with `:help ansible-vault`. It has a section
+  about using the plugin in projects you do not trust, and one that lists error
+  messages with what to do about them.
+- `DESIGN.md` says what stays compatible from v1.0.0 on.
+
+### Bug Fixes
+
+- `:w` after `:VaultEncrypt` no longer overwrites changes that another program
+  made to the file. It could do so if an earlier `:w` had been refused.
+- An inline value without a label no longer gets the label that the whole file
+  had, on Encrypt or on Rekey.
+- With `vault_id_match`, a typed password or password file opens a vault with
+  another label than `encrypt_vault_id` in `setup()`. Only Edit could do that.
+- `:VaultDecrypt` stops at the first password that opens the vault, so it does not
+  run the remaining password scripts.
+- `:VaultEdit` on a whole file can be saved when `'hidden'` is off.
+- `:VaultDecrypt` on a value writes strings that YAML reads back unchanged, with
+  quotes where they are needed. Multiline values stay readable
+  blocks, also with Unicode text, tabs or a blank line below them. A trailing
+  comment is kept.
+- Empty strings (`key: ""`) can be encrypted, edited and rekeyed.
+- Files with a BOM or in another encoding are encrypted byte for byte, or refused
+  before you type a password. Saving after `:VaultDecrypt` keeps the encoding.
+- `:w` after `:VaultDecrypt` no longer asks for `!` when the file was only
+  touched, got other permissions or was replaced by an identical one.
+- `:w {file}`, `:saveas` and `:file` after `:VaultDecrypt` choose the same file as
+  in any other buffer, also after `:cd`.
+- The swap file and persistent undo come back once a file with an encrypted value
+  has been saved and read again.
+- A timeout is reported even if a password script leaves a process running. A
+  second Decrypt or Rekey is refused while a password script runs, so you are not
+  asked twice.
+- Messages show the full path of the password file or script that failed. They
+  used to say `<redacted>`.
+- A password file that is itself encrypted can be opened with an identity of the
+  project.
+- An `ansible.cfg` that cannot be read is skipped with a warning, as in Ansible.
+- Files whose name is close to the length limit can be saved.
+- `:q` and `:qa` close a View without a complaint about changes.
+
 ## [0.4.0](https://github.com/eyebrowkang/ansible-vault.nvim/releases/tag/v0.4.0) - 2026-12-24
 
 This release follows a full security and data-safety review of the plugin.
