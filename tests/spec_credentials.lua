@@ -1235,10 +1235,11 @@ return function(H, tests)
     end
   end
 
-  tests["ansible.cfg is discovered upward and its relative paths resolve against it"] = function()
+  tests["a symlinked ansible.cfg is discovered upward and its relative paths resolve against it"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
-    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
+    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" }, "inner.cfg")
+    assert(vim.uv.fs_symlink("inner.cfg", root .. "/ansible.cfg"))
     local cfg = require("ansible-vault.ansible_cfg")
     cfg.clear_cache()
     local resolved = cfg.resolve(root .. "/group_vars/prod/vault.yml")
