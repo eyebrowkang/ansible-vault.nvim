@@ -2681,6 +2681,30 @@ end
     yes(vim.bo[whole].modified)
   end
 
+  ---Kept only for the inline Edit, the whole file has to go when that one goes.
+  for _, how in ipairs({ "quit", "bwipeout!", "edit!" }) do
+    tests["an unchanged whole Edit does not outlive an inline Edit ended with :" .. how] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local input = table.concat(H.inline("nested"), "\n") .. "\n"
+      local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope(input))
+      vim.cmd("split")
+      local whole = H.open_scratch("VaultEdit", source)
+      local whole_win = vim.api.nvim_get_current_win()
+      H.open_scratch("VaultEdit", whole)
+      vim.api.nvim_win_close(whole_win, false)
+      vim.wait(50, function()
+        return false
+      end, 10)
+      yes(vim.api.nvim_buf_is_valid(whole), "precondition: the value could still be saved")
+
+      vim.cmd("silent " .. how)
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(whole)
+      end, "nothing may keep the decrypted file once no window shows it")
+    end
+  end
+
   tests["Create accepts a path whose buffer was closed with :bdelete"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

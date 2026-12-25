@@ -852,31 +852,51 @@ local function watch_quit(session)
   )
 end
 
----Discard an unchanged session once its last window is closed.
+---Discard an unchanged session that no window shows.
 ---
 ---Otherwise the decrypted content would stay loaded in a buffer nothing lists.
+---@param session AnsibleVaultEditSession
+local function discard_unused(session)
+  local buf = session.buf
+  if
+    buffer.is_valid(buf)
+    and vim.api.nvim_buf_get_name(buf) == session.write_name
+    and #windows_showing(buf) == 0
+    and disposable(buf)
+  then
+    discard_buffer(buf)
+  end
+end
+
+---Discard an unchanged session once its last window is closed.
+---
 ---Scheduled because the window is still there when `WinClosed` runs, and because
 ---a finishing `:wq` has to dispose of the buffer its own way first.
 ---@param session AnsibleVaultEditSession
 local function watch_close(session)
-  local buf = session.buf
   table.insert(
     session.autocmds,
     vim.api.nvim_create_autocmd("WinClosed", {
-      buffer = buf,
+      buffer = session.buf,
       desc = "Discard an unchanged vault buffer with its last window",
       callback = vim.schedule_wrap(function()
-        if
-          buffer.is_valid(buf)
-          and vim.api.nvim_buf_get_name(buf) == session.write_name
-          and #windows_showing(buf) == 0
-          and disposable(buf)
-        then
-          discard_buffer(buf)
-        end
+        discard_unused(session)
       end),
     })
   )
+end
+
+---Let go of the source of an inline session that is over.
+---@param session AnsibleVaultEditSession
+local function release_source(session)
+  untrack_block(session)
+  -- A whole-file Edit may have been kept only so that this value could be saved.
+  vim.schedule(function()
+    local outer = plaintext.get(session.source_buf)
+    if outer then
+      discard_unused(outer)
+    end
+  end)
 end
 
 ---Whether a session is editing this very block, rather than a copy of it.
@@ -1029,7 +1049,7 @@ end
 local function open_session(session, win, split, start_row)
   session.write = write_session
   session.on_write_success = finish_successful_write
-  session.on_release = untrack_block
+  session.on_release = start_row and release_source or nil
   local secured = plaintext.manage(session)
   if secured and session.filetype then
     -- Only now that 'buftype' says this is not an ordinary file. Neovim decides
