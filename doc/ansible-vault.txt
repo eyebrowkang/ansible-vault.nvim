@@ -1,5 +1,5 @@
 *ansible-vault.nvim*  Ansible Vault files and inline !vault values in Neovim.
-
+                                                               *ansible-vault*
 Author: eyebrowkang
 License: MIT
 
@@ -847,6 +847,20 @@ Unexpected password prompt or wrong source ~
     Check "Credential source" and "Encryption vault ID" in the health
     report. Review `ask_vault_pass` and its environment override, even if
     you supplied a file. See |ansible-vault-passwords|.
+
+"Decryption failed" or "no vault secrets were found" ~
+    No password that was tried opens this vault. Check in this order.
+
+    1. Look at the label at the end of the vault's header. It tells you
+       which password you need. Without one it is the default identity.
+    2. Run `:VaultView --ask-vault-password` and type that password. If
+       this fails too, the password is wrong or the vault is damaged.
+    3. If it works, check "Credential source" and the vault IDs in the
+       health report. It does not verify the passwords in those files.
+    4. Look for `vault_id_match` in `ansible.cfg` and
+       $ANSIBLE_VAULT_ID_MATCH. Any nonempty value turns strict matching
+       on, even `False`. Give the source the label of the vault, or
+       remove the setting.
 
 "Cannot pass the vault password without writing it to disk" ~
     Check that your Neovim runtime directory is writable and owned by

@@ -15,6 +15,12 @@ return function(H, tests)
 
   --- Public surface ---------------------------------------------------------
 
+  tests[":help ansible-vault opens the first page"] = function()
+    vim.cmd("silent help ansible-vault")
+    eq(vim.fn.expand("%:t"), "ansible-vault.txt")
+    yes(vim.fn.line(".") < 10, vim.api.nvim_get_current_line())
+  end
+
   tests["public surface is setup only and six commands exist without setup"] = function()
     local script = H.temp_dir() .. "/public.lua"
     H.write_file(
