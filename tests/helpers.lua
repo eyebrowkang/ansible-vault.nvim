@@ -324,6 +324,7 @@ function H.run(test)
     "undofile",
     "swapfile",
     "backup",
+    "backupskip",
     "writebackup",
     "autowrite",
     "autowriteall",

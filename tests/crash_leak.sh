@@ -325,11 +325,23 @@ scan_atomic_siblings "inline Edit atomic siblings" "$SECRET" "$WORK"
 # 8. The explicit decrypt-and-save path. The target file is SUPPOSED to hold the
 #    plaintext afterwards; everything else still must not.
 run_scenario "explicit Decrypt then save" '
+vim.o.backupskip = ""
+vim.fn.writefile({ "before" }, WORK .. "/ordinary.yml")
+vim.cmd("silent edit " .. WORK .. "/ordinary.yml")
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "after" })
+vim.cmd("silent write")
+assert(vim.fn.readfile(vim.o.backupdir .. "/ordinary.yml~")[1] == "before", "ordinary save made no backup")
+
 vim.cmd("silent edit " .. WORK .. "/vault.yml")
 local buf = vim.api.nvim_get_current_buf()
 vim.cmd("VaultDecrypt")
 assert(wait_for(function() return holds_secret(buf) end), "decrypt never finished")
 vim.cmd("silent write")
+-- Only the second save has plaintext to back up.
+assert(vim.fn.readfile(WORK .. "/vault.yml")[1]:find(SECRET, 1, true), "first save did not write plaintext")
+vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "saved: twice" })
+vim.cmd("silent write")
+assert(vim.fn.readfile(WORK .. "/vault.yml")[2] == "saved: twice", "second save did not reach disk")
 '
 expect_present "the file the user explicitly saved holds the plaintext, as asked" "$SECRET" "$WORK/vault.yml"
 

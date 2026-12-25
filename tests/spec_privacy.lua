@@ -63,6 +63,14 @@ return function(H, tests)
       local dirs = persistence_dirs()
       local fake = H.create_fake_vault()
       H.reset_config(fake)
+      -- Temporary files normally match 'backupskip'. Prove backups work here.
+      vim.o.backupskip = ""
+      vim.o.backup = true
+      H.new_file_buffer(dirs.base, "ordinary.yml", { "before" })
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "after" })
+      vim.cmd("silent write")
+      eq(H.read_file(dirs.backup .. "/ordinary.yml~"), "before\n", "precondition: an ordinary save made a backup")
+
       local input = scope == "whole" and H.envelope("api_key: " .. SECRET .. "\n") or H.inline(SECRET, "api_key:")
       local buf, path = H.new_file_buffer(dirs.base, "vault.yml", input)
       yes(vim.bo[buf].swapfile, "precondition: the ciphertext buffer starts with swap enabled")
@@ -84,8 +92,11 @@ return function(H, tests)
       vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "extra: line" })
       vim.cmd("silent! preserve")
       vim.cmd("silent write")
+      eq(H.read_file(path):find(SECRET, 1, true), 1 + #"api_key: ", "the first save put plaintext on disk")
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "saved: twice" })
+      vim.cmd("silent write")
+      eq(H.read_file(path), H.text(buf) .. "\n")
       assert_no_persisted_copy(dirs)
-      eq(H.read_file(path):find(SECRET, 1, true), 1 + #"api_key: ", "the file the user saved is the intended copy")
     end
   end
 
