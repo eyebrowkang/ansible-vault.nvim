@@ -216,8 +216,8 @@ require("ansible-vault").setup({
 | `vault_ids` | `label@source`、单独的 `source`，或它们的列表 | `nil` |
 | `encrypt_vault_id` | 用于加密的身份标签 | `nil`：见下文 |
 
-未设置 `encrypt_vault_id` 时，标签依次取自 Ansible 的 `vault_encrypt_identity`、
-Decrypt 之前的文件头，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，加密会
+未设置 `encrypt_vault_id` 时，标签依次取自 Decrypt 之前的文件头、Ansible 的
+`vault_encrypt_identity`，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，加密会
 报错。密码用带这个标签的身份的，先找 `setup()`，再找 Ansible 配置。项目要求的标签
 没有对应的密码时，加密会报错。详见 `:help ansible-vault-vault-id-label`。
 

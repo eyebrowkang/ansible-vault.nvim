@@ -727,8 +727,12 @@ Encrypt and Create take the label from the first of these that names one:
 
 1. `--encrypt-vault-id`
 2. `encrypt_vault_id` in `setup()`
-3. Ansible's `vault_encrypt_identity` / `ANSIBLE_VAULT_ENCRYPT_IDENTITY`
-4. the header the vault had before Decrypt
+3. the header the file had before Decrypt
+4. Ansible's `vault_encrypt_identity` / `ANSIBLE_VAULT_ENCRYPT_IDENTITY`
+
+A file that had no label, with a format 1.1 header, goes on to number 4. So
+does an inline value, because Decrypt does not remember its label. When the
+new label is not the one the file had, the message after Encrypt names it.
 
 The password is then that of the identity with this label, first in `setup()`,
 then in your Ansible configuration. This also holds when `setup()` has
@@ -740,7 +744,8 @@ label:
 - A label from `vault_encrypt_identity` is an error instead, unless you type
   the password. Configure a password for that label, or choose another one
   with `--encrypt-vault-id` or `encrypt_vault_id`.
-- A label from the old header is dropped if `setup()` only has `vault_ids`.
+- A label from the old header is dropped if `vault_encrypt_identity` names
+  another one, or if `setup()` has `vault_ids`.
 - Otherwise it is an error.
 
 If nothing names a label, a password file or typed password gets the default
@@ -753,7 +758,8 @@ A source given in the same command, with `--vault-id` or
 
 If several sources share the selected label, only the first is used. If it is
 a password file that is itself encrypted, the sources listed before it that do
-not prompt are used to open it.
+not prompt are used to open it. Encrypt and Create cannot use such a file from
+`setup()` or the command if only an identity of the project opens it.
 
 Edit does not make this choice. It keeps the existing label, or none if the
 vault has none, unless the command names one with `--encrypt-vault-id`.
@@ -995,8 +1001,8 @@ or the working directory used when no file directory is available. It checks
 Neovim, the executable, the selected config and the default credentials for
 that file. Command arguments are excluded.
 
-The report distinguishes the encryption label from additional credentials
-available for decryption. It checks password files and vault ID sources from
+The report names the label that encryption uses, and lists the credentials of
+your Ansible configuration after those of `setup()`. It checks password files and vault ID sources from
 setup, the environment and Ansible configuration for readability, file type
 and permissions. It does not run password scripts, prompt or verify passwords.
 

@@ -62,7 +62,9 @@ invariants, not preferences.
   the identity carrying the label, from `setup()` or else from the project,
   wherever the label came from. Only a label nobody carries may go on a source
   without one, and not when the project asked for it: a label on another password
-  locks out everyone who has the right one.
+  locks out everyone who has the right one. The label a file had comes before the
+  project's default for the same reason, and gives way only when no password is
+  left for it.
 - `ansible-vault` **never runs a password script**, and never reads the project's
   `ansible.cfg`. It hands its whole environment, typed passwords included, to
   any script it starts. The plugin runs the scripts first, reads the settings

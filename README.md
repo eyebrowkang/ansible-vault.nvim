@@ -244,9 +244,9 @@ These are the four available settings, all optional:
 | `vault_ids` | `label@source`, or `source` alone, or a list of them | `nil` |
 | `encrypt_vault_id` | Identity label to encrypt with | `nil`: see below |
 
-Without `encrypt_vault_id`, the label comes from Ansible's
-`vault_encrypt_identity`, from the header the file had before Decrypt, or from the
-only identity available. If none of these decides between several labels,
+Without `encrypt_vault_id`, the label comes from the header the file had before
+Decrypt, from Ansible's `vault_encrypt_identity`, or from the only identity
+available. If none of these decides between several labels,
 encryption is an error. The password is that of the identity with the label, first
 from `setup()`, then from your Ansible configuration. If the project asks for a
 label that has no password, encryption is an error. See
