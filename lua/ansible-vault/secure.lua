@@ -427,7 +427,8 @@ end
 function M.global_warnings()
   local warnings, info = {}, nil
 
-  if vim.o.shada ~= "" then
+  -- `nvim -i NONE` sets 'shadafile' and leaves 'shada' alone.
+  if vim.o.shada ~= "" and vim.o.shadafile ~= "NONE" then
     table.insert(
       warnings,
       "'shada' is enabled: text yanked, deleted or changed in a decrypted buffer is written to the shada file on exit"

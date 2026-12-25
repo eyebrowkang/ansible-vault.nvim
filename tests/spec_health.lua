@@ -182,11 +182,16 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
   end
 
   tests["checkhealth limits its all-clear to the options it checked"] = function()
-    local report = report_for("vim.cmd('set shada= nobackup nowritebackup noautowrite noautowriteall')")
-    for _, name in ipairs({ "shada", "backup", "patchmode", "writebackup", "autowrite", "autowriteall" }) do
-      yes(report:find("'" .. name .. "'", 1, true), report)
+    -- `nvim -i NONE` leaves 'shada' as it is.
+    for _, off in ipairs({ "shada=", "shadafile=NONE shada='100" }) do
+      local report =
+        report_for(('vim.cmd("set shadafile= %s nobackup nowritebackup noautowrite noautowriteall")'):format(off))
+      for _, name in ipairs({ "shada", "backup", "patchmode", "writebackup", "autowrite", "autowriteall" }) do
+        yes(report:find("'" .. name .. "'", 1, true), report)
+      end
+      eq(report:find("WARNING 'shada'", 1, true), nil, report)
+      eq(report:find("No global options", 1, true), nil, report)
     end
-    eq(report:find("No global options", 1, true), nil, report)
   end
 
   ---Replacing a password never yanks it, but the old one lands in a register too.
@@ -198,6 +203,8 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
         [[
 vim.opt.runtimepath:prepend(%q)
 vim.o.shada = "'100,<50"
+-- `nvim -l` turns it off, unlike a normal start.
+vim.o.shadafile = ''
 vim.cmd('checkhealth ansible-vault')
 assert(vim.wait(10000, function()
   return vim.bo.filetype == 'checkhealth'
