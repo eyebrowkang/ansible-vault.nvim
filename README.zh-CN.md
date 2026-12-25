@@ -216,9 +216,10 @@ require("ansible-vault").setup({
 | `vault_ids` | `label@source`、单独的 `source`，或它们的列表 | `nil` |
 | `encrypt_vault_id` | 用于加密的身份标签 | `nil`：见下文 |
 
-未设置 `encrypt_vault_id` 时，标签可以来自原有的文件头、Ansible 的
-`vault_encrypt_identity`，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，
-加密会报错。详见 `:help ansible-vault-vault-id-label`。
+未设置 `encrypt_vault_id` 时，标签依次取自 Ansible 的 `vault_encrypt_identity`、
+Decrypt 之前的文件头，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，加密会
+报错。密码用带这个标签的身份的，先找 `setup()`，再找 Ansible 配置。项目要求的标签
+没有对应的密码时，加密会报错。详见 `:help ansible-vault-vault-id-label`。
 
 `encrypt_vault_id` 用于 Encrypt 和 Create，Rekey 使用 `--new-vault-password-file` 时
 也以它为标签。**Edit 沿用原来的密码和标签**，只有
@@ -250,11 +251,13 @@ require("ansible-vault").setup({
 通常的凭据优先级为：**命令参数 → `setup()` 密码文件 → `setup()` vault ID →
 Ansible 环境变量/配置 → 交互输入**。命令凭据替换本次操作所用的插件配置选择，
 不会修改 `setup()`。没有使用 `--ask-vault-password` 时，解密仍可能用到项目自己的
-Ansible 凭据；加密只用选定的凭据，它不可用时会停止，不写入任何内容。
+Ansible 凭据。加密时先确定标签，只用这个标签对应的密码（见上文 `encrypt_vault_id`
+的说明）；密码不可用时会停止，不写入任何内容。
 
 **提示输入的例外：** `--ask-vault-password` 要求交互输入。生效的
 `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` 也优先于密码文件和
-vault ID，包括命令行指定的凭据。如果希望改用文件，请关闭该设置。
+vault ID，包括命令行指定的凭据；但加密所用的标签已有对应的身份时，直接用它的密码。
+如果希望改用文件，请关闭该设置。
 
 `<Tab>` 会补全选项、路径、vault ID 的标签和 `@` 后的来源。补全标签时，当前文件
 或 inline block 的标签排在项目其他标签之前。在参数末尾或右引号前按 `<Tab>`，

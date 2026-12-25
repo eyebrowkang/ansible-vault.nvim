@@ -244,9 +244,12 @@ These are the four available settings, all optional:
 | `vault_ids` | `label@source`, or `source` alone, or a list of them | `nil` |
 | `encrypt_vault_id` | Identity label to encrypt with | `nil`: see below |
 
-Without `encrypt_vault_id`, the label can come from the file's existing header,
-from Ansible's `vault_encrypt_identity`, or from the only identity available. If
-none of these decides between several labels, encryption is an error. See
+Without `encrypt_vault_id`, the label comes from Ansible's
+`vault_encrypt_identity`, from the header the file had before Decrypt, or from the
+only identity available. If none of these decides between several labels,
+encryption is an error. The password is that of the identity with the label, first
+from `setup()`, then from your Ansible configuration. If the project asks for a
+label that has no password, encryption is an error. See
 `:help ansible-vault-vault-id-label`.
 
 `encrypt_vault_id` applies to Encrypt and Create, and labels a vault rekeyed with
@@ -283,13 +286,15 @@ Normal credential priority is **command arguments → `setup()` password files �
 `setup()` vault IDs → Ansible environment/configuration → interactive prompt**.
 Command credentials replace the plugin's configured selection for that operation;
 they do not change `setup()`. Without `--ask-vault-password`, decryption can still
-fall back to the project's own Ansible credentials. Encryption uses only the
-selected one, and stops without writing if it is unavailable.
+fall back to the project's own Ansible credentials. Encryption first chooses a label
+and uses only the password for it, as described under `encrypt_vault_id` above. It
+stops without writing if that password is unavailable.
 
 **Prompting exception:** `--ask-vault-password` requests interactive input.
 An effective `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` also takes
 priority over password files and vault IDs, even those supplied on the command
-line. Disable that setting if you want to use a file instead.
+line, except when encrypting with a label that has its own identity. Disable that
+setting if you want to use a file instead.
 
 `<Tab>` completes flags, paths and both halves of a vault ID. It offers the
 current vault or inline block's label first, then other project labels.

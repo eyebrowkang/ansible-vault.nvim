@@ -577,6 +577,8 @@ PROMPTING EXCEPTION
 files and vault IDs, INCLUDING command-line credentials. The environment
 variable `ANSIBLE_ASK_VAULT_PASS` overrides that config setting: a true
 value requests input; false or an empty value disables the config's request.
+With this setting, encryption still does not ask when an identity has the
+chosen label; see |ansible-vault-vault-id-label|.
 
                                          *ansible-vault-typed-passwords*
 TYPED PASSWORDS
@@ -603,7 +605,8 @@ still open the vault. A source that cannot be read is then skipped with a
 warning that names it. `--ask-vault-password` never falls back like this. A
 prompt that `ask_vault_pass` requests does, except in Edit.
 
-Encryption uses only the selected credential, a rekey only the new one, and a
+Encryption uses only the credential selected by its label, see
+|ansible-vault-vault-id-label|; a rekey uses only the new one, and a
 save from Edit the one that opened the vault. If that source cannot be read,
 the operation stops, names it, and writes nothing.
 
@@ -618,6 +621,12 @@ A script runs at most once in each operation, or twice in a Rekey that names
 it for both passwords. Decrypt, View and Rekey run the scripts of all
 identities that might open the vault. Edit stops at the first that opens it,
 and encryption runs only what it needs.
+
+A script whose name ends in `-client`, with or without an extension, is given
+`--vault-id {label}`, as in Ansible. For a script from `password_files` or
+`--vault-password-file` that is the label the vault has or will get, not
+Ansible's default label. If the script needs a fixed label, name it with a
+vault ID, for example `default@~/bin/pass-client`.
 
 Standard input is empty, so a script cannot ask you anything. It does not see
 passwords you type for other identities. See also |ansible-vault-trust|.
@@ -637,6 +646,9 @@ A relative path in `ansible.cfg` starts at the directory of that file.
 Anywhere else it starts at Neovim's working directory, not at the edited file
 or the project. For a Create or Edit buffer all paths are fixed when it opens,
 so a later `:cd` does not affect saving.
+
+A path in a vault ID cannot contain `;`, which Ansible does not accept there.
+This includes sources in `vault_identity_list`. Rename the file or directory.
 
 Ansible always expands variables in the path of a password file. So a file
 below a directory that is itself named like a variable that is set, such as
@@ -711,18 +723,33 @@ decrypt the result. An identity that is only used to decrypt can have one. To
 recover a vault that already has such a label, see
 |ansible-vault-troubleshooting|.
 
-For Encrypt and Create, `--encrypt-vault-id` overrides the setup value. If an
-identity in `vault_ids` or in your Ansible configuration has that label, its
-password is used, also when `setup()` has `password_files`. Otherwise the
-label is put on the password file. A source given in the same command is
-always the one that is used.
+Encrypt and Create take the label from the first of these that names one:
 
-Otherwise, the existing header label is reused when the selected credentials
-can supply it. Without either, Ansible's `vault_encrypt_identity` /
-`ANSIBLE_VAULT_ENCRYPT_IDENTITY` can supply the label, and a single available
-identity needs no choice. Several labels with none selected are an error.
-A typed password gets the label from `vault_encrypt_identity` too, if the
-project supplies no other credentials.
+1. `--encrypt-vault-id`
+2. `encrypt_vault_id` in `setup()`
+3. Ansible's `vault_encrypt_identity` / `ANSIBLE_VAULT_ENCRYPT_IDENTITY`
+4. the header the vault had before Decrypt
+
+The password is then that of the identity with this label, first in `setup()`,
+then in your Ansible configuration. This also holds when `setup()` has
+`password_files` or when `ask_vault_pass` is set. If no identity has the
+label:
+
+- A password file from `password_files`, or a password you type, gets it. For
+  a typed password, the question names the label.
+- A label from `vault_encrypt_identity` is an error instead, unless you type
+  the password. Configure a password for that label, or choose another one
+  with `--encrypt-vault-id` or `encrypt_vault_id`.
+- A label from the old header is dropped if `setup()` only has `vault_ids`.
+- Otherwise it is an error.
+
+If nothing names a label, a password file or typed password gets the default
+one, and a single available identity needs no choice. Several labels with none
+selected are an error.
+
+A source given in the same command, with `--vault-id` or
+`--vault-password-file`, is always the one that is used. Then
+`vault_encrypt_identity` only chooses between several such sources.
 
 If several sources share the selected label, only the first is used. If it is
 a password file that is itself encrypted, the sources listed before it that do
