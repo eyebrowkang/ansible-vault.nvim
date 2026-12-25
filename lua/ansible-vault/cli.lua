@@ -194,9 +194,12 @@ end
 ---@param identity string|nil The source that failed, when it is known
 ---@return string
 function M.load_error(identity)
-  local label = identity and ansible_cfg.split_vault_id(identity)
-  local source = label and label ~= "" and string.format(" for vault ID '%s'", label) or ""
-  return "Could not load a vault password" .. source .. ". Check the password file or script and retry"
+  local which = ""
+  if identity then
+    local label, source = ansible_cfg.split_vault_id(identity)
+    which = " from " .. source .. (label and label ~= "" and string.format(" (vault ID '%s')", label) or "")
+  end
+  return "Could not load a vault password" .. which .. ". Check the password file or script and retry"
 end
 
 ---Spawn `ansible-vault` and hand the result to `callback`.
@@ -305,11 +308,12 @@ end
 
 ---Turn one source into something `ansible-vault` can read by itself.
 ---
----Only a password script needs work. The child sees a config stripped of the
----project's credentials and has the passwords of the operation in its
----environment, and it would run the script with both. So the script is run here,
----once per operation even if it fails, with the project's own config, and a helper
----repeats its answer. Password files stay for Ansible to read.
+---A password file stays for Ansible to read, and is only checked here. A password
+---script is run here: the child sees a config stripped of the project's
+---credentials and has the passwords of the operation in its environment, and it
+---would run the script with both. A named pipe is read here, because it gives its
+---password once and an operation can start several children. Either happens once
+---per operation, even if it fails, and a helper repeats the answer.
 ---
 ---As in Ansible, only a password client receives the vault id, and only when
 ---there is one. Neither output stream is ever reported.
@@ -319,9 +323,11 @@ end
 function M.load_identity(identity, creds, callback)
   local helpers = creds.answers.helpers
   local label, source = ansible_cfg.split_vault_id(identity)
+  local stat = vim.uv.fs_stat(source)
+  local is_pipe = stat ~= nil and stat.type ~= "file" and stat.type ~= "directory"
   local is_script, is_client = credentials.is_password_script(source), is_password_client(source)
   -- Only a client can answer differently for another label.
-  local key = is_script and not is_client and source or identity
+  local key = (is_pipe or is_script and not is_client) and source or identity
   local function finish()
     callback(helpers[key] and (label or "") .. "@" .. helpers[key] or nil)
   end
@@ -329,12 +335,14 @@ function M.load_identity(identity, creds, callback)
   if helpers[key] ~= nil then
     return finish()
   end
-  if not is_script then
-    return callback(identity)
+  if not is_pipe and not is_script then
+    -- Ansible expands a path once more, and could find another file.
+    local readable = fs.expand(source) == source and vim.trim(fs.read_file(source) or "") ~= ""
+    return callback(readable and identity or nil)
   end
 
-  local argv = { source }
-  if label and label ~= "" and is_client then
+  local argv = is_pipe and { "cat", source } or { source }
+  if label and label ~= "" and is_script and is_client then
     vim.list_extend(argv, { "--vault-id", label })
   end
   local ok = pcall(
@@ -342,8 +350,13 @@ function M.load_identity(identity, creds, callback)
     argv,
     { cwd = creds.cwd, env = ansible_cfg.config_env(creds.plan.cfg), timeout = timeout() },
     vim.schedule_wrap(function(completed)
-      local succeeded = completed.code == 0 and completed.signal == 0
-      helpers[key] = succeeded and credentials.store_password(creds.answers, completed.stdout) or false
+      local succeeded, password = completed.code == 0 and completed.signal == 0, completed.stdout or ""
+      if is_pipe then
+        -- As Ansible reads a file, except that it would decrypt an encrypted one.
+        password = vim.trim(password)
+        succeeded = succeeded and not vim.startswith(password, "$ANSIBLE_VAULT;")
+      end
+      helpers[key] = succeeded and credentials.store_password(creds.answers, password) or false
       finish()
     end)
   )

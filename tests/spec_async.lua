@@ -3162,9 +3162,8 @@ end
     local fake = H.create_fake_vault()
     local dir = H.temp_dir() .. "/$HOME"
     vim.fn.mkdir(dir)
-    H.write_file(dir .. "/pass", "secret\n")
     vim.uv.fs_symlink(fake.path, dir .. "/tool")
-    H.reset_config(fake, { ansible_vault_path = "./tool", password_files = "./pass" })
+    H.reset_config(fake, { ansible_vault_path = "./tool" })
     -- :cd would expand the name; this is like starting Neovim there.
     assert(vim.uv.chdir(dir))
     local scratch = H.open_scratch("VaultCreate new.yml")
@@ -3309,19 +3308,21 @@ end
     eq(H.text(source):match("^%$ANSIBLE_VAULT;"), "$ANSIBLE_VAULT;")
   end
 
-  tests["Edit can save when the password comes from a named pipe"] = function()
+  ---A pipe gives its password once, to whoever reads it first.
+  tests["Edit reads a password from a named pipe once to open and once to save"] = function()
     local fake = H.create_fake_vault()
     local fifo = fake.dir .. "/pass.pipe"
     assert(vim.fn.system({ "mkfifo", fifo }) == "" or vim.fn.filereadable(fifo) == 1 or vim.uv.fs_stat(fifo))
     local writer = vim.system({
       "sh",
       "-c",
-      "while true; do printf '%s\\n' secret > \"$1\"; sleep 0.05; done",
+      "for _ in open save; do printf '%s\\n' secret > \"$1\"; sleep 0.1; done",
       "sh",
       fifo,
     })
     local ok, err = pcall(function()
       H.reset_config(fake, { password_files = fifo })
+      cli.timeout_ms = 1500
       local source, path = H.new_file_buffer(fake.dir, "vault.yml", H.envelope("before"))
       local scratch = H.open_scratch("VaultEdit", source)
       vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "after" })

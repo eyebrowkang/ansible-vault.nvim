@@ -169,9 +169,6 @@ end
 ---them, so `:VaultEdit --vault-id prod@~/.pass` uses exactly that identity. The
 ---`false` sentinel is what `config.effective` reads as "explicitly unset", which a
 ---`nil` could not express through `tbl_deep_extend`.
----
----A path is made absolute here rather than when it is used: `:VaultEdit` and
----`:VaultCreate` use it again at every save, and `:cd` may have come between.
 ---@param text string
 ---@param command table
 ---@return table|nil parsed, string|nil err
@@ -204,12 +201,6 @@ local function parse_operation_options(text, command)
         index = index + 2
       else
         index = index + 1
-      end
-
-      if flag.complete == "file" then
-        value = credentials.expand_path(value)
-      elseif flag.complete == "vault_id" then
-        value = credentials.expand_vault_id(value)
       end
 
       seen[flag.key] = true

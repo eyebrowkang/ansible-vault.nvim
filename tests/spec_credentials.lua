@@ -1327,6 +1327,35 @@ return function(H, tests)
     end
   end
 
+  for _, command in ipairs({ "VaultEncrypt", "VaultDecrypt", "VaultEdit" }) do
+    tests[command .. " names the password source it cannot read"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      vim.env.AVN_TEST_DIR = "other"
+      local empty = H.make_password_file(fake.dir, "", "empty")
+      -- Ansible would expand the name of the directory and read another file.
+      local expandable = fake.dir .. "/$AVN_TEST_DIR"
+      for _, dir in ipairs({ expandable, fake.dir .. "/other" }) do
+        vim.fn.mkdir(dir)
+        H.write_file(dir .. "/pass", "secret\n")
+      end
+      -- :cd would expand the name; this is like starting Neovim there.
+      assert(vim.uv.chdir(expandable))
+      local content = command == "VaultEncrypt" and { "plain: value" } or H.envelope("plain: value")
+      local buf = H.new_file_buffer(fake.dir, "vault.yml", content)
+      for argument, path in pairs({
+        ["prod@/no/such-file"] = "/no/such-file",
+        ["prod@" .. vim.fn.fnameescape(empty)] = empty,
+        ["prod@pass"] = expandable .. "/pass",
+      }) do
+        H.command_fails(command .. " --vault-id " .. argument)
+        yes(H.notification_contains(path .. " (vault ID 'prod')"), H.notification_text())
+        eq(H.lines(buf), content)
+      end
+      eq(H.calls(fake), 0)
+    end
+  end
+
   ---Set but empty still outranks the file, as `ansible-config dump` shows.
   tests["an empty ANSIBLE_* variable switches the ansible.cfg setting off"] = function()
     local fake = H.create_fake_vault()

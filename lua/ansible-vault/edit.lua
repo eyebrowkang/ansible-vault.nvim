@@ -478,10 +478,9 @@ local function write_session(session, path, bang)
       return
     end
 
-    -- Ansible reads a password file once to check it and once to encrypt. A named
-    -- pipe has nothing to compare, and a helper repeats the same answer.
-    local stat = vim.uv.fs_stat(source)
-    if creds.loaded[last] == creds.identities[#creds.identities] and (not stat or stat.type == "file") then
+    -- Ansible reads a password file once to check it and once to encrypt. A helper
+    -- repeats the same answer.
+    if creds.loaded[last] == creds.identities[#creds.identities] then
       password_file, signature = source, fs.signature(source)
       if not signature then
         settle(false, "cannot read the vault password file; check the file and retry")
