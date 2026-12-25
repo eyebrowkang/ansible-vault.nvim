@@ -352,8 +352,11 @@ function M.global_warnings()
     table.insert(warnings, "'backup' is enabled: writes outside this plugin keep a plaintext copy alongside the file")
   end
 
-  if vim.o.writebackup and vim.o.backupcopy:match("yes") then
-    table.insert(warnings, "'writebackup' with 'backupcopy=yes' writes a plaintext copy during unmanaged writes")
+  if vim.o.writebackup then
+    table.insert(
+      warnings,
+      "'writebackup' is enabled: writes outside this plugin can leave a temporary plaintext backup"
+    )
   end
 
   local autowrite = M.autowrite_option()

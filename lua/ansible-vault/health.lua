@@ -1,8 +1,8 @@
 ---`:checkhealth ansible-vault`.
 ---
 ---Answers exactly four questions: can this Neovim run the plugin, can it run
----`ansible-vault`, which credential would an operation actually use, and is
----anything in the global configuration able to keep a copy of decrypted content.
+---`ansible-vault`, which credentials would an operation use, and which
+---of the checked global options can keep a copy of decrypted content.
 ---
 ---Everything is read through the same code the operations use, so the report
 ---cannot describe a credential source that is not the one in effect. Nothing here
@@ -138,7 +138,7 @@ function M.check()
   -- Global options the plugin deliberately leaves alone.
   local warnings = secure.global_warnings()
   if #warnings == 0 then
-    health.ok("No global options that could persist decrypted content are enabled")
+    health.ok("'shada' is empty and 'backup', 'writebackup', 'autowrite' and 'autowriteall' are off")
   else
     for _, warning in ipairs(warnings) do
       health.warn(warning)
