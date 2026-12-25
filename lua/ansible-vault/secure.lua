@@ -53,6 +53,23 @@ function M.refresh_name(buf)
   vim.bo[buf].buftype = buftype
 end
 
+-- For every protected buffer: one whose reload failed has no session any more, but
+-- the next `:edit!` still reads by its name. Not for 'autochdir', whose event comes
+-- while Neovim is still changing directories. It always goes to the directory of the
+-- current file, where a short name is right.
+vim.api.nvim_create_autocmd("DirChanged", {
+  pattern = { "global", "tabpage", "window" },
+  group = vim.api.nvim_create_augroup("ansible_vault_directory", { clear = true }),
+  desc = "Keep the short names of decrypted buffers right, as Neovim does for ordinary ones",
+  callback = function()
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.b[buf][SAVED_OPTS] and vim.bo[buf].buftype == "acwrite" then
+        M.refresh_name(buf)
+      end
+    end
+  end,
+})
+
 ---Disable every buffer-local option that can persist buffer contents to disk.
 ---
 ---Must be called before decrypted content is written into the buffer. Safe to

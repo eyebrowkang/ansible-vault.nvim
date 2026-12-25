@@ -586,6 +586,31 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  tests["a reload that failed can be repeated after :cd and reads the same file"] = function()
+    H.reset_config(H.create_fake_vault())
+    local dir, other = H.temp_dir(), H.temp_dir()
+    H.write_file(dir .. "/vault.yml", table.concat(H.envelope("plain: old\n"), "\n") .. "\n")
+    H.write_file(other .. "/vault.yml", "other: file\n")
+    local buf, path = H.open_file_relative(dir, "vault.yml")
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: old"
+    end)
+    -- A directory in its place makes the read fail for root as well.
+    assert(vim.uv.fs_rename(path, path .. ".away"))
+    vim.fn.mkdir(path)
+    pcall(vim.cmd, "silent! edit!")
+    eq(vim.bo[buf].buftype, "acwrite", "precondition: the read failed")
+    vim.cmd("cd " .. vim.fn.fnameescape(other))
+    vim.fn.delete(path, "d")
+    assert(vim.uv.fs_rename(path .. ".away", path))
+
+    vim.cmd("silent edit!")
+    yes(H.encrypted(buf), H.text(buf))
+    vim.cmd("silent write")
+    eq(H.read_file(other .. "/vault.yml"), "other: file\n")
+  end
+
   tests["a decrypted buffer is saved only under the name it has now"] = function()
     H.reset_config(H.create_fake_vault())
     local dir = H.temp_dir()

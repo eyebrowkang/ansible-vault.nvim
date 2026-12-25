@@ -319,7 +319,7 @@ end
 ---For a write to the buffer's own file, `event.file` is always the buffer's short
 ---name, however the user spelled that file. A directory change would leave an
 ---`acwrite` buffer with the old short name, which means another file by then;
----`refresh_name` below keeps the two apart. After `:noautocmd cd` it cannot, and
+---`secure.refresh_name` keeps the two apart. After `:noautocmd cd` it cannot, and
 ---then the full name is the safe reading: no plaintext copy nobody asked for.
 ---@param buf integer
 ---@param path string
@@ -334,21 +334,6 @@ local function plaintext_target(buf, path)
   -- needs to adopt the name itself because its handler owns the write.
   return absolute_path(path), name == ""
 end
-
--- Not for 'autochdir', whose event comes while Neovim is still changing directories.
--- It always goes to the directory of the current file, where a short name is right.
-vim.api.nvim_create_autocmd("DirChanged", {
-  pattern = { "global", "tabpage", "window" },
-  group = vim.api.nvim_create_augroup("ansible_vault_directory", { clear = true }),
-  desc = "Keep the short names of decrypted buffers right, as Neovim does for ordinary ones",
-  callback = function()
-    for buf, session in pairs(sessions) do
-      if session.kind == "plaintext" then
-        secure.refresh_name(buf)
-      end
-    end
-  end,
-})
 
 ---Tell the rest of the editor that this buffer was written.
 ---
