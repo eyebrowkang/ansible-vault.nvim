@@ -1383,6 +1383,26 @@ for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "inline Vault
   end)
 end
 
+---Ansible quotes input that is not a vault in its error.
+for _, command in ipairs({ "VaultDecrypt", "VaultView" }) do
+  check(command .. " does not report plaintext that arrives while a password script runs", function()
+    local dir = temp_dir()
+    local script = dir .. "/script"
+    write_file(script, "#!/bin/sh\nsleep 0.3\necho secret\n")
+    vim.fn.setfperm(script, "rwx------")
+    reset({ password_files = script })
+    local windows = #vim.api.nvim_list_wins()
+    local buf = open_file(make_vault_file(dir, "vault.yml", "keep: 1\n", nil, password_file(dir, "pass", "secret")))
+    vim.cmd(command)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "db_password: hunter2" })
+    wait_until(function()
+      return #notifications > 0 or #vim.api.nvim_list_wins() > windows
+    end)
+    assert_true(not vim.inspect(notifications):find("hunter2", 1, true), vim.inspect(notifications))
+    assert_eq(lines(0), { command == "VaultView" and "keep: 1" or "db_password: hunter2" })
+  end)
+end
+
 ---Whoever could open the file before still can. Only without a label, or when no
 ---password is left for it, does the project's default decide.
 for name, case in pairs({

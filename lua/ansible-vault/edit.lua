@@ -1411,7 +1411,9 @@ function M.edit_file(source, opts)
 
   local win = vim.api.nvim_get_current_win()
   local filetype = vim.bo[source].filetype
-  local tick = buffer.changedtick(source)
+  -- Taken before any question: a timer can put plaintext in the buffer during one,
+  -- and Ansible quotes what it cannot decrypt in its error.
+  local tick, content = buffer.changedtick(source), buffer.content(source)
   local context = buffer.capture_context(source)
 
   opts = edit_options(opts, context)
@@ -1430,7 +1432,7 @@ function M.edit_file(source, opts)
       return
     end
 
-    decrypt_edit(source, buffer.content(source), opts, context, creds, function(success, output)
+    decrypt_edit(source, content, opts, context, creds, function(success, output)
       if not success then
         vim.notify("Decryption failed: " .. output, vim.log.levels.ERROR)
         return

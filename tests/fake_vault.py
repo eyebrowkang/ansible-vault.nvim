@@ -73,6 +73,10 @@ def envelope(value, secret, label="default", nonce=0):
 
 
 def decode(data, secrets):
+    # Ansible quotes such input in its error, so a test can see it leak.
+    if b"$ANSIBLE_VAULT;" not in data:
+        sys.stderr.write("Input is not vault encrypted data. Origin: <stdin> %r\n" % data)
+        sys.exit(1)
     lines = data.decode().splitlines()
     start = next(i for i, line in enumerate(lines) if line.strip().startswith("$ANSIBLE_VAULT;"))
     payload = json.loads(bytes.fromhex("".join(line.strip() for line in lines[start + 1:])).decode())

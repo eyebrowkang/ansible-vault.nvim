@@ -78,6 +78,9 @@ function M.decrypt(target, opts)
     return
   end
   local context = buffer.capture_context(target)
+  -- Before any script or question: by the time either is done the buffer can hold
+  -- plaintext, and Ansible quotes what it cannot decrypt in its error.
+  local tick, content = buffer.changedtick(target), buffer.content(target)
 
   op.credentials(function(creds)
     if not creds then
@@ -88,9 +91,7 @@ function M.decrypt(target, opts)
       return
     end
 
-    local tick = buffer.changedtick(target)
-
-    cli.run("decrypt", buffer.content(target), creds.args, function(success, output)
+    cli.run("decrypt", content, creds.args, function(success, output)
       buffer.finish_operation(target, operation)
 
       if not success then
@@ -112,6 +113,8 @@ end
 function M.view(target, opts)
   local filetype = vim.bo[target].filetype
   local context = buffer.capture_context(target)
+  -- Taken before any script or question, for the same reason as in `M.decrypt`.
+  local content = buffer.content(target)
 
   op.credentials(function(creds)
     if not creds then
@@ -122,7 +125,7 @@ function M.view(target, opts)
       return
     end
 
-    cli.run("decrypt", buffer.content(target), creds.args, function(success, output)
+    cli.run("decrypt", content, creds.args, function(success, output)
       if not success then
         vim.notify("View failed: " .. output, vim.log.levels.ERROR)
         return

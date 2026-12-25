@@ -1423,6 +1423,62 @@ return function(H, tests)
     end
   end
 
+  ---The content is settled before the password is, which can take as long as the user
+  ---does. What the buffer holds by then may be plaintext, and is not theirs to quote.
+  for _, command in ipairs({ "VaultDecrypt", "VaultView", "VaultEdit", "VaultRekey" }) do
+    for _, range in ipairs({ "", "1,3" }) do
+      for _, change in ipairs({ "typed", "reloaded", "closed", "typed during the question" }) do
+        tests[range .. command .. " works on the vault it was started on, not on text " .. change] = function()
+          local fake = H.create_fake_vault()
+          local script = fake.dir .. "/script"
+          H.write_file(script, "#!/bin/sh\nsleep 0.2\necho secret\n")
+          vim.fn.setfperm(script, "rwx------")
+          H.reset_config(fake, { password_files = script })
+          local content = range == "" and H.envelope("value\n") or H.inline("value")
+          local buf, path = H.new_file_buffer(fake.dir, "vault.yml", content)
+          local flags = command == "VaultRekey" and " --new-vault-id new@" .. script or ""
+
+          local function disturb()
+            if change == "closed" then
+              vim.cmd("bdelete!")
+            elseif change == "reloaded" then
+              H.write_file(path, "password: hunter2\n")
+              vim.cmd("edit!")
+            else
+              vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "password: hunter2" })
+            end
+          end
+          local asking = change == "typed during the question"
+          if asking then
+            flags = flags .. " --ask-vault-password"
+            H.patch(vim.fn, "inputsecret", function()
+              disturb()
+              return "secret"
+            end)
+          end
+
+          local windows = #vim.api.nvim_list_wins()
+          vim.cmd(range .. command .. flags)
+          if not asking then
+            disturb()
+          end
+          H.wait_until(function()
+            return H.notification_text() ~= "" or #vim.api.nvim_list_wins() > windows
+          end)
+          for _, leak in ipairs({ "hunter2", "not vault encrypted" }) do
+            no(H.notification_contains(leak), H.notification_text())
+          end
+          if change ~= "closed" then
+            eq(H.lines(buf), { "password: hunter2" })
+          end
+          if command == "VaultView" then
+            eq(H.lines(0), { "value" })
+          end
+        end
+      end
+    end
+  end
+
   --- What the child is actually given ------------------------------------
 
   tests["the plugin identity is put ahead of the ansible.cfg list, which is kept"] = function()
