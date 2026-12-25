@@ -199,6 +199,8 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       { 2, { "password: !!str", "  secret" } },
       { 3, { "password: &key !!str", "  # note", "  secret" } },
       { 3, { "password: !!str", "  &key", "  secret" } },
+      { 1, { "first", "second" }, "stops in the middle" },
+      { 2, { "---", "  first", "second" }, "stops in the middle" },
       { 2, { "password:", "  first", "  second" }, "stops in the middle" },
       { 2, { "-", "    first", "", "  second" }, "stops in the middle" },
       { 2, { "- password:", "      first", "    second" }, "stops in the middle" },
@@ -221,6 +223,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
     for _, case in ipairs({
+      { { "secret", "...", "---", "next" }, "!vault |", 1 },
       { { "vars: # group", "  other: keep", "", "  # note", "  password: secret" }, "  password: !vault |" },
       { { "vars: [", "  {x: ']', y: [a, b]}, # ]", "  don't", "]", "password: secret" }, "password: !vault |" },
       { { "note: |", "  {", "password: secret" }, "password: !vault |" },

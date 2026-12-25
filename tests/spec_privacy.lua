@@ -306,8 +306,7 @@ return function(H, tests)
       lines = { "a: 1", "api_key: " .. SECRET },
       edit = "normal! 2GA_edited",
       save = true,
-      -- A continuation line would be refused before the prompt.
-      cancel = "1VaultEncrypt",
+      cancel = true,
     },
   }) do
     tests["whole Encrypt leaves no plaintext for U or the undo file (" .. name .. ")"] = function()
@@ -340,8 +339,13 @@ return function(H, tests)
           asked = true
           return ""
         end)
-        vim.cmd(case.cancel)
+        -- The vault header and payload form one multiline plain scalar.
+        -- Give the cancelled Encrypt a complete value of its own.
+        local last = vim.api.nvim_buf_line_count(buf)
+        vim.api.nvim_buf_set_lines(buf, last, last, false, { "---", "key: value" })
+        vim.cmd("$VaultEncrypt")
         yes(asked, "precondition: the command got as far as the prompt")
+        vim.api.nvim_buf_set_lines(buf, last, -1, false, {})
       end
       local after = H.lines(buf)
       vim.cmd("silent write")

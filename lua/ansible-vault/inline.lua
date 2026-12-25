@@ -176,6 +176,9 @@ local function following_lines(buf, end_row)
   local width
   for row = end_row, vim.api.nvim_buf_line_count(buf) - 1 do
     local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+    if yaml.is_document_marker(line) then
+      break
+    end
     if line:find("%S") then
       return width, yaml.indent_width(line), line:find("^%s*#") ~= nil
     end

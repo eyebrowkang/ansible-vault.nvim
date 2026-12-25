@@ -506,6 +506,9 @@ function M.parse_plaintext(lines, last_eol, parent_indent)
   if parsed.indent:find("\t") or parsed.dash:find("\t") then
     return nil, "tabs in YAML indentation are not supported"
   end
+  -- A standalone value follows its parent's indentation. At the document
+  -- root even column zero can continue a plain scalar.
+  local base = (parsed.key_raw or parsed.dash ~= "") and scalar_base(parsed) or parent_indent or -1
   local block = literal(parsed.rest, false)
   if not block then
     if #lines ~= 1 then
@@ -519,15 +522,14 @@ function M.parse_plaintext(lines, last_eol, parent_indent)
     -- Anything below this line indented past the key belongs to this value:
     -- a nested mapping, a list, or a plain scalar continued on the next line.
     -- `vars:` with children under it is *not* an empty value to encrypt.
-    parsed.continues_at = (parent_indent or scalar_base(parsed)) + 1
+    parsed.continues_at = base + 1
     return parsed
   end
   if block.style ~= "|" then
     return nil, "folded YAML scalars are ambiguous; use a literal | scalar"
   end
-  -- A standalone indicator is relative to its parent, or column zero at
-  -- the document root. Its own indentation does not move the body.
-  local base = (parsed.key_raw or parsed.dash ~= "") and scalar_base(parsed) or parent_indent or 0
+  -- A literal body always needs at least one space, even at the root.
+  base = math.max(0, base)
   local width = block.indent and base + block.indent or nil
   if not width then
     -- Leading blank lines also set a lower bound on implicit indentation.
