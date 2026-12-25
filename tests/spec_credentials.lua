@@ -1028,6 +1028,7 @@ return function(H, tests)
     local helper, helper_dir = H.askpass_path()
     -- Installed helpers are cached, so the fail-closed path is only reached
     -- again once the script is gone.
+    vim.fn.mkdir(helper_dir, "p", 448)
     vim.fn.delete(helper)
     local stdpath = vim.fn.stdpath
     H.patch(vim.fn, "stdpath", function(what)

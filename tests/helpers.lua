@@ -25,13 +25,19 @@ end
 ---@param dir string
 ---@return string[]
 function H.files_under(dir)
-  local found = vim.fn.glob(dir .. "/**/*", true, true)
   local files = {}
-  for _, path in ipairs(found) do
-    if vim.fn.isdirectory(path) == 0 then
-      table.insert(files, path)
+  local function visit(parent)
+    local scan = assert(vim.uv.fs_scandir(parent))
+    for name, kind in vim.uv.fs_scandir_next, scan do
+      local path = parent .. "/" .. name
+      if kind == "directory" then
+        visit(path)
+      else
+        table.insert(files, path)
+      end
     end
   end
+  visit(dir)
   table.sort(files)
   return files
 end
@@ -43,8 +49,7 @@ end
 function H.grep_under(dir, needle)
   local hits = {}
   for _, path in ipairs(H.files_under(dir)) do
-    local ok, contents = pcall(H.read_file, path)
-    if ok and contents:find(needle, 1, true) then
+    if H.read_file(path):find(needle, 1, true) then
       table.insert(hits, path)
     end
   end

@@ -96,7 +96,7 @@ return function(H, tests)
       vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "saved: twice" })
       vim.cmd("silent write")
       eq(H.read_file(path), H.text(buf) .. "\n")
-      assert_no_persisted_copy(dirs)
+      eq(H.grep_under(dirs.base, SECRET), { path }, "only the file the user saved may hold plaintext")
     end
   end
 
@@ -1471,6 +1471,7 @@ return function(H, tests)
     local helper, helper_dir = H.askpass_path()
     -- The helper is cached once installed, so remove it: without this the patch
     -- below would be bypassed and the test would pass for the wrong reason.
+    vim.fn.mkdir(helper_dir, "p", 448)
     vim.fn.delete(helper)
     local stdpath = vim.fn.stdpath
     H.patch(vim.fn, "stdpath", function(what)

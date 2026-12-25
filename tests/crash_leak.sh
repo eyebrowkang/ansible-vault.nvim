@@ -22,7 +22,7 @@ VAULT_BIN="${ANSIBLE_VAULT_NVIM_REAL_BIN:-$ROOT/.venv/bin/ansible-vault}"
 SECRET="CANARY-9f2b41d7-PLAINTEXT"
 # What to search for. Freed memory that reaches a swap file is often partly
 # overwritten, so any piece of the secret counts, not only a whole one.
-SECRET_PIECES="CANARY-\\|9f2b41d7\\|-PLAINTEXT"
+SECRET_PIECES="CANARY-|9f2b41d7|-PLAINTEXT"
 PASSWORD="vaultsecret-6a1e"
 
 if [ ! -x "$VAULT_BIN" ]; then
@@ -41,26 +41,20 @@ status=0
 # Search a directory for a needle, reporting the files that matched.
 scan() {
   local label="$1" needle="$2" dir="$3"
-  if [ ! -d "$dir" ]; then
-    echo "    ok   $label: nothing was created"
-    return
-  fi
   local hits
-  hits="$(grep -rl -- "$needle" "$dir" 2>/dev/null)"
-  if [ -n "$hits" ]; then
+  if hits=$(LC_ALL=C grep -rEl -- "$needle" "$dir"); then
     echo "    LEAK $label:"
     echo "$hits" | sed 's/^/           /'
     status=1
+  elif [ "$?" -eq 1 ]; then
+    echo "    ok   $label: clean"
   else
-    echo "    ok   $label: clean ($(find "$dir" -type f 2>/dev/null | wc -l | tr -d ' ') files)"
+    echo "    FAIL could not scan $label in $dir"
+    status=1
   fi
 }
 
 # Assert a needle IS present, for the copies the user explicitly asked for.
-#
-# Both of these fail on a missing file rather than treating it as a clean pass:
-# a grep against a path that does not exist reports "no match" and would make
-# either check succeed for the wrong reason.
 expect_present() {
   local label="$1" needle="$2" file="$3"
   if [ ! -f "$file" ]; then
@@ -74,45 +68,15 @@ expect_present() {
   fi
 }
 
-expect_absent() {
-  local label="$1" needle="$2" file="$3"
+# Check the target exists and scan its whole directory, including hidden
+# staging files. The generated Lua contains the canary and stays outside it.
+expect_clean() {
+  local label="$1" file="$2"
   if [ ! -f "$file" ]; then
     echo "    FAIL $label: $file does not exist"
     status=1
-  elif grep -q -- "$needle" "$file" 2>/dev/null; then
-    echo "    FAIL $label: $file holds it"
-    status=1
-  else
-    echo "    ok   $label"
   fi
-}
-
-# `fs.atomic_write` stages ciphertext beside its target. A successful rename
-# removes that sibling, but inspect any survivor directly rather than relying
-# only on Neovim's configured state directories. The generated scenario itself
-# intentionally contains the canary, so scanning the entire work tree would
-# report the harness rather than a plugin leak.
-scan_atomic_siblings() {
-  local label="$1" needle="$2" dir="$3"
-  local count=0 leaked=0 file
-  while IFS= read -r -d '' file; do
-    count=$((count + 1))
-    if grep -q -- "$needle" "$file" 2>/dev/null; then
-      if [ "$leaked" -eq 0 ]; then
-        echo "    LEAK $label:"
-      fi
-      echo "           $file"
-      leaked=1
-    fi
-  done < <(find "$dir" -maxdepth 1 -type f -name '.*.ansible-vault.nvim.*' -print0 2>/dev/null)
-
-  if [ "$leaked" -ne 0 ]; then
-    status=1
-  elif [ "$count" -eq 0 ]; then
-    echo "    ok   $label: no atomic siblings remain"
-  else
-    echo "    ok   $label: $count ciphertext-only sibling(s)"
-  fi
+  scan "$label" "$SECRET_PIECES" "$WORK"
 }
 
 # Run one scenario: build a fresh state tree, run the given Lua until it prints
@@ -124,16 +88,17 @@ run_scenario() {
   # WORK stays global on purpose: the caller checks the scenario's own files
   # afterwards, and recomputing the path is how a check ends up grepping
   # something that was never there.
-  WORK="$BASE/$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_')"
-  STATE="$WORK/state"
-  mkdir -p "$STATE/swap" "$STATE/undo" "$STATE/backup" "$STATE/run" "$STATE/tmp"
+  local scenario="$BASE/$(printf '%s' "$name" | tr -c 'a-zA-Z0-9' '_')"
+  WORK="$scenario/files"
+  local STATE="$scenario/state"
+  mkdir -p "$WORK" "$STATE/swap" "$STATE/undo" "$STATE/backup" "$STATE/run" "$STATE/tmp"
 
   printf '%s\n' "$PASSWORD" > "$WORK/pass"
   chmod 600 "$WORK/pass"
   printf 'api_key: %s\n' "$SECRET" > "$WORK/vault.yml"
   "$VAULT_BIN" encrypt --vault-password-file "$WORK/pass" "$WORK/vault.yml" >/dev/null 2>&1
 
-  cat > "$WORK/scenario.lua" <<LUA
+  cat > "$scenario/scenario.lua" <<LUA
 vim.opt.runtimepath:prepend("$ROOT")
 vim.o.updatecount = 200
 vim.o.directory = "$STATE/swap//"
@@ -184,7 +149,7 @@ LUA
   (
     cd "$WORK" || exit 1
     XDG_RUNTIME_DIR="$STATE/run" TMPDIR="$STATE/tmp" \
-      nvim --headless -u NONE -l "$WORK/scenario.lua" > "$WORK/out" 2>&1 &
+      nvim --headless -u NONE -l "$scenario/scenario.lua" > "$scenario/out" 2>&1 &
     echo $! > "$WORK/pid"
     wait "$(cat "$WORK/pid")" 2>/dev/null
   ) &
@@ -193,13 +158,13 @@ LUA
   local pid=""
   for _ in $(seq 1 300); do
     [ -f "$WORK/pid" ] && pid="$(cat "$WORK/pid" 2>/dev/null)"
-    grep -q READY "$WORK/out" 2>/dev/null && break
+    grep -q READY "$scenario/out" 2>/dev/null && break
     sleep 0.1
   done
 
-  if ! grep -q READY "$WORK/out" 2>/dev/null; then
+  if ! grep -q READY "$scenario/out" 2>/dev/null; then
     echo "    FAIL the scenario never reached READY; output:"
-    sed 's/^/           /' "$WORK/out" 2>/dev/null
+    sed 's/^/           /' "$scenario/out" 2>/dev/null
     status=1
     [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
     wait "$runner" 2>/dev/null
@@ -231,7 +196,7 @@ vim.cmd("VaultDecrypt")
 assert(wait_for(function() return holds_secret(buf) end), "decrypt never finished")
 vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "extra: line" })
 '
-expect_absent "the vault file on disk is still ciphertext" "$SECRET" "$WORK/vault.yml"
+expect_clean "the vault file on disk is still ciphertext" "$WORK/vault.yml"
 
 # 2. A read-only View float. Nothing it shows may reach the disk, and it must not
 #    stage the plaintext in a temporary file to get it there.
@@ -242,7 +207,7 @@ assert(wait_for(function()
   return holds_secret(vim.api.nvim_get_current_buf())
 end), "view never opened")
 '
-expect_absent "View left the vault file alone" "$SECRET" "$WORK/vault.yml"
+expect_clean "View left the vault file alone" "$WORK/vault.yml"
 
 # 3. An Edit scratch with unsaved plaintext in it.
 run_scenario "Edit scratch with unsaved changes" '
@@ -254,13 +219,14 @@ local scratch = vim.api.nvim_get_current_buf()
 assert(holds_secret(scratch), "the scratch should hold the decrypted file")
 vim.api.nvim_buf_set_lines(scratch, -1, -1, false, { "more: " .. SECRET })
 '
-expect_absent "Edit left the vault file alone" "$SECRET" "$WORK/vault.yml"
+expect_clean "Edit left the vault file alone" "$WORK/vault.yml"
 
 # 4. A Create buffer that was never written.
 run_scenario "Create buffer never written" '
 vim.cmd("VaultCreate " .. WORK .. "/created.yml")
 vim.api.nvim_buf_set_lines(0, 0, -1, false, { "api_key: " .. SECRET })
 '
+scan "unsaved Create" "$SECRET_PIECES" "$WORK"
 
 # 5. A successful Create ends its plaintext session before the process dies. The
 #    target and any atomic sibling must contain ciphertext only.
@@ -273,8 +239,7 @@ vim.cmd("silent write")
 assert(wait_for(function() return not vim.api.nvim_buf_is_valid(scratch) end), "Create scratch was not disposed")
 assert(not holds_secret(vim.api.nvim_get_current_buf()), "Create returned plaintext instead of ciphertext")
 '
-expect_absent "Create wrote ciphertext, not the canary" "$SECRET" "$WORK/created.yml"
-scan_atomic_siblings "Create atomic siblings" "$SECRET" "$WORK"
+expect_clean "Create wrote ciphertext, not the canary" "$WORK/created.yml"
 
 # 6. Whole-file Edit must likewise remove its scratch after ciphertext reaches the
 #    original target.
@@ -291,8 +256,7 @@ assert(wait_for(function() return not vim.api.nvim_buf_is_valid(scratch) end), "
 assert(vim.api.nvim_get_current_buf() == source, "Edit did not return to its source")
 assert(not holds_secret(source), "Edit returned plaintext instead of ciphertext")
 '
-expect_absent "whole Edit wrote ciphertext, not the canary" "$SECRET" "$WORK/vault.yml"
-scan_atomic_siblings "whole Edit atomic siblings" "$SECRET" "$WORK"
+expect_clean "whole Edit wrote ciphertext, not the canary" "$WORK/vault.yml"
 
 # 7. Inline Edit writes ciphertext into the source buffer only, then disposes its
 #    scratch. The source is deliberately not written a second time: that remains
@@ -319,8 +283,7 @@ assert(wait_for(function() return not vim.api.nvim_buf_is_valid(scratch) end), "
 assert(vim.api.nvim_get_current_buf() == source, "inline Edit did not return to its source")
 assert(not holds_secret(source), "inline Edit left plaintext in the source")
 '
-expect_absent "inline Edit did not persist its unsaved source plaintext" "$SECRET" "$WORK/vars.yml"
-scan_atomic_siblings "inline Edit atomic siblings" "$SECRET" "$WORK"
+expect_clean "inline Edit did not persist its unsaved source plaintext" "$WORK/vars.yml"
 
 # 8. The explicit decrypt-and-save path. The target file is SUPPOSED to hold the
 #    plaintext afterwards; everything else still must not.
@@ -344,6 +307,8 @@ vim.cmd("silent write")
 assert(vim.fn.readfile(WORK .. "/vault.yml")[2] == "saved: twice", "second save did not reach disk")
 '
 expect_present "the file the user explicitly saved holds the plaintext, as asked" "$SECRET" "$WORK/vault.yml"
+mv "$WORK/vault.yml" "$BASE/intended.yml" || exit 1
+scan "other files beside the plaintext" "$SECRET_PIECES" "$WORK"
 
 # 9. Decrypt, re-encrypt, then save. Only ciphertext was ever asked for, so no
 #    copy of the plaintext may be left anywhere.
@@ -356,7 +321,7 @@ vim.cmd("VaultEncrypt")
 assert(wait_for(function() return not holds_secret(buf) end), "re-encrypt never finished")
 vim.cmd("silent write")
 '
-expect_absent "the re-encrypted file holds no plaintext" "$SECRET" "$WORK/vault.yml"
+expect_clean "the re-encrypted file holds no plaintext" "$WORK/vault.yml"
 
 # 10. Abandoning a decrypt by reloading the file. The only thing ever asked for
 #     was ciphertext, so no copy of the plaintext may survive — including in the
@@ -371,7 +336,7 @@ assert(not holds_secret(buf), "the reload should have replaced the plaintext")
 vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "6161" })
 vim.cmd("silent write")
 '
-expect_absent "the reloaded file holds no plaintext" "$SECRET" "$WORK/vault.yml"
+expect_clean "the reloaded file holds no plaintext" "$WORK/vault.yml"
 
 # 11. Encrypting a file that was plaintext, right after editing it. Its swap and
 #     undo files were the user's own until then; none of that text may outlive the
@@ -389,7 +354,7 @@ vim.cmd("VaultEncrypt")
 assert(wait_for(function() return not holds_secret(buf) end), "encrypt never finished")
 vim.cmd("silent write")
 '
-expect_absent "the encrypted file holds no plaintext" "$SECRET" "$WORK/plain.yml"
+expect_clean "the encrypted file holds no plaintext" "$WORK/plain.yml"
 
 # 12. Most of a decrypted file is deleted before it is encrypted again. The
 #     ciphertext then fits in a fraction of the memory the plaintext used.
@@ -406,7 +371,7 @@ assert(wait_for(function()
 end), "re-encrypt never finished")
 vim.cmd("silent write")
 '
-expect_absent "the shortened file holds no plaintext" "$SECRET" "$WORK/vault.yml"
+expect_clean "the shortened file holds no plaintext" "$WORK/vault.yml"
 
 # 13. Killed while a password script still runs. The plaintext on screen was asked
 #     to be encrypted, so nothing may put it on disk any more: not a write, and
@@ -426,7 +391,7 @@ for _, write in ipairs({ "write", "noautocmd write", "wall" }) do
 end
 assert(holds_secret(0), "the encryption must still be waiting")
 '
-  expect_absent "no write saved the plaintext meanwhile" "$SECRET" "$WORK/plain.yml"
+  expect_clean "no write saved the plaintext meanwhile" "$WORK/plain.yml"
 done
 
 # 14. An interactive password must not be written anywhere, and the helper script
