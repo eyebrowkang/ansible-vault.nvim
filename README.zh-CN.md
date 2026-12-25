@@ -63,8 +63,8 @@ Create 和 Edit 的 buffer 是 **unlisted** 的：它们名为 `ansible-vault://
 
 Create 和整文件 Edit 的保存目标**固定**，不能用 `:w other-file` 或 `:saveas`
 改写到其他文件。inline Edit 在分屏窗口中打开该值，且不保存源文件：其受保护写入成功后
-会关闭该分屏并返回源 buffer，再由你执行普通 `:w`。View 拒绝所有写入；按 `q` 或
-`<Esc>` 关闭。
+会关闭该分屏并返回源 buffer，再由你执行普通 `:w`。View 拒绝所有写入。
+按 `q`、`<Esc>` 或执行 `:q`、`:close` 即可关闭。
 
 Create 或 Edit 成功保存会结束受保护的编辑会话；失败时 buffer 保持打开并保留修改，
 可供重试。整文件 Edit 和 Rekey 要求文件已加密，且 buffer 没有未保存修改；`:wq` 和
@@ -81,11 +81,11 @@ Create 或 Edit 成功保存会结束受保护的编辑会话；失败时 buffer
 
 ### 选择作用目标
 
-- Create 接受一个文件名，只用于文件。
+- Create 接受一个文件名。用 `:VaultCreate %:h/new.yml` 在当前文件所在目录新建 vault。
 - **不带 range 的 Encrypt 永远加密整个 buffer**，即使刚解密过一个 inline 值。
-- Decrypt、View、Edit、Rekey：显式 range 选中一个 inline block；否则，第一行
-  的 vault header 表示整个文件；若第一行没有 header，则使用光标所在的 `!vault`
-  block。
+- Decrypt、View、Edit、Rekey 的 range 应选中一个完整的 inline block，漏选时会提示
+  应选的行号。不带 range 时，若第一行有 vault header，就处理整个文件，否则处理
+  光标所在的 `!vault` block。
 - 之前的视觉选区不会被之后的普通模式命令复用。
 
 加密普通文件，执行 `:VaultEncrypt`，再 `:w`。加密在后台进行，完成之前会拒绝写入。
@@ -251,10 +251,9 @@ Ansible 凭据；加密只用选定的凭据，它不可用时会停止，不写
 `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` 也优先于密码文件和
 vault ID，包括命令行指定的凭据。如果希望改用文件，请关闭该设置。
 
-`<Tab>` 会根据光标前的内容补全参数：该命令还能接受的选项、
-`--vault-password-file` 和 `--new-vault-password-file` 的文件名，以及 vault ID
-的两部分——本项目已经用过的 label，和 `@` 之后的来源。补全出的路径会转义，含空格
-的名字仍是一个参数。
+`<Tab>` 会补全选项、路径、vault ID 的标签和 `@` 后的来源。补全标签时，当前文件
+或 inline block 的标签排在项目其他标签之前。路径含空格时，用配对的引号包住路径，
+或用反斜杠转义空格。只有 `--vault-password-file` 和 `--vault-id` 可以重复指定。
 
 六类命令参数、引号用法、标签选择和完整优先级，见
 `:help ansible-vault-command-args` 与 `:help ansible-vault-passwords`。
@@ -307,8 +306,8 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 
 ## 排错
 
-运行 `:checkhealth ansible-vault`，检查 Neovim、可执行文件、凭据来源及相关隐私
-警告。检查不会询问密码。
+在要排查的文件中运行 `:checkhealth ansible-vault`。报告会标明检查的文件或工作目录，
+检查 Neovim、可执行文件、凭据来源和文件权限，并列出隐私警告。检查不会询问密码。
 
 - 找不到命令？确认插件管理器已经加载插件。
 - 找不到可执行文件？安装 Ansible，或设置 `ansible_vault_path`。

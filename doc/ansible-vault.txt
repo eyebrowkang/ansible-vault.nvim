@@ -96,10 +96,13 @@ A later normal-mode command does not reuse an earlier visual selection.
 See |ansible-vault-keymaps| for visual mappings.
 
 An inline range must contain exactly one complete scalar or vault block.
-Truncated blocks, multiple values and neighbouring YAML entries are rejected
-without changing the buffer. If the value starts on the line below `key:`,
-start your selection there. An anchor after `key:` is fine. Remove any tag
-such as `!!str` there before encrypting the value.
+If you select part of a `!vault` block, the command reports its line range
+before asking for a password. Select those lines or place the cursor inside
+the block and omit the range for Decrypt, View, Edit or Rekey. Multiple values
+and neighbouring YAML entries are rejected without changing the buffer.
+If the value starts on the line below `key:`, start your selection there.
+An anchor after `key:` is fine. Remove any tag such as `!!str` there before
+encrypting the value.
 
 Ansible reads inline `!vault` values as strings. Encrypting unquoted `yes`,
 `012` or `null` stores the literal text. |:VaultDecrypt| writes `"yes"`, `"012"`
@@ -244,10 +247,12 @@ and Rekey. Other YAML entries are left unchanged.
     The target directory must already exist. For symbolic links, see
     |ansible-vault-permissions|.
 
-    {file} is read as described at |ansible-vault-paths|. In addition, `%`,
-    `#`, `#3` and `<cfile>` work as the whole argument, optionally with the
-    modifiers `:p` `:~` `:.` `:h` `:t` `:r` `:e`. Inside a longer argument,
-    such as `%:h/new.yml`, they are taken literally.
+    A leading `%` in {file} stands for the current file name and accepts
+    the modifiers `:p` `:~` `:.` `:h` `:t` `:r` `:e`. The suffix is literal.
+    Use `:VaultCreate %:h/new.yml` to create a file in the same directory.
+    For a name starting with a literal `%`, use `./%name.yml`.
+    `#`, `#3` and `<cfile>` accept the same modifiers as whole arguments
+    only. For other paths see |ansible-vault-paths|.
 
     `:write {other-file}` and `:saveas` cannot redirect this buffer's output.
     `:wq` and `:x` wait for encryption and saving; failure leaves the buffer
@@ -265,7 +270,9 @@ and Rekey. Other YAML entries are left unchanged.
 :[range]VaultView [args]
     Show decrypted whole-file content or one inline value in a protected,
     read-only floating window. The source buffer is unchanged. No plaintext
-    editing file is created. Press `q` or `<Esc>` to close the view.
+    editing file is created. A final newline adds no extra blank line.
+    Press `q` or `<Esc>`, or use `:q` or `:close` to close the view.
+    The view does not block `:qa`.
 
     ALL writes are refused, including `:write`, `:write {path}`, `:saveas`
     and `:%write {path}`. Unlike Edit/Create, View has no encrypted save
@@ -400,17 +407,19 @@ Six argument types are supported. Use a space between a flag and its value.
         Rekey only. New identity, from a file or script but not `prompt`.
         Cannot be combined with --new-vault-password-file.
 
-Repeated file/ID flags build the list for this operation, rather than retaining
-unused entries from a setup list. If both --vault-password-file and --vault-id
-are supplied, password files take precedence. Command overrides do not change
-`setup()`. See |ansible-vault-passwords| for Ansible settings and the prompting
-exception.
+Only --vault-password-file and --vault-id may be repeated. Each builds a list
+for this operation and replaces the corresponding setup list.
+If both --vault-password-file and --vault-id are supplied, password files
+take precedence. Command overrides do not change `setup()`. See
+|ansible-vault-passwords| for Ansible settings and the prompting exception.
 
 Prompting and new rekey credentials are command arguments, not `setup()` keys.
-Unknown flags, missing values, unsupported flags and stray arguments are
-errors. Create takes exactly one filename; the other commands take none.
+Unknown or unsupported flags, missing or empty values, unmatched quotes and
+stray arguments are errors. Create takes exactly one filename. The other
+commands take none.
 
-Quote or backslash-escape paths containing spaces: >vim
+Use matching quotes or backslash escapes for spaces and literal quotes. For
+example, `bob\'s.yml` and `"bob's.yml"` name the same file. >vim
     :VaultView --vault-password-file '/path with spaces/pass'
     :VaultEdit --vault-password-file /path\ with\ spaces/pass
     :VaultEncrypt --vault-id dev@~/.dev-pass --encrypt-vault-id dev
@@ -431,15 +440,15 @@ Completion follows the argument in front of the cursor:
     --encrypt-vault-id  a known label
     Create's filename   file names, until the one it takes has been given
 
-A known label is one this project has already named: the vault id label on the
-current buffer's own ciphertext first, then the labels in `vault_ids` and
-`encrypt_vault_id`, then those in Ansible's `vault_identity_list` and
-`vault_encrypt_identity`. They are suggestions only — a label nobody has
-written down yet completes to nothing and can still be typed.
+Completion offers the label of the selected inline block, the block under the
+cursor or the whole vault first. Next come the labels in `vault_ids` and
+`encrypt_vault_id`, then Ansible's `vault_identity_list` and
+`vault_encrypt_identity`. You can also type a new label.
 
-File names are matched by prefix; wildcards are not expanded. A leading `~` or
-`$VAR` stays as you typed it. Completed paths are backslash-escaped, so a name
-with a space in it stays one argument.
+File names are matched by prefix without expanding wildcards. Completion
+keeps a leading `~`, `$VAR` or Create's `%:h/` and handles quoted or escaped
+spaces. Use `./-name` for a file starting with a dash. In a vault ID,
+`dev@./prompt` names a file and `dev@prompt` asks for a password.
 
                                                 *ansible-vault-keymaps*
 KEYMAPS
@@ -856,10 +865,19 @@ OUTSIDE THIS PROTECTION
 Run: >vim
     :checkhealth ansible-vault
 <
-The report checks Neovim support, executable availability, the discovered
-config and credential source, password-file readability and permissions,
-encryption-label settings, and relevant global privacy options. It does not
-prompt for a password or change your credential setup.
+Run the check from the file you want to diagnose. The report names that file
+or the working directory used when no file directory is available. It checks
+Neovim, the executable, the selected config and the default credentials for
+that file. Command arguments are excluded.
+
+The report distinguishes the encryption label from additional credentials
+available for decryption. It checks password files and vault ID sources from
+setup, the environment and Ansible configuration for readability, file type
+and permissions. It does not run password scripts, prompt or verify passwords.
+
+The global options checked are 'shada', 'backup', 'writebackup', 'autowrite'
+and 'autowriteall'. A temporary backup can contain plaintext even with
+'backupcopy' set to "auto". See |ansible-vault-security|.
 
                                             *ansible-vault-troubleshooting*
 Command not found ~

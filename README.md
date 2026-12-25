@@ -71,7 +71,8 @@ Create and whole-file Edit save to a **fixed target**. They do not allow
 `:w other-file` or `:saveas` to choose a different file. Inline Edit opens the
 value in a split and never saves the source file: its successful protected save
 closes that split and returns to the source buffer, where you run a separate
-normal `:w` yourself. View refuses all writes; press `q` or `<Esc>` to close it.
+normal `:w` yourself. View refuses all writes. Close it with `q`, `<Esc>`, `:q`
+or `:close`.
 
 A successful Create or Edit save ends its protected editing session. Failed
 saves keep the protected buffer open and retain your changes for retry.
@@ -89,11 +90,13 @@ If another program changed the file after you opened it, for example `git pull`:
 
 ### Choosing the target
 
-- Create takes one filename and works only on files.
+- Create takes one filename. Use `:VaultCreate %:h/new.yml` to create a vault
+  beside the current file.
 - **Without a range, Encrypt always encrypts the entire buffer**, even after
   decrypting an inline value.
-- For Decrypt, View, Edit and Rekey: an explicit range selects one inline block.
-  Otherwise, a vault header on line 1 selects the whole file; if there is no
+- For Decrypt, View, Edit and Rekey, select one complete inline block.
+  A partial selection reports the lines to select.
+  Without a range, a vault header on line 1 selects the whole file. If there is no
   header there, the command uses the `!vault` block under the cursor.
 - A previous visual selection is not reused by a later normal-mode command.
 
@@ -282,11 +285,10 @@ An effective `ask_vault_pass = true` / `ANSIBLE_ASK_VAULT_PASS=true` also takes
 priority over password files and vault IDs, even those supplied on the command
 line. Disable that setting if you want to use a file instead.
 
-`<Tab>` completes arguments from what precedes the cursor: the flags a command
-still accepts, file names for `--vault-password-file` and
-`--new-vault-password-file`, and both halves of a vault ID — the labels this
-project already uses, then the source after the `@`. Completed paths are
-escaped, so a name with a space stays one argument.
+`<Tab>` completes flags, paths and both halves of a vault ID. It offers the
+current vault or inline block's label first, then other project labels.
+Quote paths with spaces or escape the spaces with backslashes. Only
+`--vault-password-file` and `--vault-id` can be repeated.
 
 For the six supported argument types, quoting, label selection and full
 precedence details, see `:help ansible-vault-command-args` and
@@ -351,8 +353,10 @@ save you request with Decrypt.
 
 ## Troubleshooting
 
-Run `:checkhealth ansible-vault` to check Neovim, the executable, credential
-sources and relevant privacy warnings. It does not ask for a password.
+Run `:checkhealth ansible-vault` from the file you want to check. The report
+names the file or working directory and shows the active credential sources.
+It checks Neovim, the executable and password file permissions, and lists
+privacy warnings. It does not ask for a password.
 
 - Command missing? Check that your plugin manager has loaded the plugin.
 - Executable missing? Install Ansible or set `ansible_vault_path`.
