@@ -303,11 +303,11 @@ function M.encrypt_region(buf, region, opts)
     end
 
     -- Encrypting replaces plaintext, so the plaintext becomes undo history.
-    -- Hardening first turns off this buffer's 'undofile' for good, which is
-    -- what stops the value the user just encrypted reaching an undo file on
-    -- their next `:w`. The undo history itself is kept: `:undo` bringing back
-    -- the value you just encrypted is the behaviour people expect, and it
-    -- never leaves memory.
+    -- Hardening first turns off this buffer's 'undofile' until the file is read
+    -- again, which is what stops the value the user just encrypted reaching an
+    -- undo file on their next `:w`. The undo history itself is kept: `:undo`
+    -- bringing back the value you just encrypted is the behaviour people expect,
+    -- and it never leaves memory.
     local ok, err = secure.change_protected(buf, function()
       return replace_region(buf, region, lines)
     end)

@@ -25,6 +25,13 @@ local function is_valid(buf)
   return type(buf) == "number" and vim.api.nvim_buf_is_valid(buf)
 end
 
+---Whether the options of a buffer are kept off for plaintext it holds or held.
+---@param buf integer
+---@return boolean
+function M.is_protected(buf)
+  return vim.b[buf][SAVED_OPTS] ~= nil
+end
+
 ---Correct a short name that a directory change left behind.
 ---
 ---Neovim keeps the relative name a buffer was opened by up to date across `:cd`,
@@ -63,7 +70,7 @@ vim.api.nvim_create_autocmd("DirChanged", {
   desc = "Keep the short names of decrypted buffers right, as Neovim does for ordinary ones",
   callback = function()
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-      if vim.b[buf][SAVED_OPTS] and vim.bo[buf].buftype == "acwrite" then
+      if M.is_protected(buf) and vim.bo[buf].buftype == "acwrite" then
         M.refresh_name(buf)
       end
     end

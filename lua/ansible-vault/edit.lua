@@ -593,7 +593,7 @@ end
 
 ---@param buf integer
 local function discard_buffer(buf)
-  plaintext.release(buf, "never")
+  plaintext.release(buf)
   pcall(vim.api.nvim_buf_delete, buf, { force = true })
 end
 

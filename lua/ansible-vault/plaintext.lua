@@ -18,8 +18,8 @@
 ---plaintext is still in it* and only then `BufReadPre`/`BufReadPost`, so restoring
 ---'swapfile' at either of the first two points would write the secret to a swap
 ---file on the way out. The session is therefore dropped immediately — no further
----write can be hijacked — but the options are put back from a one-shot
----`BufReadPost`, after the new contents have replaced the plaintext. A read that
+---write can be hijacked — but the options are put back from the `BufReadPost` that
+---follows, after the new contents have replaced the plaintext. A read that
 ---fails never reaches that point, and the buffer stays protected.
 local M = {}
 
@@ -105,38 +105,47 @@ function M.invalidate(session, epoch)
   session.epoch = (session.epoch or 0) + 1
 end
 
----Put a buffer's options back once a read has replaced what it held.
----@param buf integer
-local function restore_on_read(buf)
-  local id
-  -- `BufNewFile` as well as `BufReadPost`: re-editing a file that has since
-  -- been deleted fires only the former, and the buffer is just as empty either
-  -- way. A read that fails outright fires neither, and that buffer keeps its
-  -- hardened options deliberately — `:w` then failing with E676 is the correct
-  -- end of a write path whose owner is gone.
-  id = vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
-    buffer = buf,
-    desc = "Restore normal write behaviour once the plaintext is gone",
-    callback = function()
-      -- Not `once`, which would keep the other event waiting. That one could then
-      -- unprotect what is decrypted by the time it comes.
-      vim.api.nvim_del_autocmd(id)
+---Protected buffers whose text went away, for a read to replace.
+---@type table<integer, boolean>
+local unloaded = {}
+
+local group = vim.api.nvim_create_augroup("ansible_vault_reload", { clear = true })
+-- It comes before every read, and unlike the read events no plugin repeats it.
+vim.api.nvim_create_autocmd("BufUnload", {
+  group = group,
+  desc = "Expect the read that replaces the text of a protected buffer",
+  callback = function(event)
+    if secure.is_protected(event.buf) then
+      unloaded[event.buf] = true
+      -- `:edit!` reads by the short name, so it has to be right before the read.
+      secure.refresh_name(event.buf)
+    end
+  end,
+})
+-- `BufNewFile` as well as `BufReadPost`: re-editing a file that has since been
+-- deleted fires only the former, and the buffer is just as empty either way. A read
+-- that fails outright fires neither, and that buffer keeps its hardened options
+-- deliberately — `:w` then failing with E676 is the correct end of a write path
+-- whose owner is gone.
+vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
+  group = group,
+  desc = "Restore normal write behaviour once the plaintext is gone",
+  callback = function(event)
+    -- `:bdelete` drops the protection itself, and what is opened then is an
+    -- ordinary buffer.
+    if unloaded[event.buf] and secure.is_protected(event.buf) then
       -- A read replaces the *contents*, but it is itself one undoable change,
       -- so the plaintext it replaced is still one `:undo` away. The swap file and
       -- persistent undo come back only if the history *actually* went away.
-      secure.restore(buf, secure.clear_undo_history(buf))
-    end,
-  })
-end
+      secure.restore(event.buf, secure.clear_undo_history(event.buf))
+    end
+    unloaded[event.buf] = nil
+  end,
+})
 
----Stop managing a buffer.
----
----`restore` says when normal write behaviour may come back:
----  * `"on_read"` — after the buffer's contents have been replaced by a read;
----  * `"never"`   — the buffer is going away, or the caller sees to it.
+---Stop managing a buffer. Its options stay as they are until its text is gone.
 ---@param buf integer
----@param restore? "on_read"|"never"
-function M.release(buf, restore)
+function M.release(buf)
   local session = sessions[buf]
   if not session then
     return
@@ -154,16 +163,6 @@ function M.release(buf, restore)
 
   if session.on_release then
     pcall(session.on_release, session)
-  end
-
-  if not buffer.is_valid(buf) or restore == "never" then
-    return
-  end
-
-  if restore ~= nil then
-    -- `:edit!` reads by the short name, so it has to be right before the read.
-    secure.refresh_name(buf)
-    restore_on_read(buf)
   end
 end
 
@@ -245,7 +244,7 @@ end
 ---@return AnsibleVaultSession|nil
 function M.manage(session)
   local buf = session.buf
-  M.release(buf, "never")
+  M.release(buf)
 
   secure.protect(buf)
   pcall(function()
@@ -284,9 +283,8 @@ function M.manage(session)
     desc = "Drop the Ansible Vault session for a buffer being replaced",
     callback = function()
       -- BufUnload fires while the plaintext is still in the buffer, so the
-      -- options stay locked down until a read has replaced it. It comes before
-      -- every read, and unlike the read events no plugin repeats it.
-      M.release(buf, "on_read")
+      -- options stay locked down until a read has replaced it.
+      M.release(buf)
     end,
   })) and vim.bo[buf].buftype == "acwrite" and vim.bo[buf].swapfile == false and vim.bo[buf].undofile == false
 
@@ -619,20 +617,11 @@ end
 ---
 ---Not only for managed buffers: encrypting turns protection on without a session.
 ---
----The swap file comes back with the next read. That is armed by `BufUnload`, which
----only a real reload fires, because plugins replay `BufReadPost` on open buffers.
+---The swap file comes back with the next read.
 ---@param buf integer
 function M.leave(buf)
-  M.release(buf, "never")
+  M.release(buf)
   secure.restore_writes(buf)
-  vim.api.nvim_create_autocmd("BufUnload", {
-    buffer = buf,
-    once = true,
-    desc = "Restore the swap file once the encrypted file is read again",
-    callback = function()
-      restore_on_read(buf)
-    end,
-  })
 end
 
 return M

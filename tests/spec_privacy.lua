@@ -841,7 +841,7 @@ return function(H, tests)
   end
 
   ---Encrypting one value replaces plaintext, so that plaintext becomes undo
-  ---history. The buffer's 'undofile' is turned off for good, which is what keeps
+  ---history. The buffer's 'undofile' is off until a reload, which is what keeps
   ---it off disk — but the history itself is kept, because `:undo` bringing back
   ---the value you just encrypted is what people expect, and it never leaves
   ---memory.
@@ -858,7 +858,7 @@ return function(H, tests)
       return H.lines(buf)[1] == "api_key: !vault |"
     end)
 
-    no(vim.bo[buf].undofile, "the buffer that held the value keeps persistent undo off from now on")
+    no(vim.bo[buf].undofile, "the buffer that held the value keeps persistent undo off")
     vim.cmd("silent write")
     yes(H.read_file(path):find("!vault", 1, true) ~= nil)
     assert_no_persisted_copy(dirs)
@@ -866,6 +866,15 @@ return function(H, tests)
     -- Undo is deliberately still usable, in memory only.
     vim.cmd("silent! undo")
     eq(H.lines(buf), input, ":undo must still bring the value back for the user")
+    vim.cmd("silent! preserve")
+    assert_no_persisted_copy(dirs)
+
+    -- Reading the file again is what takes the value out of memory.
+    vim.cmd("silent edit!")
+    yes(vim.fn.swapname(buf) ~= "" and vim.bo[buf].undofile, "crash recovery and persistent undo must return")
+    vim.cmd("silent! undo")
+    vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "more: text" })
+    vim.cmd("silent write")
     vim.cmd("silent! preserve")
     assert_no_persisted_copy(dirs)
   end
