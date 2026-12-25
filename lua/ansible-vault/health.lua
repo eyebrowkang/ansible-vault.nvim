@@ -110,7 +110,7 @@ function M.check()
     health.warn(cfg.ignored)
   end
 
-  if plan.source == "interactive" then
+  if plan.source == "interactive" and not cfg.error then
     health.warn("No credential source is configured. Commands will prompt for a password.")
   elseif plan.source:match("^vault_ids") then
     health.info(string.format("Configured vault IDs: %d", #plan.identities))

@@ -149,12 +149,18 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
     yes(result.stdout:find("HEALTH_OK", 1, true))
   end
 
-  tests["checkhealth names an ansible.cfg it ignores"] = function()
+  tests["checkhealth names an ansible.cfg it cannot use"] = function()
     local shared = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
     vim.fn.setfperm(shared, "rwxrwxrwx")
     local report = report_for(string.format("vim.cmd.cd(%q)", shared))
     yes(report:find("WARNING Ignoring " .. shared .. "/ansible.cfg", 1, true), report)
     yes(report:find("Checking directory: " .. shared, 1, true), report)
+
+    -- Commands stop on such a file, so none of them would prompt.
+    local broken = H.make_project({ "[defaults]", "vault_password_file = a", "vault_password_file = b" })
+    report = report_for(string.format("vim.cmd.cd(%q)", broken))
+    yes(report:find("ERROR Cannot use " .. broken .. "/ansible.cfg: line 3", 1, true), report)
+    eq(report:find("will prompt", 1, true), nil)
   end
 
   for _, option in ipairs({ "autowrite", "autowriteall", "backup", "writebackup" }) do
