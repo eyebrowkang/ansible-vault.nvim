@@ -2633,7 +2633,19 @@ end
     H.wait_until(function()
       return H.notification_contains("encrypted successfully")
     end)
-    yes(H.notification_contains("undo this and encrypt it with --encrypt-vault-id dev"), H.notification_text())
+    -- In one message: a second one would hide the first.
+    yes(
+      H.notification_text():find("encrypted successfully with vault ID 'prod'. [^\n]*undo this and encrypt it with"),
+      H.notification_text()
+    )
+
+    vim.cmd("silent undo")
+    H.reset_config(fake, { password_files = false, vault_ids = { "prod@" .. pass }, encrypt_vault_id = "dev" })
+    H.command_fails("1VaultEncrypt")
+    no(H.notification_contains("retry with"), H.notification_text())
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. pass .. "-gone" } })
+    H.command_fails("1VaultEncrypt")
+    no(H.notification_contains("retry with"), H.notification_text())
   end
 
   for _, command in ipairs({ "1VaultEncrypt", "1,3VaultRekey --new-vault-password-file ", "VaultEdit" }) do
@@ -2718,15 +2730,15 @@ end
     local buf, path = H.new_file_buffer(fake.dir, "vars.yml", H.inline("old"))
     decrypt(buf)
     vim.cmd("silent write")
-    yes(H.notification_contains("Saved: " .. path .. " (any decrypted text in it is plaintext)"), H.notification_text())
+    yes(H.notification_contains("Saved without encrypting: " .. path), H.notification_text())
     vim.cmd("1VaultEncrypt")
     H.wait_until(function()
       return H.text(buf):find("ANSIBLE_VAULT", 1, true) ~= nil
     end)
     H.clear_notifications()
     vim.cmd("silent write")
-    yes(H.notification_contains("Saved: " .. path), H.notification_text())
-    no(H.notification_contains("Saved decrypted"), H.notification_text())
+    yes(H.notification_contains("Saved without encrypting: " .. path), H.notification_text())
+    no(H.notification_contains("decrypted"), H.notification_text())
   end
 
   for _, how in ipairs({ "after it was opened", "and the warning about it was dismissed" }) do

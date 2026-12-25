@@ -474,8 +474,9 @@ local function write_plaintext(session, path, bang)
     end
   end
 
-  -- Every value may have been encrypted again since.
-  vim.notify("Saved: " .. path .. " (any decrypted text in it is plaintext)", vim.log.levels.INFO)
+  -- Does not call it plaintext: every value may have been encrypted again since. A
+  -- session that is only left to settle a conflict holds no decrypted text at all.
+  vim.notify((session.handover and "Saved: " or "Saved without encrypting: ") .. path, vim.log.levels.INFO)
   return true, nil
 end
 

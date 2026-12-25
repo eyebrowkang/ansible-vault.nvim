@@ -17,6 +17,7 @@ local M = {}
 
 local buffer = require("ansible-vault.buffer")
 local cli = require("ansible-vault.cli")
+local config = require("ansible-vault.config")
 local op = require("ansible-vault.op")
 local plaintext = require("ansible-vault.plaintext")
 local secure = require("ansible-vault.secure")
@@ -284,15 +285,15 @@ function M.encrypt_region(buf, region, opts)
   end
   local chosen = opts and opts.overrides and opts.overrides.encrypt_vault_id
   ---@param advice string
-  local function warn_label(advice)
-    if not value and #labels > 0 and not chosen then
-      local had = table.concat(labels, " or ")
-      vim.notify(
-        ("A value decrypted in this buffer had vault ID %s, and this may be that value. "):format(had)
-          .. ("If so, %s --encrypt-vault-id %s"):format(advice, had),
-        vim.log.levels.WARN
-      )
+  ---@param tried string|nil The label it was encrypted with, or was to be
+  ---@return string|nil hint
+  local function label_hint(advice, tried)
+    if value or #labels == 0 or chosen or vim.deep_equal(labels, { tried }) then
+      return nil
     end
+    local had = table.concat(labels, " or ")
+    return ("A value decrypted in this buffer had vault ID %s, and this may be that value. "):format(had)
+      .. ("If so, %s --encrypt-vault-id %s"):format(advice, had)
   end
 
   local used
@@ -305,7 +306,10 @@ function M.encrypt_region(buf, region, opts)
         vim.notify("Encryption failed: " .. output, vim.log.levels.ERROR)
       end
       -- Nothing was replaced, so an undo would take back an edit of the user.
-      warn_label("retry with")
+      local hint = label_hint("retry with", used and used.encrypt_label or config.values.encrypt_vault_id)
+      if hint then
+        vim.notify(hint, vim.log.levels.WARN)
+      end
       return
     end
     if not buffer.is_valid(buf) then
@@ -345,10 +349,9 @@ function M.encrypt_region(buf, region, opts)
     for _, candidate in ipairs(candidates) do
       candidate.settled = true
     end
-    vim.notify("Value encrypted successfully" .. buffer.label_note(output, context, used), vim.log.levels.INFO)
-    if not vim.deep_equal(labels, { used.encrypt_label }) then
-      warn_label("undo this and encrypt it with")
-    end
+    local message = "Value encrypted successfully" .. buffer.label_note(output, context, used)
+    local hint = label_hint("undo this and encrypt it with", used.encrypt_label)
+    vim.notify(hint and message .. ". " .. hint or message, vim.log.levels[hint and "WARN" or "INFO"])
     plaintext.warn_backup(buf)
   end)
   if not finish then
