@@ -1564,20 +1564,14 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.lines(buf)[1], "  - !vault |", "the list dash and indentation must survive the rotation")
     eq(H.lines(buf)[#H.lines(buf)], "  - other")
 
-    -- Judged the only honest way: the new password opens it and the old one
-    -- does not.
+    local rotated = H.lines(buf)
+    H.command_fails("1,3VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(old))
+    eq(H.lines(buf), rotated, "the OLD password must not open the rekeyed value")
+
     vim.cmd("1,3VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(new))
     H.wait_until(function()
       return H.lines(buf)[1] == "  - listed"
     end, "the NEW password must open the rekeyed value")
-
-    local again = H.new_buffer(H.lines(buf))
-    vim.cmd("1VaultEncrypt --vault-password-file " .. vim.fn.fnameescape(new))
-    H.wait_until(function()
-      return H.lines(again)[1] == "  - !vault |"
-    end)
-    H.command_fails("1,3VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(old))
-    eq(H.lines(again)[1], "  - !vault |", "the OLD password must not open it")
   end
 
   tests["inline Rekey leaves the old block in place when re-encryption fails"] = function()
