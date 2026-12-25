@@ -2712,6 +2712,23 @@ end
     eq(H.read_file(path), H.text(buf) .. "\n")
   end
 
+  tests["a save after Decrypt and range Encrypt does not claim to write decrypted content"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local buf, path = H.new_file_buffer(fake.dir, "vars.yml", H.inline("old"))
+    decrypt(buf)
+    vim.cmd("silent write")
+    yes(H.notification_contains("Saved: " .. path .. " (any decrypted text in it is plaintext)"), H.notification_text())
+    vim.cmd("1VaultEncrypt")
+    H.wait_until(function()
+      return H.text(buf):find("ANSIBLE_VAULT", 1, true) ~= nil
+    end)
+    H.clear_notifications()
+    vim.cmd("silent write")
+    yes(H.notification_contains("Saved: " .. path), H.notification_text())
+    no(H.notification_contains("Saved decrypted"), H.notification_text())
+  end
+
   for _, how in ipairs({ "after it was opened", "and the warning about it was dismissed" }) do
     tests["whole Edit asks for a reload before a password when the file changed " .. how] = function()
       local buf, path, fake = open_vault("whole")

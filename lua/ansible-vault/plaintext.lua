@@ -474,7 +474,8 @@ local function write_plaintext(session, path, bang)
     end
   end
 
-  vim.notify("Saved decrypted content: " .. path, vim.log.levels.INFO)
+  -- Every value may have been encrypted again since.
+  vim.notify("Saved: " .. path .. " (any decrypted text in it is plaintext)", vim.log.levels.INFO)
   return true, nil
 end
 
