@@ -2,7 +2,7 @@
 
 This file records decisions for people **changing** the plugin. `RELEASING.md`
 covers release mechanics. `README.md`, `README.zh-CN.md` and
-doc/ansible-vault.txt are written for people **using** the plugin: they describe
+`doc/ansible-vault.txt` are written for people **using** the plugin: they describe
 behaviour and never justify it. Keep that split — reasoning belongs in this file
 or in a comment next to the code it explains.
 
@@ -15,13 +15,11 @@ deliberately absent, and the rules that have to survive a refactor.
 1. **Privacy.** No plaintext copy the user did not ask for.
 2. **The core `ansible-vault` capabilities**, for whole files and for inline
    YAML `!vault` values alike.
-3. **Nothing else, before v1.0.0.**
+3. **Keep the scope to those two lifecycles.**
 
-These are ranked, not balanced. Where 1 and 2 conflict, 1 wins and the
-operation fails: a buffer that cannot be hardened keeps its ciphertext, and an
-interactive password that cannot be handed to the child process safely stops
-the operation rather than falling back to a file. A refused operation is
-recoverable; a leaked secret is not.
+Privacy wins when these goals conflict. Stop if the buffer cannot be
+hardened or an interactive password cannot reach the child safely. A refused
+operation is recoverable. A leaked secret may be impossible to recall.
 
 ## What privacy means here
 
@@ -49,32 +47,31 @@ invariants, not preferences.
 - Global options are **warned about, never changed**. `'shada'`, `'backup'`,
   `'patchmode'`, `'writebackup'`, `'autowrite'` and `'autowriteall'` are the
   user's; `:checkhealth` reports the risk. Do not "fix" this by mutating globals.
-- A password is **never written to a file**. If the helper cannot be
-  installed, the operation fails. A file that is "removed on exit" is still a
-  file a crash leaves behind.
+- Never write a **collected password** to a file. The helper script contains
+  no secret. If installing it fails, that source is unavailable. A file
+  "removed on exit" would still survive a crash.
 - Ciphertext is written **only with the chosen credential**. Reading may fall
   back to the project's other identities, because a wrong password simply fails
   to open the vault. A write that falls back succeeds, and leaves the user with
-  a file the password they named does not open. The exception on the reading
-  side is `--ask-vault-password`: the user chose to use the password they type,
-  and falling back would hide a typo.
-- Encryption settles **the label first, then the password that belongs to it**:
-  the identity carrying the label, from `setup()` or else from the project,
-  wherever the label came from. Only a label nobody carries may go on a source
-  without one, and not when the project asked for it: a label on another password
-  locks out everyone who has the right one. The label a file had comes before the
-  project's default for the same reason, and gives way only when no password is
-  left for it.
-- `ansible-vault` **never runs a password script**, and never reads the project's
-  `ansible.cfg`. It hands its whole environment, typed passwords included, to
-  any script it starts. The plugin runs the scripts first, reads the settings
-  itself, and passes every source as a flag. So it also has to refuse a config
-  that Ansible would reject.
-- An error message **names paths and never quotes content**. The path of a
-  password file is what the user needs to find the cause. Of the output of
-  `ansible-vault` only the line with the error is shown, because the lines below
-  it quote input it cannot decrypt. A line with a known password is dropped, not
-  blanked out: the gaps would give a short password away.
+  a file the password they named does not open. Never fall back after
+  `--ask-vault-password` or when Edit asks under `ask_vault_pass`. Fallback
+  would hide a typo.
+- Encrypt and Create settle **the label first, then its password**. A
+  command naming a source restricts the search to that selection. Otherwise
+  look for the label in the plugin settings before the project. Try a
+  remembered label before the project default. Do not attach a project
+  default to an unrelated password file. A prompt can ask for that label
+  explicitly.
+- Keep project password scripts out of the `ansible-vault` child. It passes
+  its environment, including typed passwords, to programs it starts. Run
+  external password scripts separately and give Ansible only password files
+  and the plugin's own helpers. Use an empty config for the child, forward
+  the supported settings and reject malformed or duplicate config entries
+  instead of guessing which credentials apply.
+- Diagnostics may identify paths, keys and labels. Never log plaintext,
+  passwords, script output or Ansible stdout. Report at most one line of
+  Ansible stderr. Drop it if it contains a password passed through the
+  environment. Even the gaps left by redaction could reveal a short secret.
 - Edit **keeps the key and label** the vault had. Changing a value is no request
   to change who can read it, so defaults do not apply; only an argument on that
   command does.
@@ -82,13 +79,12 @@ invariants, not preferences.
   used to be a vault. A plaintext file the user saved and reopens later is
   just a file, and treating it as anything else re-introduces the copy this
   plugin exists to avoid.
-- The label of a decrypted inline value is kept **in memory only**, and used only
-  for a value that is certainly the same one. A wrong label means a password that
-  other people do not have, so a doubtful case is named to the user, not guessed.
-- Shell redirection (`:w !cat > f`, `:%!tee f`) raises nothing this plugin can
-  hook, and is out of scope **by decision** — it is an explicit instruction
-  from the user, like yanking with `'shada'` on. Do not let the documentation
-  claim the write paths are fully covered.
+- Keep inline labels **in memory only**. Follow the value by its lines and
+  check its key. Warn about ambiguous matches. Identical keys and keyless
+  values give us no way to detect a swap of text in place.
+- Write-to-shell commands and filters bypass the file write guards. They
+  are explicit instructions from the user, like yanking with `'shada'` on.
+  Document this limit.
 - `make test-leak` is the regression guard, and a leak test that has never
   failed is not known to work. If you change it, first confirm it still fails
   against a deliberately broken build, and keep it distinguishing the
@@ -100,20 +96,19 @@ The native `ansible-vault` subcommands define the **capabilities** that must
 work. They do not define the command surface; this plugin is not a front-end
 for the binary.
 
-That `create`, `edit` and `view` are implemented in the editor instead of by
-calling the matching subcommands is not incidental. Those subcommands need a
-tty, launch `$EDITOR`, and route plaintext through a temporary file — which
-the first priority forbids outright.
+Implement `create`, `edit` and `view` in Neovim. This keeps plaintext in
+editor buffers without handing it to a pager or a temporary editing file.
 
 Both lifecycles are first class. A change that works for whole files but not
 for inline values, or the reverse, is half a change.
 
-### Paths are literal, and relative to one place
+### Path expansion and working directories
 
-A path can come from a project's `ansible.cfg`, so reading one must never run
-anything: `~` and environment variables expand, and nothing else does. A
-relative path outside `ansible.cfg` means Neovim's working directory. The child
-runs elsewhere, so a path handed over unresolved can silently name another file.
+A path can come from a project's `ansible.cfg`, so expansion must not execute
+commands. Support home and environment expansion and the documented
+filename and config placeholders. Resolve relative paths in `ansible.cfg`
+from its directory and other relative paths from Neovim's working directory.
+An unresolved path can silently name another file in the child process.
 
 ### Argument completion reads, it never resolves
 
@@ -126,16 +121,16 @@ of its own and the vault simply records the misspelt one.
 What completion must never do is *resolve*: no child process, no password, no
 prompt, nothing that reaches a secret. It runs on a keystroke, and a label is a
 name the user already wrote down somewhere. The same rule is why the source
-half of a `label@source` completes as a plain file path and nothing checks
-whether that file opens anything.
+half of a `label@source` offers paths and prompt names without checking
+whether a source opens anything.
 
 Suggestions are not a vocabulary. A label nobody has used yet completes to
 nothing and is still valid to type.
 
-### Declined before v1.0.0
+### Deliberate exclusions
 
-Decisions, not gaps. An absent feature leaves no trace in the code, so they
-are listed here to keep them from being re-added as oversights:
+These features remain out of scope across releases. Reconsider one only if
+it becomes necessary to complete a whole-file or inline operation.
 
 - A statusline integration, or any buffer variable published to support one.
 - A public Lua API beyond `setup()`. `require("ansible-vault")` exports
@@ -146,22 +141,29 @@ are listed here to keep them from being re-added as oversights:
 - File pickers, vault-file scanners, and git or diff integration.
 - Batch operations across multiple files.
 
-Before adding anything, name the lifecycle it completes — whole-file or
-inline. If it completes neither, it is a conversation for v1.0.0 or later, and
-that conversation is with the maintainer, not with a test that would like the
-feature to exist.
-
 ## Compatibility
 
-Before v1.0.0 there are **no compatibility or migration guarantees**. Document
-current behaviour; do not write upgrade paths, deprecation aliases or
-migration shims. A removed option should report itself as unknown, which
-`setup()` already does, instead of quietly continuing to work.
+During 0.x, document current behaviour without migration guarantees or
+compatibility shims. Report unknown options as errors.
 
-The plugin tracks the **current Neovim release only** — see
-`MIN_NVIM_VERSION` in `config.lua`. Do not add `vim.fn.has("nvim-0.x")`
-branches or fallbacks for APIs the current release provides; prefer the newest
-API whenever it deletes code. Platform guards are not version guards and stay.
+From 1.0.0, follow Semantic Versioning. The stable interface covers the six
+command names, ranges, `!` semantics and arguments, `setup()` options and
+defaults, credential and label selection order, and the Ansible Vault file
+format we write.
+
+Exact messages, buffer name formats, `b:` variables, anything other than
+`setup` in `require("ansible-vault")`, autocommand group names and completion
+order are internal.
+
+- Warn about an option or argument removal or rename in a minor release.
+  Keep the old spelling until the next major release.
+- Raise the minimum Neovim version in a minor release. Announce it in the
+  release notes so users on older Neovim can pin the preceding release.
+- Security fixes may change behaviour outside these rules. Describe the
+  change and its impact in the release notes.
+
+Support Neovim from `MIN_NVIM_VERSION` in `config.lua` (currently 0.12).
+Use APIs available at that minimum. Keep platform guards where needed.
 
 ## Tests
 
