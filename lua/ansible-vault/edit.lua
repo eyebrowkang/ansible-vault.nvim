@@ -1292,69 +1292,23 @@ function M.create(opts)
   vim.notify("New vault buffer. :w encrypts and creates " .. path, vim.log.levels.INFO)
 end
 
----Ansible does not report which password opened a vault. Add one source at a time,
----in the order Ansible needs for encrypted password files, and stop at the first
----that works. Only its name is kept, never the password.
----@param source integer Buffer the vault is in; once it is closed, no other source is tried
+---Decrypt for an Edit, which is then saved with the source that opened it.
+---@param source integer Buffer the vault is in
 ---@param input string
 ---@param opts table
 ---@param context table
 ---@param creds AnsibleVaultCredentials
 ---@param callback fun(success: boolean, output: string)
 local function decrypt_edit(source, input, opts, context, creds, callback)
-  local loaded, skipped = {}, nil
-
-  local function closed()
-    if vim.api.nvim_buf_is_loaded(source) then
-      return false
-    end
-    vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
-    return true
-  end
-
-  local function attempt(index, reason)
-    if index > #creds.identities then
-      return callback(false, skipped or reason)
-    end
-    if closed() then
-      return
-    end
-    cli.load_identity(creds.identities[index], creds, function(identity, err)
-      if closed() then
-        return
+  op.decrypt(source, input, opts, creds, function(success, output, opened)
+    if success then
+      context.original = input
+      if not opts.snapshot.encrypt_vault_id then
+        context.edit_plan = credentials.keep_source(creds.plan, opened, context.header_label)
       end
-      if not identity then
-        skipped = err
-        return attempt(index + 1, reason)
-      end
-      table.insert(loaded, identity)
-      cli.run(
-        "decrypt",
-        input,
-        credentials.flags(loaded, creds.plan.default_identity),
-        function(success, output, interrupted)
-          if interrupted then
-            return callback(false, output)
-          end
-          if not success then
-            return attempt(index + 1, output)
-          end
-          if skipped then
-            vim.notify(skipped, vim.log.levels.WARN)
-          end
-          context.original = input
-          if not opts.snapshot.encrypt_vault_id then
-            context.edit_plan = credentials.keep_source(creds.plan, creds.identities, index, context.header_label)
-          end
-          callback(true, output)
-        end,
-        opts,
-        creds
-      )
-    end)
-  end
-
-  attempt(1)
+    end
+    callback(success, output)
+  end)
 end
 
 local function edit_options(opts, context)

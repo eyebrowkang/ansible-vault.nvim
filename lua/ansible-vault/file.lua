@@ -32,6 +32,7 @@ function M.encrypt(target, opts)
   end
 
   local tick = buffer.changedtick(target)
+  local used
 
   -- Before asking for a password: a timer can save the buffer during the prompt.
   local finish = plaintext.refuse_writes_until(target, operation, function(success, output)
@@ -48,7 +49,7 @@ function M.encrypt(target, opts)
       return
     end
 
-    local message = "Buffer encrypted successfully" .. buffer.label_note(output, context)
+    local message = "Buffer encrypted successfully" .. buffer.label_note(output, context, used)
     if buffer.replace_lines(target, tick, output, message) then
       -- The whole buffer is ciphertext and the undo history that held the
       -- plaintext is gone, so normal write behaviour is safe again. Encrypting
@@ -66,6 +67,7 @@ function M.encrypt(target, opts)
     if not creds then
       return finish(false)
     end
+    used = creds
     op.load(creds, function(err)
       if err then
         return finish(false, err)
@@ -97,7 +99,7 @@ function M.decrypt(target, opts)
       return
     end
 
-    cli.run("decrypt", content, creds.args, function(success, output)
+    op.decrypt(target, content, opts, creds, function(success, output, opened)
       buffer.finish_operation(target, operation)
 
       if not success then
@@ -108,10 +110,11 @@ function M.decrypt(target, opts)
       local signature, conflict = buffer.file_state(target)
       -- `replace_lines` hardens the buffer before the plaintext lands in it.
       if buffer.replace_lines(target, tick, output, "Buffer decrypted successfully") then
+        vim.b[target].ansible_vault_opened = opened
         plaintext.enter(target, signature, conflict)
       end
-    end, opts, creds)
-  end, opts, context)
+    end)
+  end, opts, context, "decrypt")
 end
 
 ---@param target integer

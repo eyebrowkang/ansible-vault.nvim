@@ -413,14 +413,26 @@ end
 
 ---The flags for a write, down to the label. Naming it matters even for a single
 ---source, because the project's own default would otherwise be used.
+---
+---The source that opened a vault may be configured with another label than the vault
+---has. Ansible encrypts with the first secret that carries the label, so the last
+---source gets it, and none before it may have it.
 ---@param creds AnsibleVaultCredentials
 ---@param identities string[]
 ---@return string[] args
 function M.write_flags(creds, identities)
-  return vim.list_extend(
-    M.flags(identities, creds.plan.default_identity),
-    { "--encrypt-vault-id", creds.encrypt_label }
-  )
+  local wanted, default_identity = creds.encrypt_label, creds.plan.default_identity
+  local relabelled = {}
+  for index, identity in ipairs(identities) do
+    local label, source = vault_id_label(identity, default_identity), select(2, ansible_cfg.split_vault_id(identity))
+    if index == #identities then
+      label = wanted
+    elseif label == wanted then
+      label = "opens-" .. label
+    end
+    table.insert(relabelled, label .. "@" .. source)
+  end
+  return vim.list_extend(M.flags(relabelled, default_identity), { "--encrypt-vault-id", wanted })
 end
 
 ---@param cfg AnsibleVaultCfg
@@ -542,9 +554,13 @@ end
 ---`setup()` or else from the project, as `ansible-vault` would use. Putting the label
 ---on another password would lock out everyone who has the right one. Only when
 ---nothing carries it may it go on a source that has no label.
+---
+---A vault that keeps its label, or for which nothing names one, also keeps the source
+---that Decrypt opened it with, while that is still configured and there. Labels are
+---free to choose, so another source with the same one can be another password.
 ---@param config table
 ---@param plan AnsibleVaultPlan
----@param context? { header_label?: string }
+---@param context? { header_label?: string, opened?: string[] }
 ---@return AnsibleVaultChoice|nil choice
 ---@return string|nil err
 function M.choose(config, plan, context)
@@ -566,6 +582,19 @@ function M.choose(config, plan, context)
     return default_identity .. "@" .. path
   end, password_files)
   local pools = config.ask_password and {} or { unlabelled, vault_ids, project }
+
+  local header = context and is_nonempty_string(context.header_label) and context.header_label or "default"
+  local opened = context and context.opened
+  if opened then
+    local last = opened[#opened]
+    local _, source = ansible_cfg.split_vault_id(last)
+    local configured = vim.iter(pools):flatten():any(function(identity)
+      return identity == last or identity == default_identity .. "@" .. source
+    end)
+    if not configured or not (M.is_prompt_source(source) or uv.fs_access(source, "R")) then
+      opened = nil
+    end
+  end
 
   ---@param label string
   ---@return string[]|nil identities
@@ -646,7 +675,7 @@ function M.choose(config, plan, context)
     if is_nonempty_string(want.label) then
       local identities = carrying(want.label)
       if identities or plan.needs_password or (want.attach and #password_files > 0) then
-        return choice(want.label, identities)
+        return choice(want.label, want.label == header and opened or identities)
       end
       if want.required then
         return nil, missing(want.label, want.setting)
@@ -655,7 +684,10 @@ function M.choose(config, plan, context)
   end
 
   if plan.needs_password or #password_files > 0 then
-    return choice(default_identity)
+    return choice(default_identity, opened)
+  end
+  if opened then
+    return choice(label_of(opened[#opened]), opened)
   end
   -- Several sources can belong to one label. Different labels need a selection
   -- before any of them is loaded.
@@ -672,14 +704,13 @@ end
 
 ---Save an Edit with the source that opened it, whatever the settings say then.
 ---@param plan AnsibleVaultPlan
----@param identities string[] The sources tried, in order
----@param index integer The one that opened the vault
+---@param opened string[] From `op.decrypt`
 ---@param header? string Label the vault already carries
 ---@return AnsibleVaultPlan
-function M.keep_source(plan, identities, index, header)
+function M.keep_source(plan, opened, header)
   plan.choice = {
     label = header or "default",
-    identities = vim.list_slice(identities, 1, index),
+    identities = opened,
     typed = plan.needs_password,
   }
   return plan
@@ -777,9 +808,9 @@ end
 ---for here, the old password first, so that cancelling either leaves nothing half
 ---done. The two sides share an environment, because one child may need both.
 ---@param config table Effective plugin configuration
----@param context? { file_path?: string, header_label?: string }
+---@param context? { file_path?: string, header_label?: string, opened?: string[] }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
----@param action? "encrypt"|"edit"|"save"|"rekey"
+---@param action? "encrypt"|"decrypt"|"edit"|"save"|"rekey"
 function M.resolve(config, context, callback, action)
   local plan, label_err = context and context.edit_plan, nil
   if action == "edit" then

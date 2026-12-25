@@ -1621,7 +1621,7 @@ return function(H, tests)
     local fake = H.create_fake_vault()
     H.reset_config(fake, {
       password_files = false,
-      vault_ids = { "prod@prompt", "dev@prompt" },
+      vault_ids = { "dev@prompt", "prod@prompt" },
       encrypt_vault_id = "prod",
     })
     local typed = { prod = "PROD-TYPED-11ac", dev = "DEV-TYPED-22bd" }
@@ -1635,7 +1635,7 @@ return function(H, tests)
       return H.encrypted(buf)
     end)
 
-    -- Only reads need both passwords. Check both operations for leaks.
+    -- Only a read can need both passwords. Check both operations for leaks.
     vim.cmd("VaultDecrypt")
     H.wait_until(function()
       return H.lines(buf)[1] == "api_key: value"

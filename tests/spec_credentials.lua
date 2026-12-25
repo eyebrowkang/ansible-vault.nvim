@@ -1017,7 +1017,9 @@ return function(H, tests)
         "vault_identity_list = dev@" .. script .. ", prod@" .. script,
       })
       local inline = command == "1,3VaultRekey"
-      local content = inline and H.inline("value", nil, "TYPED-7f3a") or H.envelope("value\n", "TYPED-7f3a")
+      -- Decrypt stops at the source that works, so it needs the one the script has.
+      local password = command == "VaultDecrypt" and "other" or "TYPED-7f3a"
+      local content = inline and H.inline("value", nil, password) or H.envelope("value\n", password)
       H.new_file_buffer(root, "vault.yml", content)
       H.patch(vim.fn, "inputsecret", function()
         return "TYPED-7f3a"
@@ -1109,7 +1111,7 @@ return function(H, tests)
       return "cfg-typed"
     end)
 
-    local buf = H.new_file_buffer(root, "vault.yml", H.envelope("plain: value", "cfg-typed", "prod"))
+    local buf = H.new_file_buffer(root, "vault.yml", H.envelope("plain: value", "cfgsecret", "prod"))
     vim.cmd("VaultDecrypt")
     H.wait_until(function()
       return H.text(buf) == "plain: value"
@@ -1353,6 +1355,166 @@ return function(H, tests)
         check(unpack(vim.split(H.read_file(path), "\n")))
       end
     end
+  end
+
+  ---A file can still be opened by the same people after Decrypt and Encrypt. The names
+  ---are files with a password of the same name: TEAM is the project's, the others are
+  ---the user's.
+  for name, case in pairs({
+    ["the project's password file"] = { files = { "mine" }, project = { "vault_password_file = TEAM" }, by = "team" },
+    ["the project's, with vault IDs in setup()"] = {
+      ids = { "me@MINE" },
+      project = { "vault_password_file = TEAM" },
+      by = "team",
+    },
+    ["the project's, with the same label as one in setup()"] = {
+      ids = { "prod@MINE" },
+      project = { "vault_identity_list = prod@TEAM" },
+      header = "prod",
+      by = "team",
+    },
+    ["a password file, for a label that a vault ID has"] = {
+      files = { "mine" },
+      ids = { "prod@OTHER" },
+      header = "prod",
+      by = "mine",
+    },
+    ["a label that no vault ID has"] = {
+      ids = { "dev@MINE", "ops@OTHER" },
+      header = "prod",
+      by = "other",
+      want = { "ops", "other" },
+    },
+    ["one of several vault IDs, without a label"] = {
+      ids = { "dev@MINE", "ops@OTHER" },
+      by = "other",
+      want = { "ops", "other" },
+    },
+    ["the second password file"] = { files = { "mine", "other" }, by = "other" },
+    ["the label the project wants comes first"] = {
+      files = { "mine" },
+      project = { "vault_identity_list = prod@TEAM", "vault_encrypt_identity = prod" },
+      by = "mine",
+      want = { "prod", "team" },
+    },
+    ["the label in the command comes first"] = {
+      ids = { "dev@MINE", "prod@OTHER" },
+      header = "dev",
+      by = "mine",
+      flags = "--encrypt-vault-id prod",
+      want = { "prod", "other" },
+    },
+    ["a source of the command comes first"] = {
+      files = { "mine" },
+      by = "mine",
+      flags = "--vault-password-file OTHER",
+      want = { nil, "other" },
+      note = "OTHER. Decrypt used MINE",
+    },
+    ["a file that is gone"] = {
+      files = { "mine" },
+      project = { "vault_password_file = TEAM" },
+      by = "team",
+      gone = "team",
+      want = { nil, "mine" },
+      note = "MINE. Decrypt used TEAM",
+    },
+    ["a source only the Decrypt command named"] = {
+      files = { "mine" },
+      by = "other",
+      with = "--vault-password-file OTHER",
+      want = { nil, "mine" },
+      note = "MINE. Decrypt used OTHER",
+    },
+    ["a typed password"] = {
+      files = { "mine" },
+      by = "typed",
+      with = "--ask-vault-password",
+      want = { nil, "mine" },
+      note = "MINE. Decrypt used a typed password",
+    },
+    ["a typed password that is asked for again"] = { files = false, by = "typed", asks = 3 },
+  }) do
+    for _, scope in ipairs({ "whole", "inline" }) do
+      tests["Encrypt uses the password that Decrypt used: " .. name .. " (" .. scope .. ")"] = function()
+        local fake = H.create_fake_vault()
+        local path = {}
+        for _, who in ipairs({ "mine", "other", "team" }) do
+          path[who] = H.make_password_file(fake.dir, who, who)
+        end
+        local function fill(text)
+          return (text:gsub("%u%u%u%u+", function(who)
+            return path[who:lower()]
+          end))
+        end
+        local cfg = vim.list_extend({ "[defaults]" }, vim.tbl_map(fill, case.project or {}))
+        local root = H.make_project(cfg)
+        H.reset_config(fake, {
+          password_files = case.files and vim.tbl_map(function(who)
+            return path[who]
+          end, case.files) or false,
+          vault_ids = case.ids and vim.tbl_map(fill, case.ids),
+        })
+        local asked = 0
+        H.patch(vim.fn, "inputsecret", function()
+          asked = asked + 1
+          return "typed"
+        end)
+        local function command(text)
+          return text
+              and " " .. (text:gsub("%u%u%u%u+", function(who)
+                return vim.fn.fnameescape(path[who:lower()])
+              end))
+            or ""
+        end
+
+        local content = scope == "whole" and H.envelope("a: old\n", case.by, case.header)
+          or H.inline("old", "a:", case.by, case.header)
+        local buf = H.new_file_buffer(root, "vars.yml", content)
+        vim.cmd("VaultDecrypt" .. command(case.with))
+        H.wait_until(function()
+          return H.lines(buf)[1] == "a: old"
+        end)
+        vim.fn.setline(1, "a: new")
+        if case.gone then
+          vim.fn.delete(path[case.gone])
+        end
+        H.clear_notifications()
+        vim.cmd((scope == "whole" and "VaultEncrypt" or "1VaultEncrypt") .. command(case.flags))
+        H.wait_until(function()
+          return H.text(buf):find("$ANSIBLE_VAULT;", 1, true) ~= nil
+        end)
+
+        local label, password = unpack(case.want or { case.header, case.by }, 1, 2)
+        local header = "$ANSIBLE_VAULT;" .. (label and "1.2;AES256;" .. label or "1.1;AES256")
+        yes(H.text(buf):find(header .. "\n", 1, true), H.text(buf))
+        yes(
+          H.text(buf):gsub("[ \n]", ""):find(H.hex(vim.fn.sha256(password)), 1, true),
+          "not encrypted with " .. password
+        )
+        eq(asked, case.asks or case.with == "--ask-vault-password" and 1 or 0)
+        local text = H.notification_text()
+        eq(text:find("Decrypt used", 1, true) ~= nil, case.note ~= nil, text)
+        if case.note then
+          yes(text:find("with the password from " .. fill(case.note), 1, true), text)
+        end
+      end
+    end
+  end
+
+  tests["Decrypt with a single password starts ansible-vault once"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local buf = H.new_file_buffer(fake.dir, "vars.yml", H.envelope("a: old\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "a: old"
+    end)
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    eq({ H.calls(fake, "decrypt"), H.calls(fake, "encrypt") }, { 1, 1 })
   end
 
   tests["a label the project asks for and nobody has is an error that says what to do"] = function()

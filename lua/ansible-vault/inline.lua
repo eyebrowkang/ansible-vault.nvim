@@ -269,7 +269,7 @@ function M.encrypt_region(buf, region, opts)
 
   local value, candidates = buffer.value_label(buf, parsed.key, region.start_row, region.end_row)
   if value then
-    context.header_label = value.label
+    context.header_label, context.opened = value.label, value.opened
   end
 
   local operation = buffer.start_operation(buf, "encrypt")
@@ -291,6 +291,7 @@ function M.encrypt_region(buf, region, opts)
     )
   end
 
+  local used
   -- Before asking for a password: a timer can save the buffer during the prompt.
   local finish = plaintext.refuse_writes_until(buf, operation, function(success, output, was_modified)
     buffer.finish_operation(buf, operation)
@@ -338,7 +339,7 @@ function M.encrypt_region(buf, region, opts)
     for _, candidate in ipairs(candidates) do
       candidate.settled = true
     end
-    vim.notify("Value encrypted successfully" .. buffer.label_note(output, context), vim.log.levels.INFO)
+    vim.notify("Value encrypted successfully" .. buffer.label_note(output, context, used), vim.log.levels.INFO)
     plaintext.warn_backup(buf)
   end)
   if not finish then
@@ -349,6 +350,7 @@ function M.encrypt_region(buf, region, opts)
     if not creds then
       return finish(false)
     end
+    used = creds
     op.load(creds, function(err)
       if err then
         return finish(false, err)
@@ -381,7 +383,7 @@ function M.decrypt_region(buf, region, opts)
       return
     end
 
-    cli.run("decrypt", parsed.vault_content, creds.args, function(success, output)
+    op.decrypt(buf, parsed.vault_content, opts, creds, function(success, output, opened)
       buffer.finish_operation(buf, operation)
 
       if not success then
@@ -417,11 +419,11 @@ function M.decrypt_region(buf, region, opts)
       end
 
       local last_row = region.start_row + #replacement - 1
-      buffer.remember_value_label(buf, parsed.key, parsed.header.label, region.start_row, last_row)
+      buffer.remember_value_label(buf, parsed.key, parsed.header.label, opened, region.start_row, last_row)
       plaintext.enter(buf, signature, conflict)
       vim.notify(string.format("%s decrypted in place", parsed.var_name or "Value"), vim.log.levels.INFO)
-    end, opts, creds)
-  end, opts, context)
+    end)
+  end, opts, context, "decrypt")
 end
 
 ---Show one inline value read-only, without changing the buffer.

@@ -88,7 +88,7 @@ function M.check()
     if header then
       context.header_label = header.label
     else
-      context.header_label = vim.b[buf].ansible_vault_label
+      context.header_label, context.opened = vim.b[buf].ansible_vault_label, vim.b[buf].ansible_vault_opened
     end
   end
   local plan, err = credentials.plan(values, context)

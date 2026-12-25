@@ -1361,7 +1361,7 @@ end
 
 ---Ansible opens an encrypted password file with what it loaded before it, and it
 ---loads the project's identities first.
-for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "inline VaultRekey" }) do
+for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultEdit", "VaultRekey", "inline VaultRekey" }) do
   check(name .. " opens the password file with an identity of the project", function()
     local dir = temp_dir()
     local dev = password_file(dir, "dev", "dev-secret")
@@ -1372,7 +1372,10 @@ for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "inline Vault
     local command, inline = name:match("%S+$"), name:find("^inline")
     local path = vault_fixture(dir, inline and "inline" or "file", old)
     local rekey = command:find("Rekey") and " --new-vault-password-file " .. new or ""
-    for _, setup in ipairs({ {}, { password_files = wrapped }, { vault_ids = "prod@" .. wrapped } }) do
+    local setups = { {}, { password_files = wrapped }, { vault_ids = "prod@" .. wrapped } }
+    -- Both have the label the vault gets, and Ansible takes the first one with it.
+    table.insert(setups, { password_files = { dev, wrapped } })
+    for _, setup in ipairs(setups) do
       reset(setup)
       notifications = {}
       local original, windows = read_file(path), #vim.api.nvim_list_wins()
@@ -1386,6 +1389,20 @@ for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "inline Vault
         vim.cmd("normal q")
       else
         assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+      end
+      -- What is saved next still needs that password, and not the one of the project.
+      if command == "VaultDecrypt" and next(setup) then
+        vim.cmd("VaultEncrypt")
+        wait_until(function()
+          return lines(buf)[1]:find("$ANSIBLE_VAULT;", 1, true)
+        end, vim.inspect(notifications))
+      elseif command == "VaultEdit" then
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "edited: 1" })
+      end
+      if command == "VaultDecrypt" and next(setup) or command == "VaultEdit" then
+        vim.cmd("silent write")
+        assert_true(read_file(path) ~= original)
+        assert_true(select(1, opens_with(old, path)), "encrypted with another password")
       end
       if rekey ~= "" then
         assert_true(select(1, opens_with(new, inline and extract_envelope(buf, dir) or path)))

@@ -13,6 +13,8 @@
 ---this is named for what it does rather than looking like a plain getter.
 local M = {}
 
+local ansible_cfg = require("ansible-vault.ansible_cfg")
+local credentials = require("ansible-vault.credentials")
 local fs = require("ansible-vault.fs")
 local secure = require("ansible-vault.secure")
 local yaml = require("ansible-vault.yaml")
@@ -332,27 +334,42 @@ function M.remember_header(buf, content)
   if header then
     vim.b[buf].ansible_vault_version = header.version
     vim.b[buf].ansible_vault_label = header.label
+    vim.b[buf].ansible_vault_opened = nil
   end
 end
 
----What a success message adds when the label is not the one the vault had before:
----another label means another password.
+---What a success message adds when the vault does not get the label or the password
+---it had before. Another label means another password. One that was just typed for it
+---is no surprise.
 ---@param output string The new ciphertext
----@param context { header_label?: string }
+---@param context { header_label?: string, opened?: string[] }
+---@param creds AnsibleVaultCredentials What it was encrypted with
 ---@return string
-function M.label_note(output, context)
+function M.label_note(output, context, creds)
   local header = M.parse_header(output)
   local label = header and header.label or "default"
-  return label ~= (context.header_label or "default") and string.format(" with vault ID '%s'", label) or ""
+  if label ~= (context.header_label or "default") then
+    return string.format(" with vault ID '%s'", label)
+  end
+  if context.opened then
+    local _, before = ansible_cfg.split_vault_id(context.opened[#context.opened])
+    local _, now = ansible_cfg.split_vault_id(creds.identities[#creds.identities])
+    if now ~= before and not credentials.is_prompt_source(now) then
+      before = credentials.is_prompt_source(before) and "a typed password" or before
+      return string.format(" with the password from %s. Decrypt used %s", now, before)
+    end
+  end
+  return ""
 end
 
----The keys and labels that inline values had before they were decrypted, per buffer.
+---What inline values had before they were decrypted, per buffer.
 ---
 ---`span` is an extmark over the lines of the value. A line put in directly above
 ---ends up inside it, so `row` marks the first line on its own.
 ---@class AnsibleVaultValueLabel
 ---@field key? string
 ---@field label? string
+---@field opened string[] From `op.decrypt`
 ---@field span integer
 ---@field row integer
 ---@field settled? boolean Encrypted since, or the user was told about it
@@ -381,13 +398,15 @@ vim.api.nvim_create_autocmd("BufUnload", {
 ---@param buf integer
 ---@param key string|nil
 ---@param label string|nil Nil for a value without one, which must not get another's
+---@param opened string[] From `op.decrypt`
 ---@param start_row integer 1-based, inclusive
 ---@param end_row integer 1-based, inclusive
-function M.remember_value_label(buf, key, label, start_row, end_row)
+function M.remember_value_label(buf, key, label, opened, start_row, end_row)
   value_labels[buf] = value_labels[buf] or {}
   table.insert(value_labels[buf], {
     key = key,
     label = label,
+    opened = opened,
     span = vim.api.nvim_buf_set_extmark(buf, VALUE_MARKS, start_row - 1, 0, {
       end_row = end_row,
       end_col = 0,
@@ -452,7 +471,7 @@ end
 ---buffer is decrypted.
 ---@param buf? integer
 ---@param value? AnsibleVaultHeader Of the inline value it is about. One without a label must not get the file's
----@return { file_path?: string, header_label?: string }
+---@return { file_path?: string, header_label?: string, opened?: string[] }
 function M.capture_context(buf, value)
   local context = {}
   if buf and vim.api.nvim_buf_is_valid(buf) then
@@ -465,7 +484,7 @@ function M.capture_context(buf, value)
     if value then
       context.header_label = value.label
     else
-      context.header_label = vim.b[buf].ansible_vault_label
+      context.header_label, context.opened = vim.b[buf].ansible_vault_label, vim.b[buf].ansible_vault_opened
     end
   end
   if not context.file_path then
