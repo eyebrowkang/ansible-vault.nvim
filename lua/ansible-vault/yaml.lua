@@ -288,16 +288,18 @@ local function value_start(line, col, base)
   end
 
   if line:find(":", col, true) then
-    -- Avoid decoding every simple key in a large mapping.
+    -- Avoid scanning every simple key byte by byte in a large mapping.
     local rest = line:match("^[%w_.-]+:[ \t]+(.*)", col)
     if rest then
       return col - 1, rest
     end
-    -- A key's anchor or tag marks its column, even when the key follows a dash.
+    -- Even a key we cannot encrypt (such as an alias) can introduce a
+    -- collection. A colon inside an opening collection belongs to it.
     local key_col = skip_properties(line, col)
-    local key = M.parse_key_line(line:sub(key_col))
-    if key then
-      return col - 1, key.rest
+    local candidate = line:sub(key_col)
+    local colon = not candidate:match("^[%[{]") and scan(candidate, nil, true)
+    if colon then
+      return col - 1, candidate:match("^[ \t]*(.*)", colon + 1)
     end
   end
   return base, line:sub(col), explicit
