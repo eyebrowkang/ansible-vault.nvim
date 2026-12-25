@@ -19,6 +19,12 @@ function M.encrypt(target, opts)
     return
   end
 
+  local content, encoding_err = buffer.encoded_bytes(target)
+  if not content then
+    vim.notify("VaultEncrypt: " .. encoding_err, vim.log.levels.ERROR)
+    return
+  end
+
   local context = buffer.capture_context(target)
   local operation = buffer.start_operation(target, "encrypt")
   if not operation then
@@ -26,7 +32,6 @@ function M.encrypt(target, opts)
   end
 
   local tick = buffer.changedtick(target)
-  local content = buffer.bytes(target)
 
   -- Before asking for a password: a timer can save the buffer during the prompt.
   local finish = plaintext.refuse_writes_until(target, operation, function(success, output)

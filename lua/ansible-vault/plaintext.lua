@@ -406,14 +406,9 @@ local function write_plaintext(session, path, bang)
     end
   end
 
-  local data = buffer.encoded_bytes(buf)
+  local data, encoding_err = buffer.encoded_bytes(buf)
   if not data then
-    return false,
-      string.format(
-        "nothing was written because this text cannot be saved as %s; "
-          .. "use :setlocal fileencoding=utf-8 nobomb to save it as UTF-8",
-        vim.bo[buf].fileencoding
-      )
+    return false, "nothing was written because " .. encoding_err
   end
 
   local current, target_err = fs.signature(path)

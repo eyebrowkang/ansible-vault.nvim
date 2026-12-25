@@ -244,7 +244,8 @@ check("whole Encrypt then :w saves ciphertext only", function()
   reset({ password_files = pass })
 
   local path = dir .. "/live.yml"
-  write_file(path, "api_key: SUPERSECRET\n")
+  local bytes = "\239\187\191# caf\195\169\r\napi_key: SUPERSECRET\r\n"
+  write_file(path, bytes)
   local buf = open_file(path)
   vim.cmd("VaultEncrypt")
   wait_until(function()
@@ -257,7 +258,7 @@ check("whole Encrypt then :w saves ciphertext only", function()
   assert_true(contents:find("SUPERSECRET", 1, true) == nil, "plaintext reached disk")
   local ok, plaintext = opens_with(pass, path)
   assert_true(ok, "the configured password should open it")
-  assert_eq(plaintext, "api_key: SUPERSECRET\n", "the content must round trip")
+  assert_eq(plaintext, bytes, "the content must round trip")
 end)
 
 check("whole Edit writes ciphertext the same password opens", function()

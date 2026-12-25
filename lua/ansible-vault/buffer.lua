@@ -69,13 +69,21 @@ end
 ---does not agree with Neovim on their byte order and BOM.
 ---@param buf integer
 ---@return string|nil bytes
+---@return string|nil err
 function M.encoded_bytes(buf)
   local data, encoding = M.bytes(buf), vim.bo[buf].fileencoding
   if encoding == "" or encoding == "utf-8" then
     return (vim.bo[buf].bomb and "\239\187\191" or "") .. data
   end
   local encoded = not encoding:find("^u[ct][sf]") and vim.iconv(data, "utf-8", encoding)
-  return encoded and vim.iconv(encoded, encoding, "utf-8") == data and encoded or nil
+  if encoded and vim.iconv(encoded, encoding, "utf-8") == data then
+    return encoded
+  end
+  return nil,
+    string.format(
+      "this text cannot be converted to %s; use :setlocal fileencoding=utf-8 nobomb to make it UTF-8",
+      encoding
+    )
 end
 
 ---What the file of each buffer was when Neovim last read or wrote it: a digest of

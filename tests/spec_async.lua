@@ -2361,6 +2361,49 @@ end
     end
   end
 
+  ---Ansible encrypts the bytes of the file, not the text an editor shows for them.
+  for name, case in pairs({
+    ["latin1"] = { read = "++enc=latin1", bytes = "# caf\233\r\nkey: \233\r\n" },
+    ["UTF-8 with a BOM"] = { bytes = "\239\187\191# caf\195\169\nkey: value" },
+    ["latin1, with text that does not fit"] = { read = "++enc=latin1", bytes = "# caf\233\n", add = "\226\130\172" },
+    ["UTF-16"] = { bytes = "\255\254" .. vim.iconv("key: \195\169\n", "utf-8", "utf-16le"), refused = true },
+  }) do
+    tests["whole Encrypt keeps the bytes of the file or refuses: " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local path = fake.dir .. "/vars.yml"
+      H.write_file(path, case.bytes)
+      vim.cmd("silent edit " .. (case.read or "") .. " " .. vim.fn.fnameescape(path))
+      local buf = vim.api.nvim_get_current_buf()
+      if case.add then
+        vim.api.nvim_buf_set_lines(buf, -1, -1, false, { case.add })
+      end
+
+      local expected = case.bytes
+      if case.add or case.refused then
+        local before = H.lines(buf)
+        H.command_fails("VaultEncrypt")
+        yes(H.notification_contains("fileencoding=utf-8"), H.notification_text())
+        eq(H.lines(buf), before)
+        eq(H.calls(fake), 0)
+        vim.cmd("setlocal fileencoding=utf-8 nobomb")
+        expected = H.text(buf) .. "\n"
+      end
+      vim.cmd("VaultEncrypt")
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end)
+      vim.cmd("silent write")
+      yes(vim.startswith(H.read_file(path), "$ANSIBLE_VAULT;"), "Ansible must recognize the file")
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return not H.encrypted(buf)
+      end)
+      vim.cmd("silent write")
+      eq(H.read_file(path), expected)
+    end
+  end
+
   tests["a value encrypted and decrypted again before a save needs no bang"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
