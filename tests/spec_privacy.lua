@@ -479,6 +479,28 @@ return function(H, tests)
     assert_no_persisted_copy(dirs)
   end
 
+  ---Plugins repeat read events for buffers that are already open.
+  for _, events in ipairs({ { "BufNewFile" }, { "BufReadPre", "BufReadPost" } }) do
+    tests["repeating " .. table.concat(events, " and ") .. " does not unprotect a decrypted buffer"] = function()
+      H.reset_config(H.create_fake_vault())
+      local buf = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
+      -- Twice, because the first reload is what could leave something behind.
+      for _ = 1, 2 do
+        vim.cmd("silent edit!")
+        vim.cmd("VaultDecrypt")
+        H.wait_until(function()
+          return H.text(buf):find(SECRET, 1, true) ~= nil
+        end)
+      end
+      for _, event in ipairs(events) do
+        vim.cmd("silent doautocmd <nomodeline> " .. event)
+      end
+      H.assert_hardened(buf)
+      vim.cmd("silent write")
+      no(vim.bo[buf].modified, "the plugin must still own the write")
+    end
+  end
+
   --- Hardening that cannot be established at all ----------------------------
 
   ---Each of these sabotages one hardening step and checks the plugin gives up

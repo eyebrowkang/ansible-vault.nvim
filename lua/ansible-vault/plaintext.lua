@@ -108,16 +108,19 @@ end
 ---Put a buffer's options back once a read has replaced what it held.
 ---@param buf integer
 local function restore_on_read(buf)
+  local id
   -- `BufNewFile` as well as `BufReadPost`: re-editing a file that has since
   -- been deleted fires only the former, and the buffer is just as empty either
   -- way. A read that fails outright fires neither, and that buffer keeps its
   -- hardened options deliberately — `:w` then failing with E676 is the correct
   -- end of a write path whose owner is gone.
-  pcall(vim.api.nvim_create_autocmd, { "BufReadPost", "BufNewFile" }, {
+  id = vim.api.nvim_create_autocmd({ "BufReadPost", "BufNewFile" }, {
     buffer = buf,
-    once = true,
     desc = "Restore normal write behaviour once the plaintext is gone",
     callback = function()
+      -- Not `once`, which would keep the other event waiting. That one could then
+      -- unprotect what is decrypted by the time it comes.
+      vim.api.nvim_del_autocmd(id)
       -- A read replaces the *contents*, but it is itself one undoable change,
       -- so the plaintext it replaced is still one `:undo` away. The swap file and
       -- persistent undo come back only if the history *actually* went away.
@@ -277,12 +280,13 @@ function M.manage(session)
       "a partial or appending write would put this buffer's plaintext on disk "
         .. "unencrypted, bypassing the vault writer; write the whole buffer instead"
     )
-  ) and installed(pcall(vim.api.nvim_create_autocmd, { "BufUnload", "BufWipeout", "BufReadPre" }, {
+  ) and installed(pcall(vim.api.nvim_create_autocmd, { "BufUnload", "BufWipeout" }, {
     buffer = buf,
     desc = "Drop the Ansible Vault session for a buffer being replaced",
     callback = function()
       -- BufUnload fires while the plaintext is still in the buffer, so the
-      -- options stay locked down until a read has replaced it.
+      -- options stay locked down until a read has replaced it. It comes before
+      -- every read, and unlike the read events no plugin repeats it.
       M.release(buf, "on_read")
     end,
   })) and vim.bo[buf].buftype == "acwrite" and vim.bo[buf].swapfile == false and vim.bo[buf].undofile == false
