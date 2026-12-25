@@ -1182,10 +1182,12 @@ end
 ---The settings a session keeps for its saves, whatever `setup()` says by then.
 ---
 ---After `:cd` a relative path would hand the plaintext to another program, or
----encrypt it with another password, so the paths are settled now.
+---encrypt it with another password. So the paths are settled now, and so is what
+---Ansible's environment variables and configuration say.
 ---@param opts? table
+---@param context { file_path?: string }
 ---@return table|nil snapshot nil once the failure is reported
-local function session_settings(opts)
+local function session_settings(opts, context)
   local executable, err = cli.executable(opts)
   if not executable then
     vim.notify(err, vim.log.levels.ERROR)
@@ -1194,6 +1196,7 @@ local function session_settings(opts)
   local snapshot = vim.deepcopy(config.effective(opts))
   snapshot.password_files, snapshot.vault_ids = credentials.sources(snapshot)
   snapshot.ansible_vault_path, snapshot.settled = executable, true
+  snapshot.cfg = ansible_cfg.resolve(context.file_path)
   return snapshot
 end
 
@@ -1241,7 +1244,7 @@ function M.create(opts)
   -- Before going back to an open buffer as well: a command that cannot be saved
   -- must not replace the settings of one that can.
   local context = { file_path = path }
-  local snapshot = session_settings(opts)
+  local snapshot = session_settings(opts, context)
   if not snapshot then
     return
   end
@@ -1354,8 +1357,8 @@ local function decrypt_edit(source, input, opts, context, creds, callback)
   attempt(1)
 end
 
-local function edit_options(opts)
-  local snapshot = session_settings(opts)
+local function edit_options(opts, context)
+  local snapshot = session_settings(opts, context)
   if not snapshot then
     return nil
   end
@@ -1411,7 +1414,7 @@ function M.edit_file(source, opts)
   local tick = buffer.changedtick(source)
   local context = buffer.capture_context(source)
 
-  opts = edit_options(opts)
+  opts = edit_options(opts, context)
   if not opts then
     return
   end
@@ -1528,7 +1531,7 @@ function M.edit_inline(source, block, opts)
   local context = buffer.capture_context(source)
   context.header_label = parsed.header.label
 
-  opts = edit_options(opts)
+  opts = edit_options(opts, context)
   if not opts then
     return
   end

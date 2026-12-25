@@ -445,7 +445,8 @@ end
 ---@return AnsibleVaultPlan
 ---@return string|nil err
 function M.plan(config, context)
-  local cfg = ansible_cfg.resolve(context and context.file_path or nil)
+  -- An open Create or Edit keeps what was resolved for it.
+  local cfg = config.cfg or ansible_cfg.resolve(context and context.file_path or nil)
   local default_identity = default_label(cfg)
 
   local plan = {

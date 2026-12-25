@@ -3120,21 +3120,31 @@ end
     return text:gsub("%s", ""):find(H.hex(vim.fn.sha256(password)), 1, true) ~= nil
   end
 
+  local list = { "dev@./other", "prod@./pass" }
   for _, case in ipairs({
-    { "Create", { password_files = "./pass" } },
-    { "Create", { vault_ids = { "dev@other", "prod@$AVN_TEST_DIR/pass" }, encrypt_vault_id = "prod" } },
-    { "whole Edit", { vault_ids = { "dev@./other", "prod@./pass" } } },
-    { "inline Edit", { vault_ids = { "dev@./other", "prod@./pass" } } },
+    { "Create", "password_files", "./pass" },
+    { "Create", "vault_ids", { "prod@$AVN_TEST_DIR/pass" } },
+    { "whole Edit", "vault_ids", list },
+    { "inline Edit", "vault_ids", list },
+    { "Create", "ANSIBLE_VAULT_PASSWORD_FILE", "./pass" },
+    { "Create", "ANSIBLE_VAULT_IDENTITY_LIST", "prod@$AVN_TEST_DIR/pass" },
+    { "Create", "ANSIBLE_CONFIG", "ansible.cfg" },
+    { "whole Edit", "ANSIBLE_VAULT_IDENTITY_LIST", table.concat(list, ",") },
+    { "inline Edit", "ANSIBLE_VAULT_IDENTITY_LIST", table.concat(list, ",") },
   }) do
-    local kind, settings = unpack(case)
-    local from = settings.password_files and "password_files" or "vault_ids"
+    local kind, from, value = unpack(case)
     tests["a " .. kind .. " saves with the " .. from .. " it was opened with after :cd"] = function()
       local fake, here, there = H.create_fake_vault(), H.temp_dir(), H.temp_dir()
       for _, dir in ipairs({ here, there }) do
         H.write_file(dir .. "/other", "secret\n")
         H.write_file(dir .. "/pass", dir == here and "old\n" or "wrong\n")
+        H.write_file(dir .. "/ansible.cfg", "[defaults]\nvault_password_file = pass\n")
       end
-      H.reset_config(fake, vim.tbl_extend("keep", settings, { password_files = false }))
+      local in_setup = not from:find("^ANSIBLE_")
+      H.reset_config(fake, vim.tbl_extend("keep", in_setup and { [from] = value } or {}, { password_files = false }))
+      if not in_setup then
+        vim.env[from] = value
+      end
       vim.cmd("cd " .. vim.fn.fnameescape(here))
       vim.env.AVN_TEST_DIR = here
       local input = (kind == "inline Edit" and H.inline or H.envelope)("before")
