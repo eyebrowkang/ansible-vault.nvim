@@ -264,7 +264,7 @@ end
 ---for a window the user cannot see or audit.
 ---@class AnsibleVaultAnswers
 ---@field env table<string, string> Environment of the child, with the password variables
----@field helpers table<string, string|false> Identity or script -> helper that repeats its answer, or false if it failed
+---@field helpers table<string, string|false> Identity or script -> helper that repeats its answer, false if it failed
 ---@field confirm boolean Whether this is a new encryption password
 
 ---@return AnsibleVaultAnswers
@@ -419,7 +419,7 @@ end
 ---@return string[]
 local function project_identities(cfg)
   local identities = vim.list_extend({}, cfg.settings.vault_identity_list or {})
-  if cfg.settings.vault_password_file then
+  if is_nonempty_string(cfg.settings.vault_password_file) then
     table.insert(identities, default_label(cfg) .. "@" .. cfg.settings.vault_password_file)
   end
   return identities
@@ -674,14 +674,14 @@ local function isolated_credentials(plan, identities, answers)
   -- The child has no terminal, and its stdin is already carrying the content.
   env[ASK_ENV] = "False"
   env.ANSIBLE_CONFIG = empty_config
-  env.ANSIBLE_HOME = vim.env.ANSIBLE_HOME or settings.home
-  env.ANSIBLE_LOCAL_TEMP = vim.env.ANSIBLE_LOCAL_TEMP or settings.local_tmp
-  env.ANSIBLE_VAULT_IDENTITY = settings.vault_identity
+  env.ANSIBLE_HOME = os.getenv("ANSIBLE_HOME") or settings.home
+  env.ANSIBLE_LOCAL_TEMP = os.getenv("ANSIBLE_LOCAL_TEMP") or settings.local_tmp
+  env.ANSIBLE_VAULT_IDENTITY = plan.default_identity
   env[ENCRYPT_IDENTITY_ENV] = settings.vault_encrypt_identity
   -- Ansible treats even the string "false" as a request for strict
   -- matching. When unset, leave its boolean default alone.
   env.ANSIBLE_VAULT_ID_MATCH = os.getenv("ANSIBLE_VAULT_ID_MATCH") or settings.vault_id_match
-  env.ANSIBLE_VAULT_ENCRYPT_SALT = vim.env.ANSIBLE_VAULT_ENCRYPT_SALT or settings.vault_encrypt_salt
+  env.ANSIBLE_VAULT_ENCRYPT_SALT = os.getenv("ANSIBLE_VAULT_ENCRYPT_SALT") or settings.vault_encrypt_salt
   return { env = env, cwd = plan.cwd, plan = plan, identities = identities, answers = answers }, nil
 end
 

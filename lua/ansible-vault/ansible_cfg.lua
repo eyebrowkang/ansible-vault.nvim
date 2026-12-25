@@ -63,7 +63,7 @@ end
 ---spelling for the working directory. It does not in a vault id. Done here because
 ---a value from the environment is not meant to name the child's directory.
 ---@param value string
----@param base_dir string|nil
+---@param base_dir? string
 ---@return string
 local function resolve_path_setting(value, base_dir)
   local filled = value:gsub("{{CWD}}", function()
@@ -111,7 +111,7 @@ local function unquote(value)
 end
 
 ---@param value string
----@param base_dir string|nil
+---@param base_dir? string
 ---@return string[]
 local function parse_identity_list(value, base_dir)
   local entries = {}
@@ -305,44 +305,25 @@ local function find_config(start_dir)
 end
 
 ---Settings coming from `ANSIBLE_*` environment variables, which outrank the
----config file.
+---config file even when they are empty.
+---
+---Not read through `vim.env`, where an empty variable looks like a missing one.
 ---@return table
 function M.env_settings()
-  local settings = {}
-
-  local password_file = vim.env.ANSIBLE_VAULT_PASSWORD_FILE
+  local password_file = os.getenv("ANSIBLE_VAULT_PASSWORD_FILE")
+  local identity_list = os.getenv("ANSIBLE_VAULT_IDENTITY_LIST")
+  local ask = os.getenv("ANSIBLE_ASK_VAULT_PASS")
+  -- An empty path would resolve to a directory, which holds no password.
   if password_file and password_file ~= "" then
-    settings.vault_password_file = resolve_path_setting(password_file, nil)
+    password_file = resolve_path_setting(password_file)
   end
-
-  local identity_list = vim.env.ANSIBLE_VAULT_IDENTITY_LIST
-  if identity_list and identity_list ~= "" then
-    local entries = parse_identity_list(identity_list, nil)
-    if #entries > 0 then
-      settings.vault_identity_list = entries
-    end
-  end
-
-  for env_name, key in pairs({
-    ANSIBLE_VAULT_IDENTITY = "vault_identity",
-    ANSIBLE_VAULT_ENCRYPT_IDENTITY = "vault_encrypt_identity",
-  }) do
-    local value = vim.env[env_name]
-    if value and value ~= "" then
-      settings[key] = value
-    end
-  end
-
-  for env_name, key in pairs({
-    ANSIBLE_ASK_VAULT_PASS = "ask_vault_pass",
-  }) do
-    local value = vim.env[env_name]
-    if value and value ~= "" then
-      settings[key] = truthy(value)
-    end
-  end
-
-  return settings
+  return {
+    vault_password_file = password_file,
+    vault_identity_list = identity_list and parse_identity_list(identity_list),
+    vault_identity = os.getenv("ANSIBLE_VAULT_IDENTITY"),
+    vault_encrypt_identity = os.getenv("ANSIBLE_VAULT_ENCRYPT_IDENTITY"),
+    ask_vault_pass = ask and truthy(ask),
+  }
 end
 
 ---@class AnsibleVaultCfg

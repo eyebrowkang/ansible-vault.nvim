@@ -1327,6 +1327,40 @@ return function(H, tests)
     end
   end
 
+  ---Set but empty still outranks the file, as `ansible-config dump` shows.
+  tests["an empty ANSIBLE_* variable switches the ansible.cfg setting off"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false, vault_ids = "mine@/mine" })
+    H.patch(vim.fn, "inputsecret", function()
+      return ""
+    end)
+    local root = H.make_project({
+      "[defaults]",
+      "ask_vault_pass = true",
+      "vault_password_file = .vault_pass",
+      "vault_identity_list = prod@old",
+      "vault_encrypt_identity = prod",
+      "vault_identity = team",
+    })
+    for _, name in ipairs({ "PASSWORD_FILE", "IDENTITY_LIST", "ENCRYPT_IDENTITY", "IDENTITY" }) do
+      vim.env["ANSIBLE_VAULT_" .. name] = ""
+    end
+    vim.env.ANSIBLE_ASK_VAULT_PASS = ""
+    local context = { file_path = root .. "/group_vars/prod/vault.yml" }
+    eq(H.resolve_credentials(nil, context).identities, { "mine@/mine" })
+
+    H.reset_config(fake, { password_files = H.make_password_file(fake.dir) })
+    vim.env.ANSIBLE_VAULT_IDENTITY = ""
+    vim.env.ANSIBLE_ASK_VAULT_PASS = ""
+    vim.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY = ""
+    local buf = H.new_file_buffer(root, "vars.yml", { "plain: value" })
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    eq(H.lines(buf)[1], "$ANSIBLE_VAULT;1.1;AES256", "Ansible takes an empty default label for none")
+  end
+
   tests["a symlinked ansible.cfg is discovered upward and its relative paths resolve against it"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
