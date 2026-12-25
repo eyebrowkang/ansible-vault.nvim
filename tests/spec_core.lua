@@ -1550,6 +1550,47 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  for _, how in ipairs({ "option", "permissions" }) do
+    for _, action in ipairs({ "Edit", "Decrypt", "Rekey" }) do
+      tests[("%s overwrites a read-only file only with a bang (%s)"):format(action, how)] = function()
+        local fake, buf, path = fixture()
+        if how == "option" then
+          vim.bo[buf].readonly = true
+        else
+          vim.fn.setfperm(path, "r--r--r--")
+          vim.cmd("silent edit")
+        end
+        local before, mode = H.read_file(path), vim.fn.getfperm(path)
+
+        if action == "Rekey" then
+          local new = vim.fn.fnameescape(H.make_password_file(fake.dir, "new-secret", "new pass"))
+          H.command_fails("VaultRekey --new-vault-password-file " .. new)
+          yes(H.notification_contains("use :VaultRekey!"), H.notification_text())
+          eq(H.calls(fake), 0, "nothing may be asked for or run first")
+          vim.cmd("VaultRekey! --new-vault-password-file " .. new)
+          H.wait_until(function()
+            return H.notification_contains("rekeyed successfully")
+          end)
+        else
+          vim.cmd("Vault" .. action)
+          H.wait_until(function()
+            return H.lines(0)[1] == "plain: old"
+          end)
+          vim.api.nvim_buf_set_lines(0, 0, -1, false, { "plain: new" })
+          local message = H.write_fails()
+          yes(message:find("add ! to override", 1, true), message)
+          eq(H.read_file(path), before)
+          vim.cmd("silent write!")
+        end
+        no(H.read_file(path) == before)
+        eq(vim.fn.getfperm(path), mode)
+        if action == "Decrypt" and how == "option" then
+          vim.cmd("silent write")
+        end
+      end
+    end
+  end
+
   tests["Rekey refuses a modified buffer and a buffer with no file"] = function()
     local fake, buf = fixture()
     local new = H.make_password_file(fake.dir, "new-secret", "new pass")

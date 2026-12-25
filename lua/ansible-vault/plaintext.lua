@@ -439,6 +439,8 @@ local function write_plaintext(session, path, bang)
     -- {other}` copies the text elsewhere and leaves this buffer unsaved.
     if buffer.is_valid(buf) then
       vim.bo[buf].modified = false
+      -- Only `:w!` gets here with it on, and turns it off for an ordinary buffer.
+      vim.bo[buf].readonly = false
     end
     announce_write(buf)
   end

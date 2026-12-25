@@ -35,6 +35,14 @@ function M.changedtick(buf)
   return vim.b[buf].changedtick or 0
 end
 
+---Whether Neovim would want a `!` before it overwrites a buffer's file.
+---@param buf integer
+---@return boolean
+function M.is_readonly(buf)
+  local name = vim.api.nvim_buf_get_name(buf)
+  return vim.bo[buf].readonly or vim.uv.fs_stat(name) ~= nil and not vim.uv.fs_access(name, "W")
+end
+
 ---@param buf integer
 ---@return string
 function M.content(buf)

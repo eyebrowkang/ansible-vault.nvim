@@ -1477,6 +1477,8 @@ function M.edit_file(source, opts)
         vim.notify("VaultEdit: the decrypted content could not be put in a buffer", vim.log.levels.ERROR)
         return
       end
+      -- Neovim then asks for a `!`, as it would for the file itself.
+      vim.bo[buf].readonly = buffer.is_readonly(source)
 
       local opened, failure = open_session({
         buf = buf,

@@ -719,6 +719,7 @@ local COMMANDS = {
     name = "VaultRekey",
     desc = "Rekey the vault file, or one inline !vault value",
     flags = "rekey",
+    bang = true,
     range = true,
     run = vault_rekey,
   },

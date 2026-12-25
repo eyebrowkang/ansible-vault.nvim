@@ -162,6 +162,10 @@ function M.rekey(target, opts)
     vim.notify("VaultRekey cannot read " .. file .. ": " .. (read_err or "file not found"), vim.log.levels.ERROR)
     return
   end
+  if buffer.is_readonly(target) and not opts.bang then
+    vim.notify(file .. " is read-only; use :VaultRekey! to overwrite it", vim.log.levels.ERROR)
+    return
+  end
   if not yaml.vault_lines(source) then
     vim.notify("VaultRekey: " .. file .. " is not an Ansible Vault file on disk", vim.log.levels.ERROR)
     return
