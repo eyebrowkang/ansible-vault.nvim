@@ -75,10 +75,10 @@ asking. The search includes parent directories of the target file, even
 when Neovim started elsewhere. Changing directory alone does not prevent
 this. See |ansible-vault-ansible-cfg|.
 
-Even with your own `--vault-password-file` or `--vault-id`, Decrypt, View
-and Rekey can run project scripts. Edit can try them if your password
-fails. Encrypt and Create can select a project identity by label when
-you have not supplied a source on the command line.
+Even with your own `--vault-password-file` or `--vault-id`, View and
+Rekey can run project scripts. Decrypt and Edit can try them if your
+password fails. Encrypt and Create can select a project identity by label
+when you have not supplied a source on the command line.
 
 Check unfamiliar projects before running a vault command.
 
@@ -185,7 +185,8 @@ new command's arguments and current settings.
     including during prompts.
     After cancellation or failure a write can save plaintext again.
     Whole-buffer encryption restores ordinary writes. Range encryption
-    keeps the existing write behaviour, including after Decrypt.
+    keeps the existing write behaviour, including after Decrypt. If another
+    program changed the file, see |ansible-vault-file-changes|.
 
     Check |ansible-vault-backup| before saving an encrypted file over
     plaintext. For undo and encodings see |ansible-vault-undo| and
@@ -215,9 +216,9 @@ new command's arguments and current settings.
     for a new password and sets the label to prod. >vim
         :VaultRekey --new-vault-id prod@prompt
 <
-    Whole file   Start with no unsaved changes. Reload with `:edit` first
-                 if the file may have changed. Rekey reads and replaces
-                 the file on disk immediately, then refreshes the buffer.
+    Whole file   Start with no unsaved changes. Rekey replaces the file
+                 on disk immediately, then refreshes the buffer. It stops
+                 if the file changed since it was read, even with `!`.
                  Use `:VaultRekey!` to overwrite a read-only file.
     Inline       Rekey replaces only the selected ciphertext in the source
                  buffer. Plaintext never appears there. Save the YAML
@@ -411,11 +412,12 @@ Opening a vault ~
     6. Project sources (`vault_identity_list` then `vault_password_file`).
     7. Prompt if no source is configured.
 
-    Decrypt, View and Rekey also load project sources after steps 2–5.
-    Edit tries them after steps 3–5 and stops loading sources on the first
-    successful decryption. A failed source can produce a warning even if
-    another one works. Ansible can prefer a matching label or require one
-    with strict ID matching. See |ansible-vault-trust| before using scripts.
+    View and Rekey also load project sources after steps 2–5. Decrypt
+    tries them after steps 2–5 and Edit after steps 3–5. Both stop at the
+    first source that opens the vault. A failed source can produce a
+    warning even if another one works. With strict ID matching Ansible
+    requires a matching label. See |ansible-vault-trust| before using
+    scripts.
 
     For a write, only the chosen credential can encrypt the result. If
     it fails, nothing is written. See |ansible-vault-vault-id-label|.
@@ -427,7 +429,7 @@ An empty answer cancels the operation. Both `prompt` and
 `prompt_ask_vault_pass` request input in Neovim.
 
 - Opening a vault asks once per distinct prompting identity. You may be
-  asked for several passwords before Edit tries the first one.
+  asked for several passwords before Decrypt or Edit tries the first one.
 - On a normal Edit save, re-enter the password that opened the vault.
   A wrong answer leaves the edit open for retry.
 - Encrypt and Create ask twice for a new password, only for the selected
@@ -460,6 +462,11 @@ Encrypt and Create ~
     count under the default identity (`vault_identity`, normally `default`).
     A matching source wins even with `ask_vault_pass` enabled.
     `--ask-vault-password` skips this search and always uses typed input.
+
+    Encrypt after Decrypt keeps the source that opened the vault if the
+    label is still the one it had, or if nothing selects one. The source
+    must still be configured and readable. If another one is used instead,
+    the Encrypt message names both. Typed passwords are asked for again.
 
     When no source matches ~
 
@@ -500,9 +507,10 @@ Encrypted password files ~
 
 LABELS OF INLINE VALUES                           *ansible-vault-value-label*
 
-After Decrypt the buffer remembers the value's label for range encryption.
-You can edit the key or value, move the line and insert lines around it.
-Use `o` or `O` to add lines. <Enter> at the end counts as splitting a line.
+After Decrypt the buffer remembers the value's label, or that it had none,
+and the source of its password. Range encryption uses both. You can edit
+the key or value, move the line and insert lines around it. Use `o` or `O`
+to add lines. <Enter> at the end counts as splitting a line.
 
 "A value decrypted in this buffer had vault ID" ~
     Check the label before saving. Deleting, splitting, joining or
@@ -932,6 +940,12 @@ Unexpected password prompt or wrong source ~
         the check out of date, even missing a later change. Use `:write!`
         only to replace the file with the current plaintext.
 
+    Encrypt ~
+        A change found before or during encryption still blocks `:write`
+        afterwards, or Neovim asks before overwriting. Compare the file
+        first. `:write!` replaces it with the buffer, `:edit!` discards
+        the buffer.
+
     Create or whole-file Edit ~
         Before opening Edit, reload stale ciphertext with `:edit`. A change
         while opening can cancel the edit. A file appearing or changing
@@ -945,10 +959,8 @@ Unexpected password prompt or wrong source ~
         modification time. See also |ansible-vault-edit-conflicts|.
 
     Whole-file Rekey ~
-        "changed on disk during the rekey" leaves the file alone. A change
-        BEFORE the command can go unnoticed. The file on disk can be
-        rekeyed with the old buffer's label. Reload first and check the
-        header. Use `--new-vault-id` to specify the intended label.
+        The file is left alone. Reload it with `:edit`, check the header
+        and run the command again.
 
                                                *ansible-vault-edit-conflicts*
 "This buffer's text is not lost" ~

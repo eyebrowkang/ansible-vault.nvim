@@ -64,6 +64,12 @@ invariants, not preferences.
   on another password locks out everyone who has the right one. Try a
   remembered label before the project default for the same reason. A prompt can
   ask for any label explicitly.
+- Encrypt after Decrypt **keeps the password that opened the vault**, once the
+  label is settled and is the one it had, or nothing names one. Two sources can
+  carry the same label or none, and the user's own would lock out the project.
+  Remember only the name of the source, in memory. If it is gone from the
+  configuration or cannot be read, the rule above decides and the message says
+  so.
 - Keep project password scripts out of the `ansible-vault` child. It passes
   its environment, including typed passwords, to programs it starts. Run
   external password scripts separately and give Ansible only password files
@@ -81,8 +87,9 @@ invariants, not preferences.
   used to be a vault. A plaintext file the user saved and reopens later is
   just a file, and treating it as anything else re-introduces the copy this
   plugin exists to avoid.
-- Keep inline labels **in memory only**. Follow the value by its lines and
-  check its key. Reuse a label only for a value that is certainly the same one.
+- Keep inline labels, and the source of the password, **in memory only**.
+  Follow the value by its lines and check its key. Reuse them, or the fact that
+  it had no label, only for a value that is certainly the same one.
   Otherwise name the label to the user and do not apply it. Identical keys and
   keyless values give us no way to detect a swap of text in place.
 - Write-to-shell commands and filters bypass the file write guards. They
