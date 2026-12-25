@@ -30,62 +30,38 @@ local is_nonempty_string = config.is_nonempty_string
 ---Neovim hands the argument list over as one string, so paths with spaces have to
 ---survive here or they cannot be passed at all:
 ---`:VaultEdit --vault-password-file "~/my secrets/pass"`.
----@param args string|nil
----@return string[]
+---@param args string
+---@return string[] args
+---@return string|nil open_quote
 local function parse_command_args(args)
-  if not is_nonempty_string(args) then
-    return {}
-  end
-
-  local function is_space(char)
-    return char == " " or char == "\t"
-  end
-
-  local result = {}
+  local result, token, quote = {}, nil, nil
   local i = 1
-  local len = #args
-  while i <= len do
+  while i <= #args do
     local c = args:sub(i, i)
-    if is_space(c) then
-      i = i + 1
-    else
-      local token = {}
-      local quote = nil
-
-      while i <= len do
-        c = args:sub(i, i)
-
-        if quote then
-          if c == quote then
-            quote = nil
-            i = i + 1
-          elseif c == "\\" and i < len then
-            i = i + 1
-            table.insert(token, args:sub(i, i))
-            i = i + 1
-          else
-            table.insert(token, c)
-            i = i + 1
-          end
-        elseif is_space(c) then
-          break
-        elseif c == "'" or c == '"' then
-          quote = c
-          i = i + 1
-        elseif c == "\\" and i < len then
-          i = i + 1
-          table.insert(token, args:sub(i, i))
-          i = i + 1
-        else
-          table.insert(token, c)
-          i = i + 1
-        end
+    if not quote and (c == " " or c == "\t") then
+      if token then
+        table.insert(result, table.concat(token))
+        token = nil
       end
-
-      table.insert(result, table.concat(token))
+    else
+      token = token or {}
+      if c == quote then
+        quote = nil
+      elseif not quote and (c == "'" or c == '"') then
+        quote = c
+      elseif c == "\\" and i < #args then
+        i = i + 1
+        table.insert(token, args:sub(i, i))
+      else
+        table.insert(token, c)
+      end
     end
+    i = i + 1
   end
-  return result
+  if token then
+    table.insert(result, table.concat(token))
+  end
+  return result, quote
 end
 
 ---Flags that name which credential opens a vault, spelled exactly as
@@ -186,10 +162,15 @@ end
 ---
 ---A path is made absolute here rather than when it is used: `:VaultEdit` and
 ---`:VaultCreate` use it again at every save, and `:cd` may have come between.
----@param args string[]
+---@param text string
 ---@param command table
 ---@return table|nil parsed, string|nil err
-local function parse_operation_options(args, command)
+local function parse_operation_options(text, command)
+  local args, quote = parse_command_args(text)
+  if quote then
+    return nil, "unmatched quote. Escape it with a backslash or enclose the path in matching quotes."
+  end
+
   local flags = FLAG_SETS[command.flags]
   local result = { overrides = {}, positionals = {} }
   local seen = {}
@@ -746,7 +727,7 @@ local function register_commands()
     vim.api.nvim_create_user_command(command.name, function(cmd_opts)
       check_version()
 
-      local parsed, err = parse_operation_options(parse_command_args(cmd_opts.args), command)
+      local parsed, err = parse_operation_options(cmd_opts.args, command)
       if not parsed then
         vim.notify(string.format(":%s: %s", command.name, err), vim.log.levels.ERROR)
         return
