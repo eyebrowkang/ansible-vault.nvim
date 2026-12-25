@@ -1448,6 +1448,8 @@ end
     ["replaced with the whole buffer"] = "%!cat",
     ["read again"] = "edit!",
     ["wiped and opened again"] = "bwipeout",
+    ["closed with :bdelete and opened again"] = "bdelete",
+    ["unloaded without 'hidden' and opened again"] = "set nohidden | close",
   }) do
     tests["inline Edit can save after its source was " .. how .. " and Edit was run again"] = function()
       local _, source, scratch, path = inline_edit_fixture()
@@ -1457,6 +1459,7 @@ end
       if how:find("opened again", 1, true) then
         vim.api.nvim_set_current_win(vim.fn.win_findbuf(scratch)[1])
         local message = H.write_fails()
+        yes(message:find("was closed", 1, true), message)
         yes(message:find("open the file again, run :VaultEdit", 1, true), message)
         vim.cmd("split")
         source = H.open_file(path)
@@ -1505,7 +1508,7 @@ end
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
     pcall(vim.api.nvim_buf_delete, source, { force = true })
     local message = H.write_fails()
-    yes(message:find("no longer exists", 1, true), message)
+    yes(message:find("was closed", 1, true), message)
     yes(message:find("ansible-vault-troubleshooting", 1, true), message)
     yes(vim.bo[scratch].modified)
     eq(H.calls(fake, "encrypt"), 0, "there is nowhere to put the result, so nothing should run")
@@ -2738,6 +2741,46 @@ end
     end)
     yes(vim.api.nvim_buf_is_valid(whole), "the value has to have somewhere to go back to")
     yes(vim.bo[whole].modified)
+  end
+
+  tests["an inline Edit can be saved after the whole Edit it is in was saved first"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local input = table.concat(H.inline("nested"), "\n") .. "\n"
+    local source = H.new_file_buffer(fake.dir, "vault.yml", H.envelope(input))
+    local whole = H.open_scratch("VaultEdit", source)
+    local inline = H.open_scratch("VaultEdit", whole)
+    vim.api.nvim_buf_set_lines(inline, 0, -1, false, { "changed" })
+    vim.cmd("wincmd p")
+    vim.api.nvim_buf_set_lines(whole, -1, -1, false, { "other: new" })
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(whole)
+    end)
+
+    vim.cmd("sbuffer " .. inline)
+    local message = H.write_fails()
+    yes(message:find("was closed", 1, true), message)
+    eq(H.lines(inline), { "changed" })
+
+    -- The way back the help describes.
+    vim.cmd("sbuffer " .. source)
+    whole = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    eq(H.open_scratch("VaultEdit", whole), inline)
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(inline)
+    end)
+    vim.cmd("sbuffer " .. whole)
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(whole)
+    end)
+    vim.api.nvim_win_set_buf(0, source)
+    whole = H.open_scratch("VaultEdit", source)
+    eq(H.lines(whole)[#H.lines(whole)], "other: new")
+    eq(value_at(whole, 1), "changed")
   end
 
   ---Kept only for the inline Edit, the whole file has to go when that one goes.

@@ -109,9 +109,9 @@ end
 ---@return string|nil err
 local function check_inline_source(session)
   local source = session.source_buf
-  if not buffer.is_valid(source) then
+  if not vim.api.nvim_buf_is_loaded(source) then
     return false,
-      "the buffer this value came from no longer exists; nothing was written back. "
+      "the buffer this value came from was closed; nothing was written back. "
         .. (
           source_name(session) == "" and "This buffer's text is not lost; copy it from here"
           or RECONNECT:format("open the file again, ", "the value")
