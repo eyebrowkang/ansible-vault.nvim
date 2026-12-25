@@ -182,6 +182,9 @@ local function parse_operation_options(text, command)
     local flag = flags[arg]
 
     if flag then
+      if given[arg] and not flag.list then
+        return nil, "specify " .. arg .. " only once"
+      end
       local value = true
       if flag.value then
         value = args[index + 1]
@@ -504,9 +507,7 @@ local function complete_args(arg_lead, cmd_line, cursor_pos, command)
     return {}
   end
 
-  -- An argument already given is not a suggestion. Repeating a flag that takes
-  -- one value silently replaces it, and a flag that contradicts one already
-  -- there fails the whole command, so neither belongs in the list.
+  -- Omit single-value flags already given and flags that conflict with them.
   local typed, positionals = scan_given(given, flags)
 
   local candidates = {}
