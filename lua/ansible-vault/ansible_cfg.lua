@@ -36,13 +36,6 @@ local KEYS = {
   ask_vault_pass = "boolean",
 }
 
----@type table<string, { signature: table|nil, defaults: table<string, string> }>
-local cache = {}
-
-function M.clear_cache()
-  cache = {}
-end
-
 ---@param value string
 ---@return boolean
 local function truthy(value)
@@ -202,30 +195,16 @@ local function read_defaults(file)
   return defaults
 end
 
----The `[defaults]` options of the config at `path`, as they are written there.
----
----Cached as written, because the variables in them can change while Neovim runs
----and Ansible will read the values of the moment.
----@param path string
----@return table<string, string>
-local function cached_defaults(path)
-  local signature = fs.signature(path)
-  local cached = cache[path]
-  if not cached or not fs.same_signature(cached.signature, signature) then
-    local file = io.open(path, "r")
-    cached = { signature = signature, defaults = file and read_defaults(file) or {} }
-    cache[path] = cached
-    if file then
-      file:close()
-    end
-  end
-  return cached.defaults
-end
-
+---Read anew each time: the file and the variables in it can change while Neovim
+---runs, and Ansible will read the values of the moment.
 ---@param path string
 ---@return table
 local function file_settings_from(path)
-  local defaults = cached_defaults(path)
+  local file = io.open(path, "r")
+  local defaults = file and read_defaults(file) or {}
+  if file then
+    file:close()
+  end
   local settings = {}
   local base_dir = vim.fn.fnamemodify(path, ":h")
   for key, kind in pairs(KEYS) do

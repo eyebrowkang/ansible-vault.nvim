@@ -1290,7 +1290,6 @@ return function(H, tests)
     local here = vim.fn.getcwd()
     -- A directory, which is the harder half of what ANSIBLE_CONFIG accepts.
     vim.env.ANSIBLE_CONFIG = "nested"
-    cfg.clear_cache()
 
     local resolved = cfg.resolve(here .. "/group_vars/prod/vault.yml")
     eq(resolved.cfg_path, here .. "/nested/ansible.cfg", "the child runs elsewhere, so a relative path cannot survive")
@@ -1305,7 +1304,6 @@ return function(H, tests)
     H.reset_config(fake, { password_files = false })
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
     vim.env.ANSIBLE_VAULT_PASSWORD_FILE = H.make_password_file(fake.dir)
-    require("ansible-vault.ansible_cfg").clear_cache()
     local described = credentials.describe(config.values, { file_path = root .. "/group_vars/prod/vault.yml" })
     yes(described.source:find("ANSIBLE_* environment", 1, true) ~= nil, described.source)
   end
@@ -1328,7 +1326,6 @@ return function(H, tests)
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" }, "inner.cfg")
     assert(vim.uv.fs_symlink("inner.cfg", root .. "/ansible.cfg"))
     local cfg = require("ansible-vault.ansible_cfg")
-    cfg.clear_cache()
     local resolved = cfg.resolve(root .. "/group_vars/prod/vault.yml")
     eq(resolved.settings.vault_password_file, root .. "/.vault_pass")
     eq(resolved.cwd, root)

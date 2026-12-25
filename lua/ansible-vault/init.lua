@@ -808,7 +808,6 @@ function M.setup(opts)
   end
 
   config.apply(opts)
-  ansible_cfg.clear_cache()
   register_commands()
 end
 

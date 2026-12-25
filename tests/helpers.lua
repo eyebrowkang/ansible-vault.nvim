@@ -89,7 +89,6 @@ function H.reset_config(fake, opts)
   end
   vim.env.FAKE_VAULT_LOG = fake.log
   require("ansible-vault.cli").timeout_ms = 30000
-  require("ansible-vault.ansible_cfg").clear_cache()
   local config = { ansible_vault_path = fake.path }
   if not opts or opts.password_files ~= false then
     config.password_files = opts and opts.password_files or H.make_password_file(fake.dir)

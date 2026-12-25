@@ -130,7 +130,6 @@ local function make_vault_file(dir, name, content, vault_id, pass)
 end
 
 local function reset(opts)
-  require("ansible-vault.ansible_cfg").clear_cache()
   local config = { ansible_vault_path = ansible_vault }
   for key, value in pairs(opts or {}) do
     config[key] = value
