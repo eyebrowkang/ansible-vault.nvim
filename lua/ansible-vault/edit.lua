@@ -104,7 +104,7 @@ local function check_source(session)
   local unwritten = inline and "nothing was written back. " or "nothing was written. "
 
   if not buffer.is_valid(source) then
-    local recovery = session.source_name == "" and RECOVERY
+    local recovery = session.source_name == "" and "This buffer's text is not lost; copy it from here"
       or RECONNECT:format("open the file again, ", inline and "the value" or "it")
     return false, origin .. "no longer exists; " .. unwritten .. recovery
   end
@@ -1458,7 +1458,7 @@ function M.edit_inline(source, block, opts)
   -- A list item has no key.
   local value_name = parsed.var_name or "the value"
   local source_name = vim.api.nvim_buf_get_name(source)
-  local source_label = source_name ~= "" and vim.fn.fnamemodify(source_name, ":t") or "the buffer"
+  local source_label = source_name ~= "" and vim.fn.fnamemodify(source_name, ":t") or "the unnamed buffer it came from"
   if resume_session(block_editor(source, block), value_name, true) then
     return
   end

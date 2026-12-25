@@ -2726,6 +2726,26 @@ end
     eq(H.lines(H.open_scratch("VaultEdit", source)), { "plain: new" })
   end
 
+  tests["inline Edit says where a value goes when that buffer has no name"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local source = H.new_buffer(H.inline("old"))
+    local scratch = H.open_scratch("VaultEdit", source)
+    yes(H.notification_contains("into the unnamed buffer it came from"), H.notification_text())
+    H.clear_notifications()
+    vim.cmd("silent write")
+    yes(H.notification_contains("into the unnamed buffer it came from"), H.notification_text())
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+
+    scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+    vim.cmd("bwipeout! " .. source)
+    local message = H.write_fails()
+    yes(message:find("copy it from here", 1, true), message)
+  end
+
   tests["Create accepts a path whose buffer was closed with :bdelete"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
