@@ -1384,6 +1384,31 @@ return function(H, tests)
     eq(resolved.ignored, nil)
   end
 
+  ---Ansible looks further when it cannot read a config, so the password would
+  ---silently come from somewhere else.
+  tests["an ansible.cfg that cannot be read is ignored, and said to be"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local outer = H.make_project({ "[defaults]", "vault_identity_list = outer@.vault_pass" })
+    local inner = outer .. "/group_vars/prod"
+    local function resolved()
+      return credentials.describe(config.values, { file_path = inner .. "/vault.yml" })
+    end
+
+    H.write_file(inner .. "/ansible.cfg", "[defaults]\nvault_identity_list = inner@/pass\n")
+    vim.fn.setfperm(inner .. "/ansible.cfg", "---------")
+    for _, from in ipairs({ "the search", inner, inner .. "/ansible.cfg" }) do
+      vim.env.ANSIBLE_CONFIG = from ~= "the search" and from or nil
+      eq(resolved().cfg_path, outer .. "/ansible.cfg", from)
+      yes(resolved().ignored:find("Ignoring " .. inner .. "/ansible.cfg: it cannot be read", 1, true), from)
+    end
+
+    vim.fn.delete(inner .. "/ansible.cfg")
+    vim.fn.mkdir(inner .. "/ansible.cfg")
+    vim.env.ANSIBLE_CONFIG = inner
+    eq(resolved().cfg_path, outer .. "/ansible.cfg", "a directory of that name is no config")
+  end
+
   ---In a Neovim of its own, because what this guards against is a search that
   ---never ends.
   tests["the search for ansible.cfg ends when the working directory is gone"] = function()

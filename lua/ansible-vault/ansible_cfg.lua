@@ -224,32 +224,6 @@ local function file_settings_from(path)
   return settings
 end
 
----@param path string
----@return string|nil
-local function config_from_env()
-  local configured = vim.env.ANSIBLE_CONFIG
-  if not configured or configured == "" then
-    return nil
-  end
-
-  local expanded = fs.expand(configured)
-  local stat = uv.fs_stat(expanded)
-  if not stat then
-    return nil
-  end
-  if stat.type == "directory" then
-    for _, name in ipairs(CONFIG_NAMES) do
-      local candidate = expanded .. "/" .. name
-      if uv.fs_stat(candidate) then
-        return candidate
-      end
-    end
-    return nil
-  end
-
-  return expanded
-end
-
 ---Whether every user on the machine can put files in the directory of `path`.
 ---@param path string
 ---@return boolean
@@ -258,7 +232,8 @@ local function in_world_writable_dir(path)
   return stat ~= nil and bit.band(stat.mode, 2) ~= 0
 end
 
----Find the config file, passing over one that anyone could have written.
+---Find the config file, passing over one that cannot be read, as Ansible does, and
+---one that anyone could have written.
 ---
 ---Ansible refuses a config from a world-writable working directory, because it
 ---can name a script to run. It does not refuse one named in `ANSIBLE_CONFIG`,
@@ -267,12 +242,41 @@ end
 ---@param start_dir string Searched upward only when it is absolute
 ---@return string|nil path
 ---@return string source
----@return string|nil ignored The nearest config passed over
+---@return { path: string, reason: string }|nil ignored The nearest config passed over
 local function find_config(start_dir)
   local ignored
-  local from_env = config_from_env()
-  if from_env then
-    return from_env, "ANSIBLE_CONFIG"
+
+  ---@param path string
+  ---@param searched? boolean Found by walking upward, not at a place the user chose
+  local function usable(path, searched)
+    local stat = uv.fs_stat(path)
+    if not stat or stat.type == "directory" or (searched and stat.type ~= "file") then
+      return false
+    end
+    local reason
+    if not uv.fs_access(path, "R") then
+      reason = "it cannot be read. To use it, make it readable for your user."
+    elseif searched and in_world_writable_dir(path) then
+      reason = "every user can write to its directory. "
+        .. "To use it, run chmod o-w on that directory or set ANSIBLE_CONFIG to the file."
+    end
+    if reason then
+      ignored = ignored or { path = path, reason = reason }
+    end
+    return not reason
+  end
+
+  local configured = vim.env.ANSIBLE_CONFIG
+  if configured and configured ~= "" then
+    local path = fs.expand(configured)
+    if usable(path) then
+      return path, "ANSIBLE_CONFIG", ignored
+    end
+    for _, name in ipairs(CONFIG_NAMES) do
+      if usable(path .. "/" .. name) then
+        return path .. "/" .. name, "ANSIBLE_CONFIG", ignored
+      end
+    end
   end
 
   -- Not `vim.fs.find()`, which expands `$VAR` in the names it returns: the
@@ -281,12 +285,8 @@ local function find_config(start_dir)
   while dir do
     for _, name in ipairs(CONFIG_NAMES) do
       local path = (dir == "/" and "" or dir) .. "/" .. name
-      local stat = uv.fs_stat(path)
-      if stat and stat.type == "file" then
-        if not in_world_writable_dir(path) then
-          return path, "upward", ignored
-        end
-        ignored = ignored or path
+      if usable(path, true) then
+        return path, "upward", ignored
       end
     end
     local parent = vim.fs.dirname(dir)
@@ -294,11 +294,10 @@ local function find_config(start_dir)
   end
 
   local home = fs.expand("~/.ansible.cfg")
-  if uv.fs_stat(home) then
+  if usable(home) then
     return home, "home", ignored
   end
-
-  if uv.fs_stat("/etc/ansible/ansible.cfg") then
+  if usable("/etc/ansible/ansible.cfg") then
     return "/etc/ansible/ansible.cfg", "system", ignored
   end
 
@@ -384,7 +383,7 @@ function M.resolve(file_path)
   end
   -- Ansible reads `~/.ansible.cfg` whatever the mode of the home directory, so
   -- the search can end at the very file it passed over on the way up.
-  if ignored == cfg_path then
+  if ignored and ignored.path == cfg_path then
     ignored = nil
   end
 
@@ -416,11 +415,7 @@ function M.resolve(file_path)
   return {
     cfg_path = cfg_path,
     cfg_source = cfg_source,
-    ignored = ignored and string.format(
-      "Ignoring %s: every user can write to its directory. "
-        .. "To use it, run chmod o-w on that directory or set ANSIBLE_CONFIG to the file.",
-      ignored
-    ) or nil,
+    ignored = ignored and string.format("Ignoring %s: %s", ignored.path, ignored.reason) or nil,
     -- With no config, Ansible searches its cwd again. Keep that search in
     -- the directory we checked, even when Neovim is in another project.
     cwd = cfg_path and vim.fn.fnamemodify(cfg_path, ":h") or start_dir,
