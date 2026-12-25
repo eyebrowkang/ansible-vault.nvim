@@ -244,9 +244,9 @@ These are the four available settings, all optional:
 | `vault_ids` | `label@source`, or `source` alone, or a list of them | `nil` |
 | `encrypt_vault_id` | Identity label to encrypt with | `nil`: see below |
 
-Without `encrypt_vault_id`, the label comes from the header the file had before
-Decrypt, from Ansible's `vault_encrypt_identity`, or from the only identity
-available. If none of these decides between several labels,
+Without `encrypt_vault_id`, the label comes from the header that the file or
+inline value had before Decrypt, from Ansible's `vault_encrypt_identity`, or from
+the only identity available. If none of these decides between several labels,
 encryption is an error. The password is that of the identity with the label, first
 from `setup()`, then from your Ansible configuration. If the project asks for a
 label that has no password, encryption is an error. See
@@ -344,10 +344,13 @@ save you request with Decrypt.
 - With `'autowrite'` or `'autowriteall'` on, commands such as `:make` and `:!cmd`
   can save the plaintext after Decrypt without a `:w`. To keep the file encrypted,
   use Edit or View instead.
+- With `'backup'` on or `'patchmode'` set, the first `:w` after Encrypt can keep
+  a copy of the plaintext file it replaces. Encrypt warns about it; run
+  `:set nobackup patchmode=` before saving. See `:help ansible-vault-backup`.
 - Encrypting a range turns off persistent undo and the swap file, but `:undo`
-  still works in memory. Closing and reopening the file restores them; `:edit!`
-  does so only if you ran Decrypt in that buffer first. Encrypting the whole
-  buffer clears its undo history. See `:help ansible-vault-security`.
+  still works in memory. After saving, `:edit` restores both and clears the undo
+  history. Encrypting the whole buffer clears it at once. See
+  `:help ansible-vault-security`.
 - Partial writes such as `:1w file` and append writes such as `:w >> file` are
   refused in protected buffers. Edit/Create have fixed targets and View refuses
   writing entirely. After Decrypt, `:w file` saves a plaintext copy.

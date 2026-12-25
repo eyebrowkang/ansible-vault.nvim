@@ -47,8 +47,8 @@ every rule below is standing on a bug that already happened. They are
 invariants, not preferences.
 
 - Global options are **warned about, never changed**. `'shada'`, `'backup'`,
-  `'writebackup'`, `'autowrite'` and `'autowriteall'` are the user's;
-  `:checkhealth` reports the risk. Do not "fix" this by mutating globals.
+  `'patchmode'`, `'writebackup'`, `'autowrite'` and `'autowriteall'` are the
+  user's; `:checkhealth` reports the risk. Do not "fix" this by mutating globals.
 - A password is **never written to a file**. If the helper cannot be
   installed, the operation fails. A file that is "removed on exit" is still a
   file a crash leaves behind.
@@ -82,6 +82,9 @@ invariants, not preferences.
   used to be a vault. A plaintext file the user saved and reopens later is
   just a file, and treating it as anything else re-introduces the copy this
   plugin exists to avoid.
+- The label of a decrypted inline value is kept **in memory only**, and used only
+  for a value that is certainly the same one. A wrong label means a password that
+  other people do not have, so a doubtful case is named to the user, not guessed.
 - Shell redirection (`:w !cat > f`, `:%!tee f`) raises nothing this plugin can
   hook, and is out of scope **by decision** — it is an explicit instruction
   from the user, like yanking with `'shada'` on. Do not let the documentation

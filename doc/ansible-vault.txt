@@ -174,6 +174,18 @@ and Rekey. Other YAML entries are left unchanged.
     plaintext. Write once you see the success message. If the command fails
     or you cancel it, the plaintext can be written again.
 
+    With 'backup' on or 'patchmode' set, that write can keep the old file,
+    plaintext included; see |ansible-vault-backup|.
+
+    Without a range, the bytes of the file are encrypted, like `ansible-vault
+    encrypt` does, including a BOM and an encoding other than UTF-8. After
+    Decrypt, such bytes show as `<feff>` or `<e9>`, and a save keeps them. As
+    with `:write`, a few characters that cp932 can store in two ways may come
+    back as the other one.
+    UTF-16 and UTF-32 files, and text that does not fit the 'fileencoding',
+    are refused. To encrypt the file as UTF-8 instead, run
+    `:setlocal fileencoding=utf-8 nobomb` first.
+
     With a range, replace one scalar with an inline `!vault` value, like
     `ansible-vault encrypt_string`. For example, `password: secret`
     becomes: >yaml
@@ -196,7 +208,9 @@ and Rekey. Other YAML entries are left unchanged.
     For inline decryption, other vault values remain encrypted. `:write`
     saves the YAML as shown, including any decrypted values. To encrypt
     only one value again, select its complete scalar and use
-    `[range]VaultEncrypt`. Without a range, Encrypt encrypts the whole YAML.
+    `[range]VaultEncrypt`. It gets the label it had; see
+    |ansible-vault-value-label|. Without a range, Encrypt encrypts the whole
+    YAML.
 
     A file changed on disk after it was read into the buffer, whether before
     or after the decryption, requires `:write!` to overwrite it. Review the
@@ -735,12 +749,12 @@ Encrypt and Create take the label from the first of these that names one:
 
 1. `--encrypt-vault-id`
 2. `encrypt_vault_id` in `setup()`
-3. the header the file had before Decrypt
+3. the header the file or inline value had before Decrypt
 4. Ansible's `vault_encrypt_identity` / `ANSIBLE_VAULT_ENCRYPT_IDENTITY`
 
-A file that had no label, with a format 1.1 header, goes on to number 4. So
-does an inline value, because Decrypt does not remember its label. When the
-new label is not the one the file had, the message after Encrypt names it.
+A vault that had no label, with a format 1.1 header, goes on to number 4. When
+the new label is not the one it had, the message after Encrypt names it. For
+inline values, see also |ansible-vault-value-label|.
 
 The password is then that of the identity with this label, first in `setup()`,
 then in your Ansible configuration. This also holds when `setup()` has
@@ -782,6 +796,25 @@ A new password file keeps the existing label unless another encryption label
 is configured. Rekey does not accept `--encrypt-vault-id`; use the new-ID
 argument when changing its label.
 
+                                                *ansible-vault-value-label*
+LABELS OF INLINE VALUES
+
+After |:VaultDecrypt|, the buffer remembers the label of an inline value for
+the next range Encrypt. You can change the value or its key, move the line,
+and add or delete lines around it. Add lines with `o` or `O`: pressing <Enter>
+at the end of the value counts as splitting it.
+
+If the value was deleted, split or joined with another line since, also when
+you put it back elsewhere, Encrypt does not reuse the label. It does not do so
+either if the key is now the one another decrypted value had. A message then
+names the label. If this is the value that had it, add it yourself: >vim
+    :.VaultEncrypt --encrypt-vault-id prod
+<
+A command that replaces whole lines, as some formatters do, counts as deleting
+them. A command that swaps the text of two values without moving their lines
+goes unnoticed if they have no key, like list items, or the same key. Check
+the labels after that. The labels are gone after `:edit!` and when you close the buffer.
+
 ==============================================================================
 6. PROTECTION AND LIMITS                         *ansible-vault-security*
 
@@ -792,7 +825,9 @@ plaintext by design.
 PROTECTED BUFFERS
 
 - Managed plaintext buffers have 'swapfile' and 'undofile' disabled before
-  decrypted content arrives. Their saves do not create Neovim backup copies.
+  decrypted content arrives. If a setting, a plugin or `:setlocal` turns them
+  on there, the plugin turns them off again. Saves of these buffers do not
+  create Neovim backup copies.
 - View/Edit/Create do not create plaintext editing files. Whole-file
   Edit/Create saves contain ciphertext; inline Edit saves ciphertext into
   the source buffer only. View refuses all writes. `:noautocmd` gets around
@@ -881,6 +916,19 @@ To keep the file encrypted, use |:VaultEdit| or |:VaultView| instead, or turn
 both options off before decrypting: >vim
     :set noautowrite noautowriteall
 <
+BACKUP FILES                                       *ansible-vault-backup*
+
+The write after |:VaultEncrypt| is an ordinary one. With 'backup' on, Neovim
+keeps the file it replaces, which can be the plaintext you just encrypted.
+With 'patchmode' set, it does so if there is no such copy yet. That includes
+a file you decrypted, saved, and encrypted again. Encrypt warns about this
+unless the file on disk is a vault already. Turn the options off before you
+write: >vim
+    :set nobackup patchmode=
+<
+If you have written the file already, look for the copy in 'backupdir', and
+next to the file, and delete it.
+
 WRITE EVENTS
 
 Managed buffers write through a `BufWriteCmd`, for which Neovim fires none of
@@ -945,7 +993,7 @@ buffer its normal options back, then read the file: >vim
 <
 A view file does this each time it is loaded, until you run |:mkview| again in
 the repaired buffer. The other way round, loading a view that was saved before
-the decryption turns the protection of a decrypted buffer off. Neither happens
+the decryption resets the 'buftype' of a decrypted buffer. Neither happens
 without these options, which are not on by default: >vim
     :set viewoptions-=options sessionoptions-=localoptions
 <
@@ -954,15 +1002,19 @@ PERSISTENT UNDO
 Persistent undo is disabled in protected plaintext buffers.
 
 After range encryption, ordinary `:undo` can still recover the value in
-memory. Persistent undo and the swap file are off for that buffer and stay
-off, also after `:edit!`, until you close it and open the file again.
+memory. Persistent undo and the swap file are off for that buffer, so changes
+you have not saved are lost if Neovim crashes. To get both back, save the file
+and read it again with `:edit`. This clears the undo history.
 
 Whole-buffer encryption clears the undo history, so `:undo` cannot bring the
 plaintext back, and returns 'undofile' to your setting.
 
-Reloading a buffer after |:VaultDecrypt|, even if you encrypted a range in it
-since, restores both options but clears its undo history. Do not manually
-re-enable persistent undo on a buffer that has held secrets.
+Reading a buffer again after |:VaultDecrypt| also restores both options and
+clears its undo history.
+
+An undo file from before the encryption can hold the plaintext as well. Saving
+the encrypted file in the same buffer replaces or removes it, if it is where
+'undodir' puts it now. Copies in other directories stay.
 
 REGISTERS AND SHADA                                *ansible-vault-shada*
 
@@ -992,8 +1044,9 @@ OUTSIDE THIS PROTECTION
 - Registers and the ShaDa file can keep secrets you yank, delete, change or
   type; see |ansible-vault-shada|. The plugin does not change global 'shada'.
   With 'clipboard' set, the same text also reaches the system clipboard.
-- Global 'backup' and 'writebackup' remain unchanged and still apply outside
-  managed writes. See |ansible-vault-health| for backup diagnostics.
+- Global 'backup', 'patchmode' and 'writebackup' remain unchanged and still
+  apply outside managed writes. See |ansible-vault-backup|, and
+  |ansible-vault-health| for backup diagnostics.
 - Other plugins, including language servers and AI completion, can read
   decrypted text. A language server already attached to a buffer receives
   what |:VaultDecrypt| puts in it.
@@ -1018,8 +1071,9 @@ your Ansible configuration after those of `setup()`. It checks password files an
 setup, the environment and Ansible configuration for readability, file type
 and permissions. It does not run password scripts, prompt or verify passwords.
 
-The global options checked are 'shada', 'backup', 'writebackup', 'autowrite'
-and 'autowriteall'. The report warns when 'backup' is on or when
+The global options checked are 'shada', 'backup', 'patchmode', 'writebackup',
+'autowrite' and 'autowriteall'. The report warns when 'backup' is on, when
+'patchmode' is set, or when
 'writebackup' is on with 'backupcopy' set to "yes". With other 'backupcopy'
 settings, including the default "auto", enabled 'writebackup' produces an
 informational message about temporary plaintext backups.

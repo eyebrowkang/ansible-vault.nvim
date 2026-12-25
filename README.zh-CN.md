@@ -216,7 +216,7 @@ require("ansible-vault").setup({
 | `vault_ids` | `label@source`、单独的 `source`，或它们的列表 | `nil` |
 | `encrypt_vault_id` | 用于加密的身份标签 | `nil`：见下文 |
 
-未设置 `encrypt_vault_id` 时，标签依次取自 Decrypt 之前的文件头、Ansible 的
+未设置 `encrypt_vault_id` 时，标签依次取自文件或 inline 值在 Decrypt 之前的 header、Ansible 的
 `vault_encrypt_identity`，或唯一可用的身份。有多个标签而这些都不能确定用哪个时，加密会
 报错。密码用带这个标签的身份的，先找 `setup()`，再找 Ansible 配置。项目要求的标签
 没有对应的密码时，加密会报错。详见 `:help ansible-vault-vault-id-label`。
@@ -298,9 +298,12 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
   不再作为受保护 vault 对待。
 - 开启 `'autowrite'` 或 `'autowriteall'` 后，Decrypt 得到的明文可能不经 `:w` 就被
   `:make`、`:!cmd` 等命令保存。想保持文件加密，请改用 Edit 或 View。
-- range 加密会关闭持久 undo 和 swap 文件，但仍能在内存中撤销。关闭 buffer 再打开
-  文件就会恢复；`:edit!` 只在该 buffer 之前执行过 Decrypt 时才能恢复。加密整个
-  buffer 会清空它的 undo 历史。详见 `:help ansible-vault-security`。
+- 开启 `'backup'` 或设置了 `'patchmode'` 时，Encrypt 之后的第一次 `:w` 可能留下
+  被替换的明文文件副本。Encrypt 会提醒；请在保存前执行
+  `:set nobackup patchmode=`。详见 `:help ansible-vault-backup`。
+- range 加密会关闭持久 undo 和 swap 文件，但仍能在内存中撤销。保存后执行 `:edit`
+  就会恢复两者，同时清空 undo 历史。加密整个 buffer 会立即清空 undo 历史。详见
+  `:help ansible-vault-security`。
 - 受保护 buffer 拒绝 `:1w file` 这样的部分写入和 `:w >> file` 这样的追加写入。
   Edit/Create 的目标固定，View 完全禁止写入。Decrypt 之后，`:w file` 会另存一份明文。
   `:noautocmd w file` 会绕过这些限制，从上述任何 buffer 写出明文。详见
