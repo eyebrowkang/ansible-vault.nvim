@@ -8,6 +8,7 @@
 ---the effective configuration through to it.
 local M = {}
 
+local ansible_cfg = require("ansible-vault.ansible_cfg")
 local cli = require("ansible-vault.cli")
 local config = require("ansible-vault.config")
 local credentials = require("ansible-vault.credentials")
@@ -35,7 +36,14 @@ function M.load(creds, callback)
       if creds.encrypt_label then
         creds.args = credentials.write_flags(creds, loaded)
       else
-        creds.args = credentials.flags(loaded, creds.plan.default_identity)
+        -- Ansible opens an encrypted password file with what it loaded before, and
+        -- loads the project's identities first. Here they come last.
+        local plain, encrypted = {}, {}
+        for _, each in ipairs(loaded) do
+          local _, path = ansible_cfg.split_vault_id(each)
+          table.insert(credentials.is_encrypted_file(path) and encrypted or plain, each)
+        end
+        creds.args = credentials.flags(vim.list_extend(plain, encrypted), creds.plan.default_identity)
         for _, skipped in ipairs(failed) do
           vim.notify(cli.load_error(skipped), vim.log.levels.WARN)
         end

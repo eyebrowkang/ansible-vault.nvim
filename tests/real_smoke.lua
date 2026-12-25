@@ -1335,6 +1335,54 @@ for _, source in ipairs({ "ansible.cfg", "setup" }) do
   end
 end
 
+---Ansible opens an encrypted password file with what it loaded before it, and it
+---loads the project's identities first.
+for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "inline VaultRekey" }) do
+  check(name .. " opens the password file with an identity of the project", function()
+    local dir = temp_dir()
+    local dev = password_file(dir, "dev", "dev-secret")
+    local old = password_file(dir, "old", "old-secret")
+    local new = password_file(dir, "new", "new-secret")
+    local wrapped = make_vault_file(dir, "wrapped", "old-secret\n", "dev", dev)
+    write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = dev@dev\n")
+    local command, inline = name:match("%S+$"), name:find("^inline")
+    local path = vault_fixture(dir, inline and "inline" or "file", old)
+    local rekey = command:find("Rekey") and " --new-vault-password-file " .. new or ""
+    for _, setup in ipairs({ {}, { password_files = wrapped }, { vault_ids = "prod@" .. wrapped } }) do
+      reset(setup)
+      notifications = {}
+      local original, windows = read_file(path), #vim.api.nvim_list_wins()
+      local buf = open_file(path)
+      vim.cmd(command .. (next(setup) and "" or " --vault-password-file " .. wrapped) .. rekey)
+      wait_until(function()
+        return #notifications > 0 or #vim.api.nvim_list_wins() > windows
+      end)
+      if command == "VaultView" then
+        assert_eq(notifications, {})
+        vim.cmd("normal q")
+      else
+        assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+      end
+      if rekey ~= "" then
+        assert_true(select(1, opens_with(new, inline and extract_envelope(buf, dir) or path)))
+      end
+      fresh_buffers()
+      write_file(path, original)
+    end
+
+    -- Without the key the message has to name that file.
+    write_file(dir .. "/ansible.cfg", "[defaults]\n")
+    reset({})
+    notifications = {}
+    open_file(path)
+    vim.cmd(command .. " --vault-password-file " .. wrapped .. rekey)
+    wait_until(function()
+      return #notifications > 0
+    end)
+    assert_true(notifications[1].message:find(wrapped, 1, true), notifications[1].message)
+  end)
+end
+
 ---A script that finds the password only while it can read the project's config.
 local function project_script(dir, secret)
   local path = dir .. "/script"

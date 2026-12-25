@@ -202,6 +202,21 @@ function M.load_error(identity)
   return "Could not load a vault password" .. which .. ". Check the password file or script and retry"
 end
 
+---The source Ansible could not load. Every other kind was tried before the child
+---started, so for a read it is a password file that another password has to open.
+---@param creds AnsibleVaultCredentials
+---@return string|nil identity Nil when it could be more than one
+local function unopened_source(creds)
+  if creds.encrypt_label then
+    return creds.identities[#creds.identities]
+  end
+  local encrypted = vim.tbl_filter(function(identity)
+    local _, source = ansible_cfg.split_vault_id(identity)
+    return credentials.is_encrypted_file(source)
+  end, creds.identities)
+  return #encrypted == 1 and encrypted[1] or nil
+end
+
 ---Spawn `ansible-vault` and hand the result to `callback`.
 ---
 ---`vim.system` enforces the timeout itself and reports exit code 124 when it
@@ -273,7 +288,7 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
           true
         )
       elseif skipped and completed.code ~= 0 then
-        callback(false, M.load_error(creds.encrypt_label and creds.identities[#creds.identities]))
+        callback(false, M.load_error(unopened_source(creds)))
       elseif completed.code == 0 then
         -- A successful write with a pinned label can only have skipped
         -- another label. Reads (including the old side of rekey) still warn.
