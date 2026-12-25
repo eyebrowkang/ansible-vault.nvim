@@ -13,16 +13,8 @@
 ---plaintext on disk asks for it.
 local M = {}
 
+local buffer = require("ansible-vault.buffer")
 local secure = require("ansible-vault.secure")
-
----@param output string
----@return string[]
-local function display_lines(output)
-  if output == "" then
-    return { "" }
-  end
-  return vim.split(output, "\n", { plain = true })
-end
 
 ---@param output string
 ---@param title string
@@ -54,9 +46,10 @@ function M.open_float(output, title, filetype)
     return
   end
 
-  local lines = display_lines(output)
+  local lines = buffer.content_to_lines(output)
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].filetype = filetype or ""
+  vim.bo[buf].modified = false
   vim.bo[buf].modifiable = false
   vim.bo[buf].readonly = true
 

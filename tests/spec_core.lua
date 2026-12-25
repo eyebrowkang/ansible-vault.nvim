@@ -744,11 +744,9 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     -- intercepted at all and writes the decrypted content straight out.
     eq(vim.bo[view].buftype, "acwrite")
     eq(vim.bo[view].filetype, "yaml")
-    -- The trailing blank line is the value's own final newline, shown rather than
-    -- trimmed: the float reports the exact decrypted bytes.
-    eq(H.lines(view), { "plain: old", "" })
+    eq(H.lines(view), { "plain: old" })
     H.write_fails("silent write")
-    vim.api.nvim_win_close(0, true)
+    vim.cmd("quit")
     no(vim.api.nvim_buf_is_valid(view), "View must wipe when closed")
     eq(H.read_file(path), before)
     yes(H.encrypted(source))
@@ -758,14 +756,16 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
   tests["inline View operates on an explicit single block without changing source"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
-    local input = H.inline("secret")
+    local input = H.inline("secret\n\n")
     table.insert(input, "other: keep")
     local source = H.new_buffer(input)
     local view = H.open_scratch("1,3VaultView", source)
-    eq(H.lines(view), { "secret" })
+    eq(H.lines(view), { "secret", "" })
     H.assert_hardened(view)
     eq(H.lines(source), input)
     no(vim.bo[view].modifiable)
+    vim.cmd("close")
+    no(vim.api.nvim_buf_is_valid(view))
   end
 
   --- Edit -----------------------------------------------------------------
