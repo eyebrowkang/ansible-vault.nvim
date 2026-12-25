@@ -10,6 +10,7 @@
 ---reporting on a state it created.
 local M = {}
 
+local ansible_cfg = require("ansible-vault.ansible_cfg")
 local buffer = require("ansible-vault.buffer")
 local cli = require("ansible-vault.cli")
 local config = require("ansible-vault.config")
@@ -17,73 +18,39 @@ local credentials = require("ansible-vault.credentials")
 local secure = require("ansible-vault.secure")
 local health = vim.health
 
-local function is_nonempty_string(value)
-  return type(value) == "string" and value ~= ""
-end
-
-local function path_exists(path)
-  return vim.fn.filereadable(path) == 1 or vim.fn.isdirectory(path) == 1
-end
-
 local function check_password_file(path, label)
-  local expanded = credentials.expand_path(path)
-  if vim.fn.filereadable(expanded) ~= 1 then
-    health.error(string.format("%s is not readable: %s", label, expanded))
+  -- The credential plan already expanded each path in its own directory.
+  local stat = vim.uv.fs_stat(path)
+  if stat and stat.type == "directory" then
+    health.error(string.format("%s is a directory: %s. Specify a password file or script.", label, path))
+    return
+  end
+  if not stat or stat.type ~= "file" or not vim.uv.fs_access(path, "R") then
+    health.error(string.format("%s is not readable: %s. Check the path and permissions.", label, path))
     return
   end
 
-  local perm = vim.fn.getfperm(expanded)
-
-  -- Ansible runs an executable password file and takes its stdout as the
-  -- password, so the execute bit is a supported configuration, not a mistake.
-  if vim.fn.executable(expanded) == 1 then
-    if perm:sub(4) ~= "------" then
-      health.warn(string.format("%s is an executable script readable by group/other: %s (%s)", label, expanded, perm))
-    else
-      health.ok(string.format("%s is an executable password script: %s", label, expanded))
-    end
-    return
+  local perm = vim.fn.getfperm(path)
+  if credentials.is_password_script(path) then
+    label = label .. " (executable password script)"
   end
-
   if perm:sub(4) ~= "------" then
-    health.warn(string.format("%s is readable by group/other: %s (%s)", label, expanded, perm))
-    return
+    local access = perm:sub(4):find("r") and "readable by" or "accessible to"
+    health.warn(string.format("%s is %s group/other: %s (%s). Check its permissions.", label, access, path, perm))
+  else
+    health.ok(string.format("%s is readable with restrictive permissions: %s", label, path))
   end
-
-  health.ok(string.format("%s is readable with restrictive permissions: %s", label, expanded))
 end
 
-local function check_vault_ids(values)
-  local vault_ids = credentials.as_list(values.vault_ids)
-  if #vault_ids == 0 then
-    return
-  end
-
-  local labels = {}
-  for _, vault_id in ipairs(vault_ids) do
-    local label = vault_id:match("^([^@]+)@")
-    if label then
-      labels[label] = true
+local function check_vault_ids(identities, default_identity)
+  for _, identity in ipairs(identities or {}) do
+    local name, source = ansible_cfg.split_vault_id(identity)
+    local label = "Vault ID " .. (config.is_nonempty_string(name) and name or default_identity)
+    if credentials.is_prompt_source(source) then
+      health.info(label .. " prompts for a password")
+    else
+      check_password_file(source, label)
     end
-
-    -- Both of Ansible's asking sources name a password the user types rather
-    -- than a file to read, so neither can be missing from disk.
-    local source = vault_id:match("^[^@]*@(.+)$")
-    if source and not credentials.is_prompt_source(source) and not path_exists(credentials.expand_path(source)) then
-      health.warn(string.format("vault_id source is not readable: %s", credentials.expand_path(source)))
-    end
-  end
-
-  health.info(string.format("Configured vault IDs: %d", #vault_ids))
-
-  if #vault_ids > 1 and not is_nonempty_string(values.encrypt_vault_id) then
-    health.warn("Multiple vault_ids are configured; set encrypt_vault_id for deterministic encryption")
-  end
-
-  if is_nonempty_string(values.encrypt_vault_id) and next(labels) ~= nil and not labels[values.encrypt_vault_id] then
-    health.warn(
-      string.format("encrypt_vault_id '%s' does not match configured vault_id labels", values.encrypt_vault_id)
-    )
   end
 end
 
@@ -121,40 +88,50 @@ function M.check()
   else
     health.info("Checking directory: " .. vim.fn.getcwd())
   end
-  local resolved = credentials.describe(values, context)
-
-  health.info("Credential source: " .. resolved.source)
-  if resolved.cfg_path then
-    health.info(string.format("ansible.cfg: %s (found via %s)", resolved.cfg_path, resolved.cfg_source))
-    health.info("ansible-vault will run in: " .. (resolved.cwd or "the current directory"))
+  if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
+    local header = buffer.parse_header(vim.api.nvim_buf_get_lines(buf, 0, 1, false))
+    context.header_label = header and header.label or vim.b[buf].ansible_vault_label
+  end
+  local plan, err = credentials.plan(values, context)
+  local cfg = plan.cfg
+  local source = cfg.env_settings.ask_vault_pass and "ANSIBLE_ASK_VAULT_PASS" or plan.source
+  health.info("Credential source: " .. source)
+  if cfg.cfg_path then
+    health.info(string.format("ansible.cfg: %s (found via %s)", cfg.cfg_path, cfg.cfg_source))
+    health.info("ansible-vault will run in: " .. cfg.cwd)
   else
     health.info("No ansible.cfg found")
   end
-  if resolved.ignored then
-    health.warn(resolved.ignored)
+  if cfg.ignored then
+    health.warn(cfg.ignored)
   end
 
-  if resolved.needs_disambiguation then
-    health.info(
-      string.format(
-        "Ansible's own config supplies a second identity; the plugin's credential is named '%s' and takes precedence",
-        resolved.encrypt_label or "default"
-      )
-    )
+  if plan.source == "interactive" then
+    health.warn("No credential source is configured. Commands will prompt for a password.")
+  elseif plan.source:match("^vault_ids") then
+    health.info(string.format("Configured vault IDs: %d", #plan.identities))
+  end
+  check_vault_ids(plan.identities, plan.default_identity)
+
+  -- Project sources can still open a vault even when a write cannot use them.
+  if cfg.has_credentials then
+    if #plan.identities > 0 then
+      health.info("Additional Ansible credentials for decryption only")
+    end
+    check_vault_ids(cfg.settings.vault_identity_list, plan.default_identity)
+    if cfg.settings.vault_password_file then
+      check_password_file(cfg.settings.vault_password_file, "vault_password_file")
+    end
   end
 
-  local password_files = credentials.as_list(values.password_files)
-  if #password_files > 0 then
-    for _, path in ipairs(password_files) do
-      check_password_file(path, "password_files")
-    end
-    if #credentials.as_list(values.vault_ids) > 0 then
-      health.info("password_files takes precedence over vault_ids")
-    end
+  if err then
+    health.error(err)
   else
-    check_vault_ids(values)
-    if resolved.source == "interactive" then
-      health.warn("No password_files, vault_ids, ANSIBLE_* variable or ansible.cfg found; commands will prompt")
+    local choice, choice_err = credentials.choose(values, plan, context)
+    if choice then
+      health.info("Encryption vault ID: " .. choice.label)
+    else
+      health.warn("Encryption: " .. choice_err)
     end
   end
 

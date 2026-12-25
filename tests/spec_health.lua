@@ -39,6 +39,51 @@ io.stdout:write(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'))
     yes(report:find("Credential source: ansible.cfg", 1, true), report)
   end
 
+  tests["checkhealth checks inherited files and labeled and bare identity sources"] = function()
+    local root = H.make_project({
+      "[defaults]",
+      "vault_password_file = missing",
+      "vault_identity_list = prod@group_vars, .vault_pass, dev@prompt",
+    })
+    vim.fn.setfperm(root .. "/.vault_pass", "rw-r--r--")
+    local report = report_for(string.format("vim.cmd.cd(%q)", root))
+    yes(report:find("not readable: " .. root .. "/missing", 1, true), report)
+    yes(report:find("is a directory: " .. root .. "/group_vars", 1, true), report)
+    yes(report:find("readable by group/other: " .. root .. "/.vault_pass", 1, true), report)
+    vim.env.ANSIBLE_VAULT_PASSWORD_FILE = root .. "/from-env"
+    vim.env.ANSIBLE_VAULT_IDENTITY_LIST = "prod@" .. root .. "/env-id"
+    report = report_for(string.format("vim.cmd.cd(%q)", root))
+    yes(report:find("not readable: " .. root .. "/from-env", 1, true), report)
+    yes(report:find("not readable: " .. root .. "/env-id", 1, true), report)
+    eq(report:find("/missing", 1, true), nil, report)
+    eq(report:find("/.vault_pass", 1, true), nil, report)
+  end
+
+  tests["checkhealth skips setup credentials when the environment requests a prompt"] = function()
+    vim.env.ANSIBLE_ASK_VAULT_PASS = "true"
+    local report = report_for([[
+require('ansible-vault').setup({ password_files = 'unused-pass', vault_ids = 'dev@unused-id' })
+]])
+    yes(report:find("ANSIBLE_ASK_VAULT_PASS", 1, true), report)
+    eq(report:find("unused-", 1, true), nil, report)
+    eq(report:find("takes precedence", 1, true), nil, report)
+  end
+
+  tests["checkhealth distinguishes the selected vault ID from a read fallback"] = function()
+    local root = H.make_project({ "[defaults]", "vault_identity_list = prod@.vault_pass" })
+    local report = report_for(string.format(
+      [[
+vim.cmd.cd(%q)
+require('ansible-vault').setup({ vault_ids = 'dev@prompt', encrypt_vault_id = 'prod' })
+]],
+      root
+    ))
+    yes(report:find("dev", 1, true), report)
+    yes(report:find(root .. "/.vault_pass", 1, true), report)
+    yes(report:find("No password for vault ID 'prod'", 1, true), report)
+    eq(report:find("credential is named 'prod'", 1, true), nil, report)
+  end
+
   tests["checkhealth reports the credential in effect without creating one"] = function()
     local fake = H.create_fake_vault()
     local pass = H.make_password_file(fake.dir)
@@ -82,30 +127,9 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
   tests["checkhealth names an ansible.cfg it ignores"] = function()
     local shared = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
     vim.fn.setfperm(shared, "rwxrwxrwx")
-    local script = H.temp_dir() .. "/health_ignored.lua"
-    H.write_file(
-      script,
-      string.format(
-        [[
-vim.opt.runtimepath:prepend(%q)
-vim.cmd('cd ' .. vim.fn.fnameescape(%q))
-vim.cmd('checkhealth ansible-vault')
-assert(vim.wait(10000, function()
-  return vim.bo.filetype == 'checkhealth'
-end, 10), 'timed out waiting for checkhealth')
-local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
-assert(report:find('WARNING Ignoring ' .. %q, 1, true), report)
-assert(report:find('Checking directory: ' .. vim.fn.getcwd(), 1, true), report)
-io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
-]],
-        H.root,
-        shared,
-        shared .. "/ansible.cfg"
-      )
-    )
-    local result = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script }):wait(20000)
-    eq(result.code, 0, result.stdout .. result.stderr)
-    yes(result.stdout:find("HEALTH_OK", 1, true))
+    local report = report_for(string.format("vim.cmd.cd(%q)", shared))
+    yes(report:find("WARNING Ignoring " .. shared .. "/ansible.cfg", 1, true), report)
+    yes(report:find("Checking directory: " .. shared, 1, true), report)
   end
 
   for _, option in ipairs({ "autowrite", "autowriteall" }) do
@@ -168,33 +192,13 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
   ---Both of Ansible's asking sources name a password the user types, not a file
   ---to read, so neither can be "not readable".
   tests["checkhealth does not report an asking vault id as unreadable"] = function()
-    local fake = H.create_fake_vault()
-    local script = H.temp_dir() .. "/health_prompt.lua"
-    H.write_file(
-      script,
-      string.format(
-        [[
-vim.opt.runtimepath:prepend(%q)
+    local report = report_for([[
 require('ansible-vault').setup({
-  ansible_vault_path = %q,
   vault_ids = { 'prod@prompt', 'dev@prompt_ask_vault_pass' },
   encrypt_vault_id = 'prod',
 })
-vim.cmd('checkhealth ansible-vault')
-assert(vim.wait(10000, function()
-  return vim.bo.filetype == 'checkhealth'
-end, 10), 'timed out waiting for checkhealth')
-local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
-assert(report:find('Configured vault IDs: 2', 1, true), report)
-assert(not report:find('not readable', 1, true), report)
-io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
-]],
-        H.root,
-        fake.path
-      )
-    )
-    local result = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script }):wait(20000)
-    eq(result.code, 0, result.stdout .. result.stderr)
-    yes(result.stdout:find("HEALTH_OK", 1, true))
+]])
+    yes(report:find("Configured vault IDs: 2", 1, true), report)
+    eq(report:find("not readable", 1, true), nil, report)
   end
 end
