@@ -360,6 +360,65 @@ return function(H, tests)
     end
   end
 
+  ---With 'undofile' off for the buffer, Neovim leaves the undo file of an earlier
+  ---save where it is.
+  for name, case in pairs({
+    ["one value"] = { encrypt = "2VaultEncrypt" },
+    ["one value after a whole Encrypt"] = { first = "VaultEncrypt", encrypt = "$VaultEncrypt" },
+    ["the whole file, without 'undofile'"] = { encrypt = "VaultEncrypt", off = true },
+    ["one value, which is undone"] = { encrypt = "2VaultEncrypt", undo = true, kept = true },
+    ["one value, which is undone, beside a NUL byte"] = {
+      line = "a: \0",
+      encrypt = "2VaultEncrypt",
+      undo = true,
+      kept = true,
+    },
+    ["one value, with another file in its place"] = { encrypt = "2VaultEncrypt", other = "mine", kept = true },
+  }) do
+    tests["saving after Encrypt removes the old undo file: " .. name] = function()
+      local dirs = persistence_dirs()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      H.new_file_buffer(dirs.base, "other.yml", { "other: file" })
+      vim.cmd("silent normal! A_edited")
+      vim.cmd("silent write")
+
+      local buf, path = H.new_file_buffer(dirs.base, "vars.yml", { case.line or "a: 1", "api_key: " .. SECRET })
+      vim.cmd("silent normal! 2GA_edited")
+      vim.cmd("silent write")
+      local undo_file = vim.fn.undofile(path)
+      eq(H.grep_under(dirs.undo, SECRET), { undo_file }, "precondition: the save recorded the old text")
+      if case.off then
+        vim.bo[buf].undofile = false
+      end
+
+      local before = H.lines(buf)
+      for _, command in ipairs({ case.first or case.encrypt, case.first and case.encrypt or nil }) do
+        if command == "$VaultEncrypt" then
+          vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "---", "key: value" })
+        end
+        local tick = vim.b[buf].changedtick
+        vim.cmd(command)
+        H.wait_until(function()
+          return vim.b[buf].changedtick ~= tick and H.text(buf):find("$ANSIBLE_VAULT", 1, true) ~= nil
+        end)
+        vim.wait(20)
+      end
+      if case.undo then
+        vim.cmd("silent undo")
+        eq(H.lines(buf), before)
+      end
+      vim.cmd("silent write " .. vim.fn.fnameescape(dirs.base .. "/copy.yml"))
+      eq(vim.fn.filereadable(undo_file), 1, "saving a copy changes nothing for the file itself")
+      if case.other then
+        H.write_file(undo_file, case.other)
+      end
+      vim.cmd("silent write")
+      eq(vim.fn.filereadable(undo_file), case.kept and 1 or 0)
+      eq(vim.fn.filereadable(vim.fn.undofile(dirs.base .. "/other.yml")), 1, "undo files of others must stay")
+    end
+  end
+
   tests["U does not bring plaintext back after a decrypt and encrypt"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

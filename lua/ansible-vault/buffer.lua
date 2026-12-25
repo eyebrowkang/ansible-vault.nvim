@@ -179,6 +179,7 @@ vim.api.nvim_create_autocmd("BufWritePost", {
     if not written or not own or written.path ~= own.path then
       return
     end
+    secure.remove_stale_undo_file(event.buf)
     M.remember_file(event.buf, written)
     -- A hook may have changed the file since the write. Not so for a read, where
     -- the signature is from before it.

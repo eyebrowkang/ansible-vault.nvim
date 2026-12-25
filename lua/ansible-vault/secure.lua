@@ -15,6 +15,8 @@
 ---again, carrying the plaintext the undo history still holds. See `restore`.
 local M = {}
 
+local fs = require("ansible-vault.fs")
+
 local SAVED_OPTS = "ansible_vault_saved_opts"
 
 M.UNPROTECTED = "the buffer could not be secured against swap and undo files"
@@ -198,6 +200,30 @@ function M.restore_writes(buf)
   saved.plaintext = false
   vim.b[buf][SAVED_OPTS] = saved
   M.refresh_name(buf)
+end
+
+---Remove the undo file of an earlier save once a protected buffer has been saved.
+---
+---It can hold plaintext from before the encryption, and only a save with 'undofile'
+---on replaces it. Neovim uses it only for the exact text whose hash is in its header,
+---so one for another text is of no use any more.
+---@param buf integer
+function M.remove_stale_undo_file(buf)
+  if not M.is_protected(buf) or vim.bo[buf].undofile then
+    return
+  end
+  local path = vim.fn.undofile(vim.api.nvim_buf_get_name(buf))
+  local data = fs.read_file(path)
+  -- Not `nvim_buf_get_lines`: the hash is of the text as Neovim stores it, where a NUL
+  -- in a line is a newline.
+  local text = table.concat(vim.fn.getbufline(buf, 1, "$"), "\0") .. "\0"
+  if
+    data
+    and vim.startswith(data, "Vim\159UnDo\229")
+    and vim.text.hexencode(data:sub(12, 43)):lower() ~= vim.fn.sha256(text)
+  then
+    fs.remove(path)
+  end
 end
 
 ---Protect a buffer while its plaintext is being encrypted.
