@@ -471,6 +471,21 @@ function M.plan(config, context)
     wanted = context.header_label
   end
 
+  -- A password file has no label of its own. When the command names a label, look
+  -- for the identity that carries it, or it would end up on an unrelated password.
+  if config.names_identity and wanted == config.encrypt_vault_id and wanted ~= default_identity then
+    local function carried_by(identities)
+      return vim.iter(identities):any(function(identity)
+        return vault_id_label(identity, default_identity) == wanted
+      end)
+    end
+    if carried_by(vault_ids) then
+      password_files = {}
+    elseif carried_by(project_identities(cfg)) then
+      password_files, vault_ids = {}, {}
+    end
+  end
+
   -- Opening and saving an edit must agree on whether to ask, even when
   -- setup() supplies a global password file.
   if config.ask_password == true or cfg.settings.ask_vault_pass == true then

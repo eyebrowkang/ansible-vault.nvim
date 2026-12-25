@@ -1220,6 +1220,33 @@ return function(H, tests)
     no(H.log_has_line(fake.log, "ARG:prod@" .. ids))
   end
 
+  ---A password file has no label. One the command names belongs to the identity that
+  ---carries it, and only a label nobody carries is put on the password file.
+  tests["--encrypt-vault-id uses the password of the identity it names"] = function()
+    local fake = H.create_fake_vault()
+    local mine = H.make_password_file(fake.dir, "mine", "mine")
+    local ids = H.make_password_file(fake.dir, "ids", "ids")
+    local root = H.make_project({ "[defaults]", "vault_identity_list = prod@.vault_pass" })
+    H.write_file(root .. "/other", "other\n")
+    for _, case in ipairs({
+      { "prod", "cfgsecret" },
+      { "dev", "ids" },
+      { "new", "mine" },
+      { "default", "mine" },
+      -- Both on the command line, so the user put the label on that file.
+      { "prod --vault-password-file " .. root .. "/other", "other" },
+    }) do
+      H.reset_config(fake, { password_files = mine, vault_ids = "dev@" .. ids })
+      local buf = H.new_file_buffer(root, "vars.yml", { "plain: value" })
+      vim.cmd("VaultEncrypt --encrypt-vault-id " .. case[1])
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end)
+      eq(H.lines(buf)[2]:find(H.hex(vim.fn.sha256(case[2])), 1, true) ~= nil, true, case[1])
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end
+
   --- What the child is actually given ------------------------------------
 
   tests["the plugin identity is put ahead of the ansible.cfg list, which is kept"] = function()

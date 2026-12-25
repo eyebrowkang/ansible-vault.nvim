@@ -136,6 +136,8 @@ function M.effective(opts)
       config[key] = overrides[key]
     end
   end
+  -- A label without a source asks for the identity that carries it.
+  config.names_identity = M.is_nonempty_string(overrides.encrypt_vault_id) and overrides.password_files == nil
   return config
 end
 
