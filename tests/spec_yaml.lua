@@ -88,6 +88,21 @@ return function(H, tests)
     end
   end
 
+  tests["inline Decrypt keeps readable blocks before blank lines without absorbing them"] = function()
+    local key = { key_raw = "k" }
+    local cases = {
+      { "-----BEGIN-----\nabc\n-----END-----\n", 0, { "k: |2", "  -----BEGIN-----", "  abc", "  -----END-----" } },
+      { "first\nsecond", 2, { "k: |2-", "  first", "  second" } },
+      { "first\nsecond\n", 2, { "k: |2", "  first", "  second" } },
+      { "first\nsecond", 3, { [[k: "first\nsecond"]] } },
+      { "first\n\n", 0, { [[k: "first\n\n"]] } },
+      { "\n", 0, { [[k: "\n"]] } },
+    }
+    for _, case in ipairs(cases) do
+      eq(yaml.format_plaintext(case[1], key, true, case[2], 0), case[3])
+    end
+  end
+
   tests["a keyless list value keeps its leading spaces and trailing newline"] = function()
     local written = yaml.format_plaintext("  indented\nnext\n", { indent = "", dash = "- " }, true)
     eq(written, { "- |2+", "    indented", "  next" })

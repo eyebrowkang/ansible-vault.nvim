@@ -617,13 +617,16 @@ function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
     and not value:find("[^\n -~]")
     and (parsed.key_raw or (parsed.dash or "") ~= "")
     and (last_eol or not trailing)
-    and not blank_width
+    and (not blank_width or blank_width <= width)
     and (not next_indent or next_indent < width)
-  if not literal_safe then
+  -- Keep would absorb the separator. Clip preserves exactly one final
+  -- newline on a nonempty body, and none on an all-newline body.
+  local clip = blank_width and trailing
+  if not literal_safe or (clip and not value:find("[^\n]\n$")) then
     return { scalar_line(parsed, quote_value(value)) }
   end
 
-  local lines = { scalar_line(parsed, trailing and "|2+" or "|2-") }
+  local lines = { scalar_line(parsed, clip and "|2" or trailing and "|2+" or "|2-") }
   local indent = string.rep(" ", width)
   local body = vim.split(value, "\n", { plain = true })
   if trailing then
