@@ -311,16 +311,26 @@ end
 ---`lead` as a pattern and starts a shell for some of what it can hold. The
 ---directory is found by the rules the command itself uses.
 ---@param lead string
+---@param create? boolean
 ---@return string[]
-local function file_names(lead)
+local function file_names(lead, create)
+  local current = create and edit.expand_current(lead)
+  if current == "" then
+    return {}
+  end
+  local typed = lead
+  lead = current or lead
   local dir, prefix = lead:match("^(.*/)([^/]*)$")
   dir, prefix = dir or "", prefix or lead
-  local expanded_dir = fs.expand(dir)
+  local expanded_dir = current and dir or fs.expand(dir)
 
   -- `~` or `$VAR` as it stands is a directory of its own, not the start of a name.
-  local expanded = fs.expand(lead)
-  if expanded ~= expanded_dir .. prefix and vim.fn.isdirectory(fs.absolute(expanded)) == 1 then
-    return { lead .. "/" }
+  local expanded = current or fs.expand(lead)
+  if
+    (current and prefix ~= "" or expanded ~= expanded_dir .. prefix)
+    and vim.fn.isdirectory(fs.absolute(expanded)) == 1
+  then
+    return { typed .. "/" }
   end
 
   local names = { ".", ".." }
@@ -340,9 +350,12 @@ local function file_names(lead)
     if vim.startswith(name, prefix) and (prefix ~= "" or name:sub(1, 1) ~= ".") then
       -- `~name`, a flag, and `:VaultCreate`'s `%`, `#` and `<cfile>` are only
       -- special at the start of an argument.
-      local path = (dir == "" and name:find("^[~%%#<-]") and "./" or dir) .. name
-      -- A name holding `$VAR` has no spelling that would survive the command.
-      if fs.expand(path):sub(-#name) == name then
+      local path = typed .. name:sub(#prefix + 1)
+      if not current and dir == "" and name:find("^[~%%#<-]") then
+        path = "./" .. path
+      end
+      -- A name holding `$VAR` has no spelling that would survive expansion.
+      if current or fs.expand(path):sub(-#name) == name then
         local is_dir = vim.fn.isdirectory(fs.absolute(expanded_dir .. name)) == 1
         table.insert(paths, is_dir and path .. "/" or path)
       end
@@ -353,8 +366,8 @@ end
 
 ---@param arg_lead string
 ---@return string[]
-local function complete_file(arg_lead)
-  return vim.tbl_map(escape_arg, file_names(unescape_lead(arg_lead)))
+local function complete_file(arg_lead, create)
+  return vim.tbl_map(escape_arg, file_names(unescape_lead(arg_lead), create))
 end
 
 ---The vault id labels this project already uses.
@@ -519,7 +532,7 @@ local function complete_args(arg_lead, cmd_line, cursor_pos, command)
   end
 
   if command.positionals and positionals < command.positionals and not arg_lead:match("^%-") then
-    vim.list_extend(candidates, complete_file(arg_lead))
+    vim.list_extend(candidates, complete_file(arg_lead, true))
   end
 
   return candidates

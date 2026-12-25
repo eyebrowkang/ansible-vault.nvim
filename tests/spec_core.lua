@@ -1050,11 +1050,31 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       ["host[1].yml"] = "host[1].yml",
       ["a%b#c.yml"] = "a%b#c.yml",
       ["`echo`.yml"] = "`echo`.yml",
-      ["%:s?a?b?"] = "%:s?a?b?",
+      ["./%:s?a?b?"] = "%:s?a?b?",
       ["${AVN_TEST_DIR}/{a,b}.yml"] = "{a,b}.yml",
     }) do
       vim.cmd("VaultCreate! " .. name)
       eq(vim.api.nvim_buf_get_name(0), "ansible-vault://" .. fake.dir .. "/" .. target)
+    end
+  end
+
+  tests["Create expands a leading current file name and keeps the suffix literal"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local dir = H.temp_dir() .. "/project [1]"
+    vim.fn.mkdir(dir)
+    local current = H.open_file(dir .. "/prod.yml")
+    H.write_file(dir .. "/new1.yml", "keep me")
+    eq(vim.fn.getcompletion("VaultCreate %:h/ne", "cmdline"), { "%:h/new1.yml" })
+    for name, target in pairs({
+      ["%:h/new[1].yml"] = "new[1].yml",
+      ["%:p:h/`echo`.yml"] = "`echo`.yml",
+      ["%:r.local"] = "prod.local",
+      ["%.bak"] = "prod.yml.bak",
+    }) do
+      vim.api.nvim_set_current_buf(current)
+      vim.cmd("VaultCreate " .. name)
+      eq(vim.api.nvim_buf_get_name(0), "ansible-vault://" .. dir .. "/" .. target)
     end
   end
 
@@ -1064,12 +1084,15 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
     local dir = H.temp_dir()
+    vim.env.HOME = dir
     H.open_file(dir .. "/dev.yml")
     local current = H.open_file(dir .. "/prod[1].yml")
     for name, target in pairs({
       ["%"] = "prod[1].yml",
       ["%:p"] = "prod[1].yml",
       ["%:r"] = "prod[1]",
+      ["%:p:~"] = "prod[1].yml",
+      ["#:p:~"] = "dev.yml",
       ["#:p:r"] = "dev",
     }) do
       vim.api.nvim_set_current_buf(current)

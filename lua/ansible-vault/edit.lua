@@ -1123,22 +1123,35 @@ local function open_session(session, win, split, start_row)
   return true, nil
 end
 
----The names Vim's command line has for a file it already knows: `%`, `#`, `#3`
----and `<cfile>`, with the modifiers that pick a part of it. Only a whole argument
----counts, because a `%` inside a file name is part of that name. `:s` is left out:
----its replacement can be an expression, and a file can be named like one.
-local FILE_KEYWORD = vim.regex([[^\%(%\|#\d*\|<cfile>\)\%(:[p~.htre]\)*$]])
+---Expand only the leading current-file reference. The suffix can contain
+---wildcards, backticks or even a substitution expression and stays literal.
+local CURRENT_FILE = vim.regex([[^%\%(:[p~.htre]\)*]])
+local FILE_KEYWORD = vim.regex([[^\%(#\d*\|<cfile>\)\%(:[p~.htre]\)*$]])
+
+---@param name string
+---@return string|nil
+function M.expand_current(name)
+  local _, last = CURRENT_FILE:match_str(name)
+  if last then
+    local path = vim.fn.expand(name:sub(1, last))
+    if path == "~" or vim.startswith(path, "~/") then
+      path = vim.uv.os_homedir() .. path:sub(2)
+    end
+    return path ~= "" and path .. name:sub(last + 1) or ""
+  end
+end
 
 ---The absolute path a `:VaultCreate` argument names.
----
----Neovim expands `%` for a user command only when it completes with Neovim's own
----file completion, which `:VaultCreate` cannot use, so it is done here.
 ---@param name string
 ---@return string
 local function create_target(name)
   if FILE_KEYWORD:match_str(name) then
     local path = vim.fn.expand(name)
     return path ~= "" and vim.fn.fnamemodify(path, ":p") or ""
+  end
+  local path = M.expand_current(name)
+  if path then
+    return path ~= "" and fs.absolute(path) or ""
   end
   return credentials.expand_path(name)
 end
