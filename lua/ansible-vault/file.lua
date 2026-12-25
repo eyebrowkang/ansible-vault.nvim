@@ -252,7 +252,7 @@ function M.rekey(target, opts)
 
       vim.notify("Vault file rekeyed successfully", vim.log.levels.INFO)
     end, opts, creds)
-  end, opts, context, "rekey")
+  end, opts, context)
 end
 
 return M

@@ -1300,7 +1300,7 @@ end
 ---@param creds AnsibleVaultCredentials
 ---@param callback fun(success: boolean, output: string)
 local function decrypt_edit(source, input, opts, context, creds, callback)
-  local loaded, skipped = {}, false
+  local loaded, skipped = {}, nil
 
   local function closed()
     if vim.api.nvim_buf_is_loaded(source) then
@@ -1312,7 +1312,7 @@ local function decrypt_edit(source, input, opts, context, creds, callback)
 
   local function attempt(index, reason)
     if index > #creds.identities then
-      return callback(false, skipped and cli.load_error() or reason)
+      return callback(false, skipped and cli.load_error(skipped) or reason)
     end
     if closed() then
       return
@@ -1322,7 +1322,7 @@ local function decrypt_edit(source, input, opts, context, creds, callback)
         return
       end
       if not identity then
-        skipped = true
+        skipped = creds.identities[index]
         return attempt(index + 1, reason)
       end
       table.insert(loaded, identity)
@@ -1338,7 +1338,7 @@ local function decrypt_edit(source, input, opts, context, creds, callback)
             return attempt(index + 1, output)
           end
           if skipped then
-            vim.notify("Skipped a vault password; check the password file or script", vim.log.levels.WARN)
+            vim.notify(cli.load_error(skipped), vim.log.levels.WARN)
           end
           context.original = input
           if not opts.snapshot.encrypt_vault_id then

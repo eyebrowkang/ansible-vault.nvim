@@ -32,7 +32,6 @@ local M = {}
 local uv = vim.uv
 
 local PASSWORD_ENV = "ANSIBLE_VAULT_NVIM_PASSWORD"
-local IDENTITY_LIST_ENV = "ANSIBLE_VAULT_IDENTITY_LIST"
 local ENCRYPT_IDENTITY_ENV = "ANSIBLE_VAULT_ENCRYPT_IDENTITY"
 local ASK_ENV = "ANSIBLE_ASK_VAULT_PASS"
 
@@ -48,9 +47,12 @@ local DIR_MODE = 448 -- 0700
 local PROMPT_SOURCES = { prompt = true, prompt_ask_vault_pass = true }
 
 ---One operation can have to ask for several passwords, one per identity, and they
----must not be able to reach each other: each answer gets its own slot, with its
----own helper script and its own environment variable. Slot 1 keeps the original
----names because it is the only slot a single-credential operation ever uses.
+---must not be mixed up: each answer gets its own slot, with its own helper script
+---and its own environment variable. Slot 1 keeps the original names because it is
+---the only slot a single-credential operation ever uses.
+---
+---`ansible-vault` and everything it starts can read all of these variables. So it
+---starts nothing but the helpers: a password script is run by `cli.load_identity`.
 ---@param slot integer
 ---@return string
 local function password_env(slot)
@@ -261,14 +263,13 @@ end
 ---of scope when the operation ends. Caching would put a secret in the Lua heap
 ---for a window the user cannot see or audit.
 ---@class AnsibleVaultAnswers
----@field env table<string, string> Password variables for the child
----@field by_identity table<string, string|false> Original identity -> one the child can read, or false if it failed
+---@field env table<string, string> Environment of the child, with the password variables
+---@field helpers table<string, string|false> Identity or script -> helper that repeats its answer, or false if it failed
 ---@field confirm boolean Whether this is a new encryption password
----@field count integer Slots handed out so far
 
 ---@return AnsibleVaultAnswers
 local function new_answers(confirm)
-  return { env = {}, by_identity = {}, count = 0, confirm = confirm }
+  return { env = {}, helpers = {}, confirm = confirm }
 end
 
 ---Hand a password to the child through its environment. Line breaks around it are
@@ -282,12 +283,14 @@ function M.store_password(answers, password)
   if password == "" or password:find("%z") then
     return nil, "the password is empty or contains a NUL byte"
   end
-  local slot = answers.count + 1
+  local slot = 1
+  while answers.env[password_env(slot)] do
+    slot = slot + 1
+  end
   local helper, err = ensure_askpass(slot)
   if not helper then
     return nil, err
   end
-  answers.count = slot
   answers.env[password_env(slot)] = password
   return helper, nil
 end
@@ -329,44 +332,29 @@ local function ask(answers, label)
   return helper, nil
 end
 
----Replace every identity whose source asks with one the plugin has answered.
+---Ask for every identity whose source asks.
 ---
 ---An identity that appears twice is one credential named twice and is asked for
 ---once. Two identities are never merged because their labels match: they are
 ---separate credentials, and sharing an answer would seal content with a password
 ---typed for something else.
 ---@param answers AnsibleVaultAnswers
----@param identities any
----@param unnamed? boolean The user configured no identity, so the question names none
----@return string[]|nil replaced
----@return boolean changed
+---@param identities string[]
+---@param unnamed? boolean The first is not one the user configured, so its question names none
 ---@return string|nil err
-local function without_prompts(answers, identities, unnamed)
-  local result, changed = {}, false
-  if type(identities) ~= "table" then
-    return result, changed, nil
-  end
-
-  for _, identity in ipairs(identities) do
+local function answer_prompts(answers, identities, unnamed)
+  for index, identity in ipairs(identities) do
     local label, source = ansible_cfg.split_vault_id(identity)
-    if M.is_prompt_source(source) then
-      changed = true
-      local replacement = answers.by_identity[identity]
-      if not replacement then
-        local helper, err = ask(answers, not unnamed and label ~= "" and label or nil)
-        if not helper then
-          return nil, changed, err
-        end
-        replacement = (label or "") .. "@" .. helper
-        answers.by_identity[identity] = replacement
+    if M.is_prompt_source(source) and not answers.helpers[identity] then
+      local named = label ~= "" and not (unnamed and index == 1)
+      local helper, err = ask(answers, named and label or nil)
+      if not helper then
+        return err
       end
-      table.insert(result, replacement)
-    else
-      table.insert(result, identity)
+      answers.helpers[identity] = helper
     end
   end
-
-  return result, changed, nil
+  return nil
 end
 
 --- Planning ---------------------------------------------------------------
@@ -500,7 +488,6 @@ function M.plan(config, context)
     vim.list_extend(plan.identities, vault_ids)
     plan.our_label = vault_id_label(plan.identities[1], default_identity)
   elseif cfg.has_credentials then
-    -- Ansible resolves these itself; adding flags would create a second identity.
     plan.source = cfg.credential_source or "ansible.cfg"
     plan.our_label = cfg.label or default_identity
   else
@@ -648,122 +635,54 @@ end
 --- Resolution -------------------------------------------------------------
 
 ---@class AnsibleVaultCredentials
----@field args string[] Credential flags
----@field env table|nil Extra environment for the child process
+---@field args? string[] Credential flags, once `op.load` or Edit has loaded the sources
+---@field env table Extra environment for the child process
 ---@field cwd string|nil Working directory for the child process
 ---@field executable? string Program every run of the operation uses
----@field isolated? boolean Only the supplied credential flags may be used
----@field identities? string[] Sources to load; `cli.load_identity` makes each readable
----@field loaded? string[] Those of a write, as the child can read them
----@field answers? AnsibleVaultAnswers Passwords this operation already has
+---@field identities string[] Sources to load; `cli.load_identity` makes each readable
+---@field loaded? string[] The same as the child can read them, without those that failed
+---@field answers AnsibleVaultAnswers Passwords this operation already has
 ---@field verify? boolean The password must open the original vault before writing
 ---@field encrypt_label? string Only this vault ID may encrypt the content
----@field plan? AnsibleVaultPlan Absent for the rekey target's own credentials
+---@field plan AnsibleVaultPlan
 
----Ansible loads the project's list first. On reads, prepend the plugin's
----identities to keep their priority while still allowing the others to open
----the content. Writes with explicit credentials use isolated_credentials.
----
----The configured entries are also what carries an inherited `label@prompt`, and
----an answered one has to reach the child in its place — so the list is written
----out for that alone, even when the plugin supplies no identity of its own. So is
----a list from the environment: its relative paths were written against Neovim's
----working directory, and the child has another.
----@param plan AnsibleVaultPlan
----@param pool AnsibleVaultPool
----@return table|nil env
----@return string|nil err
-local function identity_list_env(plan, pool)
-  local configured = pool.configured
-  if type(configured) ~= "table" or #configured == 0 then
-    return nil, nil
-  end
-  if #pool.ours == 0 and not pool.answered and not plan.cfg.env_settings.vault_identity_list then
-    -- Nothing to put in front of Ansible's own list and nothing changed in it,
-    -- so leave it to resolve the way it always would.
-    return nil, nil
-  end
-
-  local entries = vim.list_extend(vim.deepcopy(pool.ours), configured)
-  for _, entry in ipairs(entries) do
-    if entry:find(",", 1, true) then
-      -- The variable is comma separated with no escape, so a source containing
-      -- one cannot be expressed. Failing is the only safe answer: continuing
-      -- would change which credentials the child receives.
-      return nil, string.format("a vault id source contains a comma, which %s cannot express", IDENTITY_LIST_ENV)
-    end
-  end
-
-  return { [IDENTITY_LIST_ENV] = table.concat(entries, ",") }, nil
-end
-
----The identities the child will be able to see.
----@class AnsibleVaultPool
----@field ours string[] What the plugin supplies, in order
----@field configured string[] Ansible's own list, with answered prompts replaced
----@field answered boolean Whether anything in `configured` was replaced
-
----@param plan AnsibleVaultPlan
----@param pool AnsibleVaultPool
----@param extra? table
----@return table|nil env
----@return string|nil err
-local function child_env(plan, pool, extra)
-  -- The plugin is supplying the secret, so the child must not also try to
-  -- prompt: `ansible.cfg` may set `ask_vault_pass`, and with piped stdin and no
-  -- tty that either blocks until the timeout or reads the content as a password.
-  local env = { [ASK_ENV] = "False" }
-
-  local isolation, err = identity_list_env(plan, pool)
-  if err then
-    return nil, err
-  end
-
-  -- The child must read the same config this plan was built from, not whatever
-  -- its working directory happens to offer it.
-  local from_cfg = ansible_cfg.config_env(plan.cfg)
-
-  return vim.tbl_extend("force", env, from_cfg, isolation or {}, extra or {}), nil
-end
-
----Ansible appends vault_password_file even to the NEW secrets on rekey.
----An empty environment override resolves to a directory, and an empty
----identity list to one unreadable file. Omit both settings altogether and
----pass the selected secrets only as flags. Keep the project's working
----directory and its other vault settings, including strict ID matching.
+---The child reads an empty configuration instead of the project's, whose sources
+---are passed as flags like any other. Left to Ansible, they would be loaded ahead
+---of the flags, be added to the new secrets of a rekey, and have their scripts
+---run with the passwords in the environment. An empty variable does not switch a
+---source off: it resolves to a directory. The project's other vault settings are
+---kept, including strict ID matching.
 local empty_config
 
----@param cfg AnsibleVaultCfg
----@param args string[]
+---@param plan AnsibleVaultPlan
+---@param identities string[]
 ---@param answers AnsibleVaultAnswers
----@param force? boolean Ignore even a project configuration added after opening Edit
 ---@return AnsibleVaultCredentials|nil creds, string|nil err
-local function isolated_credentials(cfg, args, answers, force)
-  local settings = cfg.settings
-  local env = answers.env
-  env[ASK_ENV] = "False"
-  env.ANSIBLE_CONFIG = ansible_cfg.config_env(cfg).ANSIBLE_CONFIG
-  if force or (cfg.cfg_path and cfg.has_credentials) then
-    -- Neovim owns this private temporary directory. The file never contains
-    -- a path, a password or any part of the user's configuration.
-    if not empty_config or not uv.fs_stat(empty_config) then
-      local path = vim.fn.tempname() .. ".cfg"
-      if not fs.write_temp(path, "[defaults]\n", 384) then
-        return nil, "Cannot isolate vault credentials; check permissions on Neovim's temporary directory"
-      end
-      empty_config = path
+local function isolated_credentials(plan, identities, answers)
+  -- Neovim owns this private temporary directory. The file never contains
+  -- a path, a password or any part of the user's configuration.
+  if not empty_config or not uv.fs_stat(empty_config) then
+    local path = vim.fn.tempname() .. ".cfg"
+    if not fs.write_temp(path, "[defaults]\n", 384) then
+      return nil, "Cannot isolate vault credentials; check permissions on Neovim's temporary directory"
     end
-    env.ANSIBLE_CONFIG = empty_config
-    env.ANSIBLE_HOME = vim.env.ANSIBLE_HOME or settings.home
-    env.ANSIBLE_LOCAL_TEMP = vim.env.ANSIBLE_LOCAL_TEMP or settings.local_tmp
-    env.ANSIBLE_VAULT_IDENTITY = settings.vault_identity
-    env[ENCRYPT_IDENTITY_ENV] = settings.vault_encrypt_identity
-    -- Ansible treats even the string "false" as a request for strict
-    -- matching. When unset, leave its boolean default alone.
-    env.ANSIBLE_VAULT_ID_MATCH = os.getenv("ANSIBLE_VAULT_ID_MATCH") or settings.vault_id_match
-    env.ANSIBLE_VAULT_ENCRYPT_SALT = vim.env.ANSIBLE_VAULT_ENCRYPT_SALT or settings.vault_encrypt_salt
+    empty_config = path
   end
-  return { args = args, env = env, cwd = cfg.cwd, isolated = true, answers = answers }, nil
+
+  local settings = plan.cfg.settings
+  local env = answers.env
+  -- The child has no terminal, and its stdin is already carrying the content.
+  env[ASK_ENV] = "False"
+  env.ANSIBLE_CONFIG = empty_config
+  env.ANSIBLE_HOME = vim.env.ANSIBLE_HOME or settings.home
+  env.ANSIBLE_LOCAL_TEMP = vim.env.ANSIBLE_LOCAL_TEMP or settings.local_tmp
+  env.ANSIBLE_VAULT_IDENTITY = settings.vault_identity
+  env[ENCRYPT_IDENTITY_ENV] = settings.vault_encrypt_identity
+  -- Ansible treats even the string "false" as a request for strict
+  -- matching. When unset, leave its boolean default alone.
+  env.ANSIBLE_VAULT_ID_MATCH = os.getenv("ANSIBLE_VAULT_ID_MATCH") or settings.vault_id_match
+  env.ANSIBLE_VAULT_ENCRYPT_SALT = vim.env.ANSIBLE_VAULT_ENCRYPT_SALT or settings.vault_encrypt_salt
+  return { env = env, cwd = plan.cwd, plan = plan, identities = identities, answers = answers }, nil
 end
 
 ---Resolve credentials, asking for a password only when one has to be asked for.
@@ -771,16 +690,12 @@ end
 ---Two things are asked for here, and both are answered before the child starts:
 ---the password for an operation nothing supplies a credential for, and the
 ---password behind each `label@prompt` identity the operation uses, including
----those inherited from `ansible.cfg` or `ANSIBLE_VAULT_IDENTITY_LIST`. Every asking
----source is replaced by a helper-backed one, so nothing the child is handed can
----try to read a password from the pipe carrying its content.
----
----Edit and the writes get `identities` to load one at a time; `op.load` does that
----for a write.
+---those inherited from `ansible.cfg` or `ANSIBLE_VAULT_IDENTITY_LIST`. The caller
+---gets `identities` and still has to load them.
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
----@param action? "encrypt"|"edit"|"save"|"rekey"
+---@param action? "encrypt"|"edit"|"save"
 function M.resolve(config, context, callback, action)
   local plan, label_err = context and context.edit_plan, nil
   if action == "edit" then
@@ -817,39 +732,25 @@ function M.resolve(config, context, callback, action)
     if not plan.needs_password and choice.label ~= (context.header_label or "default") then
       replaces_key = replaces_key or M.is_prompt_source(select(2, ansible_cfg.split_vault_id(identities[#identities])))
     end
-  elseif (action == "edit" and not plan.needs_password) or (action == "rekey" and not config.ask_password) then
+  elseif not config.ask_password and not (action == "edit" and plan.needs_password) then
+    -- A read may fall back to the project's sources. An explicit answer must stand
+    -- on its own, and so must the password an Edit is going to be saved with.
     identities = vim.list_extend(vim.deepcopy(identities), project_identities(plan.cfg))
   end
 
   local answers = new_answers(replaces_key)
-  local ours, _, err = without_prompts(answers, identities, plan.needs_password)
-  if not ours then
+  local err = answer_prompts(answers, identities, plan.needs_password)
+  if err then
     return fail(err)
   end
 
-  -- An explicit answer must stand on its own, even on a read.
-  if action or config.ask_password then
-    local creds, isolation_err =
-      isolated_credentials(plan.cfg, M.flags(ours, plan.default_identity), answers, action == "edit" or plan.choice)
-    if not creds then
-      return fail(isolation_err)
-    end
-    creds.plan = plan
-    creds.identities = identities
-    creds.encrypt_label = choice and choice.label
-    creds.verify = action == "save" and not replaces_key and (plan.choice ~= nil or answers.count > 0)
-    return callback(creds)
+  local creds, isolation_err = isolated_credentials(plan, identities, answers)
+  if not creds then
+    return fail(isolation_err)
   end
-
-  local configured, answered, configured_err = without_prompts(answers, plan.cfg.settings.vault_identity_list)
-  if not configured then
-    return fail(configured_err)
-  end
-  local env, env_err = child_env(plan, { ours = ours, configured = configured, answered = answered }, answers.env)
-  if not env then
-    return fail("Cannot run ansible-vault: " .. env_err)
-  end
-  callback({ args = M.flags(ours, plan.default_identity), env = env, cwd = plan.cwd, plan = plan })
+  creds.encrypt_label = choice and choice.label
+  creds.verify = action == "save" and not replaces_key and (plan.choice ~= nil or next(answers.helpers) ~= nil)
+  callback(creds)
 end
 
 --- Rekey -----------------------------------------------------------------
@@ -942,12 +843,10 @@ function M.new_credentials(config, context)
   end
 
   local identity = args[1] == "--new-vault-id" and args[2] or (plan.default_identity .. "@" .. args[2])
-  local creds, isolation_err = isolated_credentials(plan.cfg, {}, new_answers(false))
+  local creds, isolation_err = isolated_credentials(plan, { identity }, new_answers(false))
   if not creds then
     return nil, isolation_err
   end
-  creds.plan = plan
-  creds.identities = { identity }
   creds.encrypt_label = vault_id_label(identity, plan.default_identity)
   return creds, nil
 end

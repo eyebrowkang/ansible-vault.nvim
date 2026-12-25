@@ -275,11 +275,8 @@ function H.sabotage(events, opts)
   return id
 end
 
----Answer the same credential question an operation asks, synchronously.
----
----`resolve` only defers when it has to prompt, so this is the honest way to
----assert on the argv and environment the child would be given without also
----asserting on whatever the fake happened to do with them.
+---Answer the same credential question an operation asks: which sources it would
+---use, in order, without reading any of them.
 function H.resolve_credentials(opts, context)
   local result, called = nil, false
   require("ansible-vault.credentials").resolve(

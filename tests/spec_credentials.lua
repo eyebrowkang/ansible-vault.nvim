@@ -712,25 +712,21 @@ return function(H, tests)
     vim.o.wildignore = "*]"
 
     H.reset_config(fake, { password_files = false })
-    eq(H.resolve_credentials({ password_files = { literal } }).args, { "--vault-password-file", literal })
-    eq(H.resolve_credentials({ vault_ids = { "prod@" .. literal } }).args, { "--vault-id", "prod@" .. literal })
+    eq(H.resolve_credentials({ password_files = { literal } }).identities, { "default@" .. literal })
+    eq(H.resolve_credentials({ vault_ids = { "prod@" .. literal } }).identities, { "prod@" .. literal })
     eq(
       credentials.rekey_args(config.effective({ new_password_file = literal })),
       { "--new-vault-password-file", literal }
     )
 
-    -- Ansible's own list is only rewritten when the plugin adds to it.
     local mine = H.make_password_file(fake.dir)
     H.reset_config(fake, { password_files = false, vault_ids = "mine@" .. mine })
-    local expected = "mine@" .. mine .. ",prod@" .. literal
+    local expected = { "mine@" .. mine, "prod@" .. literal }
     vim.env.ANSIBLE_VAULT_IDENTITY_LIST = "prod@" .. literal
-    eq(H.resolve_credentials().env.ANSIBLE_VAULT_IDENTITY_LIST, expected)
+    eq(H.resolve_credentials().identities, expected)
     vim.env.ANSIBLE_VAULT_IDENTITY_LIST = nil
     local root = H.make_project({ "[defaults]", "vault_identity_list = prod@" .. literal })
-    eq(
-      H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" }).env.ANSIBLE_VAULT_IDENTITY_LIST,
-      expected
-    )
+    eq(H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" }).identities, expected)
   end
 
   tests["a path expands the home directory and environment variables"] = function()
@@ -749,7 +745,7 @@ return function(H, tests)
       ["/x/$AVN_TEST_UNSET/pass"] = "/x/$AVN_TEST_UNSET/pass",
       ["/x/~/{a,b}*?/`c`"] = "/x/~/{a,b}*?/`c`",
     }) do
-      eq(H.resolve_credentials({ password_files = { path } }).args, { "--vault-password-file", expected }, path)
+      eq(H.resolve_credentials({ password_files = { path } }).identities, { "default@" .. expected }, path)
     end
   end
 
@@ -1021,6 +1017,40 @@ return function(H, tests)
     yes(H.notification_contains("Password is required"), H.notification_text())
   end
 
+  ---A project's `ansible.cfg` can name any script, and that script must not learn
+  ---what was typed for another identity.
+  for _, command in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "1,3VaultRekey" }) do
+    tests[command .. " runs a password script once and without the typed password"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local record, script = fake.dir .. "/record", fake.dir .. "/script"
+      H.write_file(script, ("#!/bin/sh\necho RUN >> '%s'\nenv >> '%s'\necho other\n"):format(record, record))
+      vim.fn.setfperm(script, "rwx------")
+      -- Named twice, the second time under a label of its own.
+      local root = H.make_project({
+        "[defaults]",
+        "ask_vault_pass = true",
+        "vault_identity_list = dev@" .. script .. ", prod@" .. script,
+      })
+      local inline = command == "1,3VaultRekey"
+      local content = inline and H.inline("value", nil, "TYPED-7f3a") or H.envelope("value\n", "TYPED-7f3a")
+      H.new_file_buffer(root, "vault.yml", content)
+      H.patch(vim.fn, "inputsecret", function()
+        return "TYPED-7f3a"
+      end)
+
+      local windows = #vim.api.nvim_list_wins()
+      local new = vim.fn.fnameescape(H.make_password_file(fake.dir, "new"))
+      vim.cmd(command .. (command:find("Rekey") and " --new-vault-password-file " .. new or ""))
+      H.wait_until(function()
+        return H.notification_contains("success") or #vim.api.nvim_list_wins() > windows
+      end)
+      local recorded = H.read_file(record)
+      no(recorded:find("TYPED-7f3a", 1, true), "the script was given the typed password")
+      eq(select(2, recorded:gsub("RUN\n", "")), 1)
+    end
+  end
+
   --- Identities that ask for a password ------------------------------------
 
   ---`ansible-vault` collects a `prompt` source itself, from a terminal the child
@@ -1096,33 +1126,29 @@ return function(H, tests)
       return "cfg-typed"
     end)
 
-    local creds = H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" })
-    yes(creds ~= nil, "resolution should succeed")
+    local buf = H.new_file_buffer(root, "vault.yml", H.envelope("plain: value", "cfg-typed", "prod"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf) == "plain: value"
+    end)
     eq(asked, 1, "only the entry that asks is asked about")
-    local list = creds.env.ANSIBLE_VAULT_IDENTITY_LIST
-    yes(list ~= nil, "the child's identity list must be replaced, or its entry asks on a pipe")
-    no(list:find("prompt", 1, true) ~= nil, "no source handed to Ansible may ask for itself: " .. list)
-    yes(list:match("^prod@/") ~= nil, "the label must survive the substitution: " .. list)
-    yes(
-      list:find("," .. "backup@" .. root .. "/.vault_pass", 1, true) ~= nil,
-      "the entries that do not ask must be kept, in order: " .. list
-    )
-    eq(creds.args, {}, "answering a configured entry must not add credential flags of its own")
+    no(H.log_contains(fake.log, "prompt"), "no source handed to Ansible may ask for itself")
+    yes(H.log_has_line(fake.log, "ARG:backup@" .. root .. "/.vault_pass"), "the entries that do not ask must be kept")
   end
 
   tests["an asking entry is answered alongside an explicit password file"] = function()
     local fake = H.create_fake_vault()
     local root = H.make_project({ "[defaults]", "vault_identity_list = prod@prompt" })
-    local mine = H.make_password_file(fake.dir, "my-secret", "mine")
-    H.reset_config(fake, { password_files = mine })
+    H.reset_config(fake, { password_files = H.make_password_file(fake.dir, "my-secret", "mine") })
     H.patch(vim.fn, "inputsecret", function()
       return "cfg-typed"
     end)
 
-    local creds = H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" })
-    local list = creds.env.ANSIBLE_VAULT_IDENTITY_LIST
-    yes(list ~= nil, "the configured entry must still be reachable")
-    yes(list:match("^default@" .. vim.pesc(mine) .. ",prod@/") ~= nil, "ours first, theirs answered and kept: " .. list)
+    local buf = H.new_file_buffer(root, "vault.yml", H.envelope("plain: value", "cfg-typed", "prod"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf) == "plain: value"
+    end, "the configured entry must still be reachable")
   end
 
   tests["cancelling an asking vault id runs nothing"] = function()
@@ -1203,36 +1229,30 @@ return function(H, tests)
     H.reset_config(fake, { password_files = false, vault_ids = { "prod@" .. mine } })
 
     local creds = H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" })
-    yes(creds ~= nil, "resolution should succeed")
-    -- ansible-vault encrypts with the FIRST secret whose label matches, and it
-    -- builds the pool from DEFAULT_VAULT_IDENTITY_LIST before the --vault-id
-    -- flags. Same label, ansible.cfg first, means the file is sealed with a
-    -- password the user did not choose: exit 0, expected header, wrong key.
     eq(
-      creds.env.ANSIBLE_VAULT_IDENTITY_LIST,
-      "prod@" .. mine .. ",prod@" .. root .. "/.vault_pass",
+      creds.identities,
+      { "prod@" .. mine, "prod@" .. root .. "/.vault_pass" },
       "ours first, and the configured entry still there so its content still opens"
     )
-    eq(creds.args, { "--vault-id", "prod@" .. mine })
-    eq(creds.cwd, root, "the child runs where the config was found, so relative paths resolve")
+    eq(creds.cwd, root, "the child runs where the config was found, as Ansible does for a relative path")
     eq(creds.env.ANSIBLE_ASK_VAULT_PASS, "False", "the child must never try to prompt on a pipe")
   end
 
-  tests["a vault id source containing a comma fails closed"] = function()
+  tests["a vault id source can contain a comma beside a project's list"] = function()
     local fake = H.create_fake_vault()
     local root = H.make_project({ "[defaults]", "vault_identity_list = prod@.vault_pass" })
-    vim.fn.mkdir(fake.dir .. "/has,comma", "p")
-    local odd = fake.dir .. "/has,comma/pass"
-    H.write_file(odd, "secret\n")
-    H.reset_config(fake, { password_files = false, vault_ids = { "prod@" .. odd } })
-
-    H.clear_notifications()
-    local creds = H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" })
-    eq(creds, nil, "continuing would encrypt with ansible.cfg's password instead of the named one")
-    yes(H.notification_contains("cannot express"), H.notification_text())
+    H.reset_config(
+      fake,
+      { password_files = false, vault_ids = "dev@" .. H.make_password_file(fake.dir, "secret", "a,b") }
+    )
+    local buf = H.new_file_buffer(root, "vault.yml", H.envelope("plain: value"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf) == "plain: value"
+    end)
   end
 
-  tests["ansible.cfg alone supplies credentials with no flags added"] = function()
+  tests["ansible.cfg alone supplies credentials"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
@@ -1242,22 +1262,14 @@ return function(H, tests)
     H.wait_until(function()
       return H.text(buf) == "plain: value"
     end)
-    -- Passing a flag on top of ansible.cfg is what makes ansible-vault fail with
-    -- "The vault-ids default,default are available to encrypt".
-    no(H.log_contains(fake.log, "ARG:--vault-password-file"), "no credential flag should be added")
-    no(H.log_contains(fake.log, "ARG:--vault-id"), "no credential flag should be added")
     yes(H.log_has_line(fake.log, "CWD:" .. root), "the child must run where the config was found")
-    yes(
-      H.log_has_line(fake.log, "ENV:ANSIBLE_CONFIG=" .. root .. "/ansible.cfg"),
-      "the child reads the config we found"
-    )
 
     local described = credentials.describe(config.values, { file_path = root .. "/group_vars/prod/vault.yml" })
     eq(described.cfg_path, root .. "/ansible.cfg")
     eq(described.source, "ansible.cfg")
   end
 
-  tests["a project .ansible.cfg supplies credentials to the child too"] = function()
+  tests["a project .ansible.cfg supplies credentials too"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" }, ".ansible.cfg")
@@ -1271,10 +1283,6 @@ return function(H, tests)
     H.wait_until(function()
       return H.text(buf) == "plain: value"
     end)
-    -- Ansible reads `ansible.cfg` from its working directory but `.ansible.cfg`
-    -- only from $HOME, so running the child in the right directory is not enough.
-    yes(H.log_has_line(fake.log, "ENV:ANSIBLE_CONFIG=" .. root .. "/.ansible.cfg"), "the child must be told the path")
-    eq(vim.env.ANSIBLE_CONFIG, nil, "naming it for the child must not change this process's environment")
   end
 
   tests["a relative ANSIBLE_CONFIG is settled before the child changes directory"] = function()
@@ -1294,8 +1302,7 @@ return function(H, tests)
     local resolved = cfg.resolve(here .. "/group_vars/prod/vault.yml")
     eq(resolved.cfg_path, here .. "/nested/ansible.cfg", "the child runs elsewhere, so a relative path cannot survive")
     eq(resolved.settings.vault_password_file, here .. "/nested/.vault_pass")
-    local creds = H.resolve_credentials(nil, { file_path = here .. "/group_vars/prod/vault.yml" })
-    eq(creds.env.ANSIBLE_CONFIG, here .. "/nested/ansible.cfg")
+    eq(cfg.config_env(resolved).ANSIBLE_CONFIG, here .. "/nested/ansible.cfg", "a password script reads the same file")
     eq(vim.env.ANSIBLE_CONFIG, "nested", "the user's own environment must be left as it is")
   end
 
@@ -1439,9 +1446,7 @@ io.stdout:write("SEARCH_OK\n")
     yes(result.stdout:find("SEARCH_OK", 1, true))
   end
 
-  ---Every spelling here is one Ansible reads. Missing an identity is not
-  ---harmless: ours is then no longer put ahead of it, and Ansible encrypts with
-  ---the project's password under the label the user asked for.
+  ---Every spelling here is one Ansible reads.
   for name, lines in pairs({
     ["on one line"] = { "[defaults]", "vault_identity_list = dev@d, prod@p" },
     ["starting on the next line"] = { "[defaults]", "vault_identity_list =", "  dev@d,", "  prod@p" },
@@ -1471,7 +1476,7 @@ io.stdout:write("SEARCH_OK\n")
       H.reset_config(fake, { password_files = false, vault_ids = "prod@" .. mine })
       local root = H.make_project(lines)
       local creds = H.resolve_credentials(nil, { file_path = root .. "/group_vars/prod/vault.yml" })
-      eq(creds.env.ANSIBLE_VAULT_IDENTITY_LIST, string.format("prod@%s,dev@%s/d,prod@%s/p", mine, root, root))
+      eq(creds.identities, { "prod@" .. mine, "dev@" .. root .. "/d", "prod@" .. root .. "/p" })
     end
   end
 
@@ -1485,7 +1490,7 @@ io.stdout:write("SEARCH_OK\n")
       vim.env.AVN_TEST_DIR = dir
       complete("VaultEncrypt --encrypt-vault-id ")
       local creds = H.resolve_credentials(nil, { file_path = vim.api.nvim_buf_get_name(0) })
-      eq(creds.env.ANSIBLE_VAULT_IDENTITY_LIST, "mine@/mine,prod@" .. dir .. "/pass")
+      eq(creds.identities, { "mine@/mine", "prod@" .. dir .. "/pass" })
     end
   end
 
@@ -1507,12 +1512,10 @@ io.stdout:write("SEARCH_OK\n")
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
     vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
-    eq(
-      H.resolve_credentials({ vault_ids = "prod@{{CWD}}/pass" }).args,
-      { "--vault-id", "prod@" .. fake.dir .. "/{{CWD}}/pass" }
-    )
+    local expected = { "prod@" .. fake.dir .. "/{{CWD}}/pass" }
+    eq(H.resolve_credentials({ vault_ids = "prod@{{CWD}}/pass" }).identities, expected)
     vim.env.ANSIBLE_VAULT_IDENTITY_LIST = "prod@{{CWD}}/pass"
-    eq(H.resolve_credentials().env.ANSIBLE_VAULT_IDENTITY_LIST, "prod@" .. fake.dir .. "/{{CWD}}/pass")
+    eq(H.resolve_credentials().identities, expected)
   end
 
   tests["ask_vault_pass is read the way Ansible spells true"] = function()

@@ -470,6 +470,10 @@ function M.rekey_region(buf, region, opts)
     if not creds then
       return
     end
+    if not buffer.is_valid(buf) then
+      vim.notify("Target buffer no longer exists", vim.log.levels.WARN)
+      return
+    end
     local operation = buffer.start_operation(buf, "rekey")
     if not operation then
       return
@@ -524,7 +528,7 @@ function M.rekey_region(buf, region, opts)
         end, opts, new_creds)
       end, opts, creds)
     end)
-  end, opts, context, "rekey")
+  end, opts, context)
 end
 
 return M

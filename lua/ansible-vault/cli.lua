@@ -126,7 +126,7 @@ end
 ---Every string in this run that must not survive into a message: password file
 ---paths, vault id sources, the askpass helper, and the password itself.
 ---@param argv string[]
----@param creds table|nil
+---@param creds AnsibleVaultCredentials
 ---@return string[]
 local function sensitive_strings(argv, creds)
   local seen, values = {}, {}
@@ -153,15 +153,9 @@ local function sensitive_strings(argv, creds)
     end
   end
 
-  for name, value in pairs((creds and creds.env) or {}) do
+  for _, value in pairs(creds.env) do
     if type(value) == "string" and value ~= "False" then
-      if name == "ANSIBLE_VAULT_IDENTITY_LIST" then
-        for entry in value:gmatch("[^,]+") do
-          add(entry)
-        end
-      else
-        add(value)
-      end
+      add(value)
     end
   end
 
@@ -178,7 +172,7 @@ end
 ---@param exit_code integer
 ---@param stderr string
 ---@param argv string[]
----@param creds table|nil
+---@param creds AnsibleVaultCredentials
 ---@return string
 local function failure_message(action, exit_code, stderr, argv, creds)
   local summary = stderr
@@ -197,11 +191,11 @@ local function failure_message(action, exit_code, stderr, argv, creds)
   return string.format("ansible-vault %s failed: %s", action, summary)
 end
 
----@param creds AnsibleVaultCredentials|nil
+---@param identity string|nil The source that failed, when it is known
 ---@return string
-function M.load_error(creds)
-  local label = creds and creds.encrypt_label
-  local source = label and string.format(" for vault ID '%s'", label) or ""
+function M.load_error(identity)
+  local label = identity and ansible_cfg.split_vault_id(identity)
+  local source = label and label ~= "" and string.format(" for vault ID '%s'", label) or ""
   return "Could not load a vault password" .. source .. ". Check the password file or script and retry"
 end
 
@@ -213,14 +207,14 @@ end
 ---@param action string
 ---@param args string[]
 ---@param opts table|nil
----@param creds AnsibleVaultCredentials|nil
+---@param creds AnsibleVaultCredentials
 ---@param stdin string|nil Content to pipe in, or nil when operating on a file
 ---@param file string|nil File to operate on, or nil when piping stdin
 ---@param callback fun(success: boolean, output: string, interrupted?: boolean) The last is set when the run was cut
 ---short, which says nothing about its credentials
 ---@return vim.SystemObj|nil
 local function spawn(action, args, opts, creds, stdin, file, callback)
-  local executable, executable_err = creds and creds.executable, nil
+  local executable, executable_err = creds.executable, nil
   if not executable then
     executable, executable_err = M.executable(opts)
   end
@@ -236,18 +230,16 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   -- success, so this must not be something a caller can forget to ask for.
   -- Ansible writes diagnostics to stdout, where they cannot be distinguished
   -- from the user's plaintext, even by looking for complete lines.
-  local env = vim.tbl_extend("force", (creds and creds.env) or {}, credentials.action_env(action) or {}, {
+  local env = vim.tbl_extend("force", creds.env, credentials.action_env(action) or {}, {
     ANSIBLE_VERBOSITY = "0",
     ANSIBLE_DEBUG = "False",
   })
 
-  -- vim.system merges by default. Removing a variable needs a full environment.
-  if creds and creds.isolated then
-    local inherited = vim.fn.environ()
-    inherited.ANSIBLE_VAULT_PASSWORD_FILE = nil
-    inherited.ANSIBLE_VAULT_IDENTITY_LIST = nil
-    env = vim.tbl_extend("force", inherited, env)
-  end
+  -- The flags name every source. vim.system merges by default, and removing a
+  -- variable needs a full environment.
+  local inherited = vim.fn.environ()
+  inherited.ANSIBLE_VAULT_PASSWORD_FILE = nil
+  inherited.ANSIBLE_VAULT_IDENTITY_LIST = nil
 
   local budget = timeout()
   -- The clock that timeout runs on.
@@ -256,9 +248,9 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   -- Deliberately not `text = true`: that would normalize CRLF in the output,
   -- rewriting the line endings of whatever was decrypted.
   local ok, result = pcall(vim.system, argv, {
-    cwd = creds and creds.cwd or nil,
-    env = env,
-    clear_env = creds and creds.isolated,
+    cwd = creds.cwd,
+    env = vim.tbl_extend("force", inherited, env),
+    clear_env = true,
     timeout = budget,
     stdin = stdin,
   }, function(completed)
@@ -278,11 +270,11 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
           true
         )
       elseif skipped and completed.code ~= 0 then
-        callback(false, M.load_error(creds))
+        callback(false, M.load_error(creds.encrypt_label and creds.identities[#creds.identities]))
       elseif completed.code == 0 then
         -- A successful write with a pinned label can only have skipped
         -- another label. Reads (including the old side of rekey) still warn.
-        if skipped and not (creds and creds.encrypt_label) then
+        if skipped and not creds.encrypt_label then
           vim.notify("Ansible skipped a vault password; check the password file or script", vim.log.levels.WARN)
         end
         callback(true, completed.stdout or "")
@@ -314,9 +306,10 @@ end
 ---Turn one source into something `ansible-vault` can read by itself.
 ---
 ---Only a password script needs work. The child sees a config stripped of the
----project's credentials, and it would run the script with that. So the script is
----run here, once per operation even if it fails, with the project's own config,
----and a helper repeats its answer. Password files stay for Ansible to read.
+---project's credentials and has the passwords of the operation in its
+---environment, and it would run the script with both. So the script is run here,
+---once per operation even if it fails, with the project's own config, and a helper
+---repeats its answer. Password files stay for Ansible to read.
 ---
 ---As in Ansible, only a password client receives the vault id, and only when
 ---there is one. Neither output stream is ever reported.
@@ -324,17 +317,24 @@ end
 ---@param creds AnsibleVaultCredentials
 ---@param callback fun(identity: string|nil) The identity to pass on, or nil on failure
 function M.load_identity(identity, creds, callback)
-  local by_identity = creds.answers.by_identity
+  local helpers = creds.answers.helpers
   local label, source = ansible_cfg.split_vault_id(identity)
-  if by_identity[identity] ~= nil then
-    return callback(by_identity[identity] or nil)
+  local is_script, is_client = credentials.is_password_script(source), is_password_client(source)
+  -- Only a client can answer differently for another label.
+  local key = is_script and not is_client and source or identity
+  local function finish()
+    callback(helpers[key] and (label or "") .. "@" .. helpers[key] or nil)
   end
-  if not credentials.is_password_script(source) then
+
+  if helpers[key] ~= nil then
+    return finish()
+  end
+  if not is_script then
     return callback(identity)
   end
 
   local argv = { source }
-  if label and label ~= "" and is_password_client(source) then
+  if label and label ~= "" and is_client then
     vim.list_extend(argv, { "--vault-id", label })
   end
   local ok = pcall(
@@ -343,14 +343,13 @@ function M.load_identity(identity, creds, callback)
     { cwd = creds.cwd, env = ansible_cfg.config_env(creds.plan.cfg), timeout = timeout() },
     vim.schedule_wrap(function(completed)
       local succeeded = completed.code == 0 and completed.signal == 0
-      local helper = succeeded and credentials.store_password(creds.answers, completed.stdout)
-      by_identity[identity] = helper and (label or "") .. "@" .. helper or false
-      callback(by_identity[identity] or nil)
+      helpers[key] = succeeded and credentials.store_password(creds.answers, completed.stdout) or false
+      finish()
     end)
   )
   if not ok then
-    by_identity[identity] = false
-    callback(nil)
+    helpers[key] = false
+    finish()
   end
 end
 
@@ -363,8 +362,8 @@ end
 ---@param input string Input content
 ---@param args string[] Additional arguments
 ---@param callback fun(success: boolean, output: string, interrupted?: boolean): nil
----@param opts? table
----@param creds? AnsibleVaultCredentials Supplies the child cwd and environment
+---@param opts table|nil
+---@param creds AnsibleVaultCredentials Supplies the child cwd and environment
 ---@return vim.SystemObj|nil
 function M.run(action, input, args, callback, opts, creds)
   return spawn(action, args, opts, creds, input, nil, callback)
@@ -378,8 +377,8 @@ end
 ---@param file_path string
 ---@param args string[]
 ---@param callback fun(success: boolean, output: string): nil
----@param opts? table
----@param creds? AnsibleVaultCredentials
+---@param opts table|nil
+---@param creds AnsibleVaultCredentials
 ---@return vim.SystemObj|nil
 function M.run_file(action, file_path, args, callback, opts, creds)
   return spawn(action, args, opts, creds, nil, file_path, callback)

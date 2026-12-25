@@ -1165,8 +1165,8 @@ for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt" }) do
   end)
 end
 
----Ansible runs the same script itself here, so the two have to agree on which
----names make it a client.
+---The command line runs the same script, so the two have to agree on which names
+---make it a client.
 for _, name in ipairs({ "vault-client", "vault-client.py", ".vault-client", ".vault-client.sh", "a.b/vault-client" }) do
   check("a password script gets its vault id when Ansible would pass it: " .. name, function()
     local dir = temp_dir()
@@ -1489,9 +1489,8 @@ check("credential failure on decrypt warns even when the project password works"
   local buf = open_file(path)
   vim.cmd("VaultDecrypt")
   wait_until(function()
-    return lines(buf)[1] == "keep" or #notifications > 0
+    return lines(buf)[1] == "keep"
   end)
-  assert_eq(lines(buf), { "keep" })
   assert_true(
     vim.iter(notifications):any(function(item)
       return item.level == vim.log.levels.WARN and item.message:find("password", 1, true)
