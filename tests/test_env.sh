@@ -1,6 +1,7 @@
 # Sourced by all three test suites before Neovim or Ansible starts.
 unset "${!ANSIBLE_@}"
-BASE=$(mktemp -d) || exit 1
+# Named explicitly, because mktemp on macOS ignores TMPDIR otherwise.
+BASE=$(mktemp -d "${TMPDIR:-/tmp}/avn.XXXXXX") || exit 1
 # A lexical path through a symlink could lead config discovery into a different project.
 BASE=$(CDPATH= cd -P "$BASE" && pwd -P) || exit 1
 trap 'chmod -R u+rwX "$BASE" 2>/dev/null; rm -rf "$BASE"' EXIT
