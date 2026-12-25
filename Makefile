@@ -43,10 +43,13 @@ check-helptags:
 format:
 	stylua .
 
+# Keep a supplied tag literal, including any Make syntax, until validation.
+override VERSION := $(value VERSION)
+export VERSION
 VERSION_NAME = $(VERSION:v%=%)
 
 check-version:
-	@printf '%s\n' "$(VERSION)" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$$' || { printf '%s\n' 'Usage: make <target> VERSION=vX.Y.Z' >&2; exit 1; }
+	@python3 tools/check-version.py
 
 # git-cliff creates a draft. Curate, review and commit it before creating the tag.
 changelog: check-version
