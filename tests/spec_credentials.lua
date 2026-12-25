@@ -1385,6 +1385,24 @@ return function(H, tests)
       by = "other",
       want = { "ops", "other" },
     },
+    ["the project's password file, for a label nothing has"] = {
+      files = false,
+      project = { "vault_password_file = TEAM" },
+      header = "prod",
+      by = "team",
+    },
+    ["the project's vault ID, for another label"] = {
+      files = false,
+      project = { "vault_identity_list = dev@TEAM" },
+      header = "prod",
+      by = "team",
+    },
+    ["the project's password file, for the label the project wants"] = {
+      files = false,
+      project = { "vault_password_file = TEAM", "vault_encrypt_identity = prod" },
+      header = "prod",
+      by = "team",
+    },
     ["one of several vault IDs, without a label"] = {
       ids = { "dev@MINE", "ops@OTHER" },
       by = "other",

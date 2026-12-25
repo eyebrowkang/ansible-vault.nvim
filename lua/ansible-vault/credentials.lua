@@ -678,6 +678,9 @@ function M.choose(config, plan, context)
         return choice(want.label, want.label == header and opened or identities)
       end
       if want.required then
+        if want.label == header and opened then
+          return choice(want.label, opened)
+        end
         return nil, missing(want.label, want.setting)
       end
     end
