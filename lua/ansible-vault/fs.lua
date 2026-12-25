@@ -162,10 +162,10 @@ function M.atomic_write(path, data, expected)
   -- and replace that entry, never the link used to open it.
   path = current and current.path or path
   local dir = vim.fn.fnamemodify(path, ":h")
-  local tail = vim.fn.fnamemodify(path, ":t")
   local bytes = uv.random(4)
   local nonce = bytes:byte(1) * 16777216 + bytes:byte(2) * 65536 + bytes:byte(3) * 256 + bytes:byte(4)
-  local tmp = string.format("%s/.%s.ansible-vault.nvim.%d.%d", dir, tail, uv.getpid(), nonce)
+  -- Without the name of the file, which can be as long as a name may be.
+  local tmp = string.format("%s/.ansible-vault.nvim.%d.%d", dir, uv.getpid(), nonce)
 
   local mode = current and current.mode % 512 or DEFAULT_MODE
   local written, write_err = M.write_temp(tmp, data, mode, current)

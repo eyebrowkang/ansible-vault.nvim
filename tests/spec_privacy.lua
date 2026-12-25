@@ -1103,6 +1103,17 @@ return function(H, tests)
     yes(H.notified_error() and H.notification_contains("EIO"), H.notification_text())
   end
 
+  tests["a vault with the longest possible file name can be saved"] = function()
+    H.reset_config(H.create_fake_vault())
+    local buf, path = H.new_file_buffer(H.temp_dir(), ("x"):rep(255), H.envelope("plain: mine\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+    vim.cmd("silent write")
+    eq(H.read_file(path), "plain: mine\n")
+  end
+
   tests["the View float refuses every form of write"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
