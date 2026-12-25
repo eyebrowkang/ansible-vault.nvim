@@ -662,47 +662,6 @@ function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
   return lines
 end
 
----Pull the envelope out of `ansible-vault encrypt_string` output.
----
----Never pass a YAML key as `--stdin-name`. Ansible echoes it verbatim, so
----a key containing newlines could supply a second, earlier vault header.
----@param output string
----@return string[]|nil
-function M.extract_envelope(output)
-  if type(output) ~= "string" then
-    return nil
-  end
-  local lines = vim.split(output, "\n", { plain = true })
-  for i, line in ipairs(lines) do
-    lines[i] = line:gsub("\r$", "")
-  end
-
-  local first
-  for i, line in ipairs(lines) do
-    if M.is_vault_header(line) then
-      first = i
-      break
-    end
-  end
-  if not first then
-    return nil
-  end
-
-  local width = M.indent_width(lines[first])
-  local envelope = {}
-  for i = first, #lines do
-    if lines[i] == "" then
-      break
-    end
-    if M.indent_width(lines[i]) ~= width then
-      return nil
-    end
-    envelope[#envelope + 1] = lines[i]:sub(width + 1)
-  end
-
-  return M.vault_lines(table.concat(envelope, "\n"))
-end
-
 ---Render an encrypted scalar under `parsed`'s original key, indentation and list
 ---dash. The prefix comes from the buffer, never from the child's output.
 ---@param output string
@@ -710,7 +669,7 @@ end
 ---@param min_indent? integer
 ---@return string[]|nil lines, string|nil err
 function M.format_vault(output, parsed, min_indent)
-  local envelope = M.extract_envelope(output)
+  local envelope = M.vault_lines(output)
   if not envelope then
     return nil, "ansible-vault returned an invalid encrypted scalar"
   end

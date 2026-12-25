@@ -1433,7 +1433,6 @@ io.stdout:write("SEARCH_OK\n")
   tests["rekey isolates the inherited encrypt identity and encrypt does not"] = function()
     eq(credentials.action_env("rekey"), { ANSIBLE_VAULT_ENCRYPT_IDENTITY = "" })
     eq(credentials.action_env("encrypt"), nil)
-    eq(credentials.action_env("encrypt_string"), nil)
     eq(credentials.action_env("decrypt"), nil)
 
     local fake = H.create_fake_vault()

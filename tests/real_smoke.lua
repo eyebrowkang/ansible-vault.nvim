@@ -511,40 +511,34 @@ check("range Encrypt preserves each value's exact bytes through real Ansible", f
   end
 end)
 
----An upstream limitation, not a plugin decision: `ansible-vault encrypt_string`
----refuses empty stdin with "[ERROR]: stdin was empty, not encrypting". The
----plugin cannot encrypt an empty value, so what matters is that it says so and
----leaves the buffer exactly as it was.
-check("an empty inline value is refused without changing the buffer", function()
+check("an empty inline string survives Encrypt and Rekey", function()
   local dir = temp_dir()
-  local pass = password_file(dir, "pass", "secret")
-  reset({ password_files = pass })
-
+  local old = password_file(dir, "old", "secret")
+  local new = password_file(dir, "new", "rotated")
+  reset({ password_files = old })
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(buf)
-  local input = { 'password: ""', "other: keep" }
+  local input = { 'password: ""', "  # note", "other: keep" }
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, input)
-  vim.bo[buf].modified = false
-  vim.cmd("1VaultEncrypt")
-  wait_until(function()
-    for _, item in ipairs(notifications) do
-      if item.level == vim.log.levels.ERROR and item.message:find("Encryption failed", 1, true) then
-        return true
-      end
-    end
-    return false
-  end, "empty inline encryption must finish with an error notification")
-  assert_eq(lines(buf), input, "a refused encryption must leave the selection alone")
-  assert_true(not vim.bo[buf].modified, "a refused encryption must not mark the buffer modified")
-
-  -- A successful retry proves the failed child completed and released the buffer.
-  vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "password: retry" })
   vim.cmd("1VaultEncrypt")
   wait_until(function()
     return lines(buf)[1] == "password: !vault |"
-  end, "the buffer must accept another operation after the failure")
-  assert_eq(decrypt_inline(buf, pass, dir), "retry")
-  assert_eq(lines(buf)[#lines(buf)], "other: keep")
+  end, "empty string encryption did not finish")
+  assert_eq(decrypt_inline(buf, old, dir), "")
+
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  local before = lines(buf)
+  vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+  wait_until(function()
+    return not vim.deep_equal(lines(buf), before)
+  end, "empty string rekey did not finish")
+  assert_rotated(extract_envelope(buf, dir), old, new, "", "empty value")
+
+  vim.cmd("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(new))
+  wait_until(function()
+    return lines(buf)[1] ~= "password: !vault |"
+  end)
+  assert_eq(lines(buf), input)
 end)
 
 check("inline Decrypt keeps blank lines between keys out of the saved value", function()

@@ -100,7 +100,6 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       return H.encrypted(buf)
     end)
     eq(H.calls(fake, "encrypt"), 1)
-    eq(H.calls(fake, "encrypt_string"), 0)
     eq(H.read_file(path), before)
     vim.cmd("VaultDecrypt")
     H.wait_until(function()
@@ -175,6 +174,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       { 1, { "--- secret" }, "document marker" },
       { 2, { "k: v", "..." }, "document marker" },
       { 1, { "- ? item" }, "select one scalar" },
+      { 1, { "password:" }, "select one scalar" },
       { 1, { "- # empty" }, "select one scalar" },
       { 1, { "? key", ": value" }, "select one scalar" },
       { 2, { "? key", ": value" }, "select one scalar" },
@@ -331,7 +331,6 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       eq(H.read_file(path), "plain: intentionally saved\n")
       eq(prompts, 1)
       eq(H.calls(fake, "encrypt"), 0)
-      eq(H.calls(fake, "encrypt_string"), 0)
       H.assert_hardened(buf)
       no(vim.bo[buf].modified)
     end
@@ -497,6 +496,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
   -- test: a round trip through the implementation's own parse/format pair would
   -- agree with itself no matter how wrong it was.
   local byte_values = {
+    { "an empty string", "" },
     { "no trailing newline", "single" },
     { "one trailing newline", "single\n" },
     { "three trailing newlines", "one\ntwo\n\n\n" },
@@ -534,29 +534,19 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
-  tests["an empty inline value decrypts but cannot be re-encrypted"] = function()
+  tests["an empty inline value survives Rekey"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
+    local new = H.make_password_file(fake.dir, "rotated", "new")
     local input = H.inline("")
-    table.insert(input, "other: keep")
     local buf = H.new_buffer(input)
-    vim.cmd("1,3VaultDecrypt")
+    vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+    H.wait_until(function()
+      return not vim.deep_equal(H.lines(buf), input)
+    end)
+    vim.cmd("1,3VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(new))
     H.wait_until(function()
       return H.lines(buf)[1] == 'password: ""'
-    end)
-    local before = H.lines(buf)
-    local modified = vim.bo[buf].modified
-    H.command_fails("1VaultEncrypt")
-    yes(H.notification_contains("Encryption failed"), H.notification_text())
-    eq(H.lines(buf), before, "empty inline encryption must leave the value and its neighbor unchanged")
-    eq(vim.bo[buf].modified, modified)
-    eq(H.calls(fake, "encrypt_string"), 1)
-
-    -- The failure must finish the operation, not leave the buffer locked.
-    vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "password: retry" })
-    vim.cmd("1VaultEncrypt")
-    H.wait_until(function()
-      return H.lines(buf)[1] == "password: !vault |"
     end)
   end
 
@@ -700,11 +690,10 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       H.wait_until(function()
         return H.text(buf):find("!vault", 1, true) ~= nil
       end)
-      eq(H.read_file(stdin), case[3], "encrypt_string must receive only the YAML value, byte-for-byte")
+      eq(H.read_file(stdin), case[3], "encrypt must receive only the YAML value, byte-for-byte")
       if case[4] then
         eq(H.lines(buf)[start], case[4], "raw key/list/indent structure must survive")
       end
-      eq(H.calls(fake, "encrypt"), 0)
     end
   end
 
@@ -1504,7 +1493,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.lines(buf)[#H.lines(buf)], "other: keep")
     eq(H.calls(fake, "rekey"), 0)
     eq(H.calls(fake, "decrypt"), 1)
-    eq(H.calls(fake, "encrypt_string"), 1)
+    eq(H.calls(fake, "encrypt"), 1)
     no(vim.bo[buf].buftype == "acwrite", "rekey must not leave the source managed as plaintext")
 
     -- The value now opens with the new password and no longer with the old one.
@@ -1538,7 +1527,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       vim.env.PATH = original
 
       eq(vim.fn.filereadable(other.dir .. "/started"), 0, path .. ": the plaintext went to another program")
-      eq(H.calls(fake, "encrypt_string"), 1, H.notification_text())
+      eq(H.calls(fake, "encrypt"), 1, H.notification_text())
       for _, line in ipairs(H.log_lines(fake.log)) do
         yes(not vim.startswith(line, "CWD:") or line == "CWD:" .. fake.dir, line)
       end
@@ -1581,7 +1570,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     table.insert(input, "other: keep")
     local buf = H.new_buffer(input)
     local new = H.make_password_file(fake.dir, "rotated", "new")
-    vim.env.FAKE_VAULT_ACTION = "encrypt_string"
+    vim.env.FAKE_VAULT_ACTION = "encrypt"
     vim.env.FAKE_VAULT_FAIL = "no re-encryption for you"
     H.command_fails("1,3VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
     eq(H.lines(buf), input, "a failed second stage must leave the original block")

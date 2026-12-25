@@ -359,7 +359,7 @@ end
 ---The returned handle is how a caller cancels a run whose result it no longer
 ---wants — a buffer closed mid-operation, or a save that has already been
 ---superseded. `callback` still fires for a killed process.
----@param action string The vault action (encrypt, decrypt, encrypt_string)
+---@param action string The vault action (encrypt, decrypt)
 ---@param input string Input content
 ---@param args string[] Additional arguments
 ---@param callback fun(success: boolean, output: string, interrupted?: boolean): nil

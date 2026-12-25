@@ -130,12 +130,8 @@ return function(H, tests)
     eq(yaml.vault_lines("$ANSIBLE_VAULT;1.1;AES256\nnothex\n"), nil)
   end
 
-  tests["only the ciphertext is taken from encrypt_string output"] = function()
-    -- The key ansible-vault echoes back is its own re-rendering of --stdin-name,
-    -- which is not always the YAML the user wrote.
-    local output = "renamed_key: !vault |\n          $ANSIBLE_VAULT;1.1;AES256\n          6162\n"
-    eq(yaml.extract_envelope(output), { "$ANSIBLE_VAULT;1.1;AES256", "6162" })
-    eq(yaml.extract_envelope("no envelope here"), nil)
+  tests["inline encryption keeps the original YAML key and list prefix"] = function()
+    local output = "$ANSIBLE_VAULT;1.1;AES256\n6162\n"
     eq(yaml.format_vault(output, { indent = "  ", dash = "- ", key_raw = "'a: b'" }), {
       "  - 'a: b': !vault |",
       "      $ANSIBLE_VAULT;1.1;AES256",

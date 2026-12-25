@@ -100,7 +100,7 @@ def main():
     config.read(cfg_path)
     defaults = config["defaults"] if config.has_section("defaults") else {}
     sources, new_sources = [], []
-    name, label, target = "encrypted_string", None, "-"
+    label, target = None, "-"
     while args:
         arg = args.pop(0)
         if arg in ("--vault-id", "--new-vault-id"):
@@ -109,8 +109,6 @@ def main():
             (new_sources if arg.startswith("--new") else sources).append(("default", args.pop(0)))
         elif arg == "--encrypt-vault-id":
             label = args.pop(0)
-        elif arg == "--stdin-name":
-            name = args.pop(0)
         elif arg == "--output":
             if args.pop(0) != "-":
                 raise ValueError("the fake only supports stdout output")
@@ -159,12 +157,6 @@ def main():
         sys.stdout.buffer.write(decode(data, secrets))
     elif action == "encrypt":
         sys.stdout.buffer.write(envelope(data, selected[1], label))
-    elif action == "encrypt_string":
-        if not data:
-            sys.stderr.write("stdin was empty, not encrypting\n")
-            return 1
-        encrypted = envelope(data, selected[1], label).decode()
-        sys.stdout.write(name + ": !vault |\n" + "".join("          " + line + "\n" for line in encrypted.splitlines()))
     elif action == "rekey":
         value = decode(data, secrets)
         if len(new_sources) != 1:

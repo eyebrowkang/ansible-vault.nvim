@@ -1271,13 +1271,13 @@ end
     local input = H.inline("old")
     table.insert(input, "other: keep")
     local buf = H.new_buffer(input)
-    slow(0.4, "encrypt_string")
+    slow(0.4, "encrypt")
     vim.cmd("1,3VaultDecrypt")
     H.wait_until(function()
       return H.lines(buf)[1] == "password: old"
     end)
 
-    slow(0.4, "encrypt_string")
+    slow(0.4, "encrypt")
     vim.cmd("1VaultEncrypt")
     -- The user keeps typing while ansible-vault runs, so the recorded line
     -- numbers no longer describe the buffer.

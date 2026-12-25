@@ -204,9 +204,8 @@ function M.continues_below(buf, region, parsed)
   if parsed.blank_continues_at and blank_width and blank_width >= parsed.blank_continues_at then
     return "the selection omits part of the literal value; include the trailing blank lines"
   end
-  -- A comment ends a single-line scalar, but could be literal text or
-  -- precede the children of an empty mapping key.
-  local complete = comment and #region.lines == 1 and parsed.content ~= ""
+  -- A comment ends a single-line scalar, even an empty quoted string.
+  local complete = comment and not parsed.blank_continues_at
   if not complete and indent and indent >= parsed.continues_at then
     return "the selection stops in the middle of this value; select all of it, "
       .. "or a line that is a value on its own"
@@ -249,7 +248,7 @@ function M.encrypt_region(buf, region, opts)
   local planned_tick = buffer.changedtick(buf)
   local context = buffer.capture_context(buf)
 
-  local operation = buffer.start_operation(buf, "encrypt_string")
+  local operation = buffer.start_operation(buf, "encrypt")
   if not operation then
     return
   end
@@ -312,7 +311,7 @@ function M.encrypt_region(buf, region, opts)
       if err then
         return finish(false, err)
       end
-      cli.run("encrypt_string", parsed.content, creds.args, finish, opts, creds)
+      cli.run("encrypt", parsed.content, creds.args, finish, opts, creds)
     end)
   end, opts, context, "encrypt")
 end
@@ -473,7 +472,7 @@ function M.rekey_region(buf, region, opts)
 
         -- The decrypted bytes are the value, trailing newline and all. Trimming
         -- here would change what the next decrypt returns.
-        cli.run("encrypt_string", output, new_creds.args, function(enc_ok, enc_output)
+        cli.run("encrypt", output, new_creds.args, function(enc_ok, enc_output)
           buffer.finish_operation(buf, operation)
 
           if not enc_ok then
