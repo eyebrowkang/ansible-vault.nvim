@@ -359,7 +359,11 @@ function M.decrypt_region(buf, region, opts)
 
       local last_eol = has_trailing_eol(buf, region.end_row)
       local blank_width, indent = following_lines(buf, region.end_row)
-      local replacement = yaml.format_plaintext(output, parsed, last_eol, blank_width, indent)
+      local replacement, format_err = yaml.format_plaintext(output, parsed, last_eol, blank_width, indent)
+      if not replacement then
+        vim.notify("VaultDecrypt: " .. format_err, vim.log.levels.ERROR)
+        return
+      end
 
       local signature, conflict = buffer.file_state(buf)
       -- Hardened before the plaintext is spliced in, so it never reaches the swap

@@ -534,6 +534,19 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  tests["inline Decrypt leaves invalid UTF-8 encrypted"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    for _, value in ipairs({ "a\255", "a\n\192\128", "\237\160\128", "a\n\226\128" }) do
+      local input = H.inline(value)
+      local buf = H.new_buffer(input)
+      H.command_fails("1,3VaultDecrypt")
+      yes(H.notification_contains("UTF-8"), H.notification_text())
+      eq(H.lines(buf), input)
+      no(vim.bo[buf].modified)
+    end
+  end
+
   tests["an empty inline value survives Rekey"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

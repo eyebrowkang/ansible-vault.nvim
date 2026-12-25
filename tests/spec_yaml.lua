@@ -103,6 +103,13 @@ return function(H, tests)
     end
   end
 
+  tests["inline Decrypt keeps printable Unicode and tabs readable"] = function()
+    local key = { key_raw = "k" }
+    eq(yaml.format_plaintext("密码🙂", key, true), { 'k: "密码🙂"' })
+    eq(yaml.format_plaintext("注释\n中文🙂", key, true), { "k: |2-", "  注释", "  中文🙂" })
+    eq(yaml.format_plaintext("run:\n\techo ok\n", key, true, 0), { "k: |2", "  run:", "  \techo ok" })
+  end
+
   tests["a keyless list value keeps its leading spaces and trailing newline"] = function()
     local written = yaml.format_plaintext("  indented\nnext\n", { indent = "", dash = "- " }, true)
     eq(written, { "- |2+", "    indented", "  next" })
@@ -218,7 +225,14 @@ return function(H, tests)
   end
 
   tests["inline Decrypt escapes control characters and Unicode line breaks"] = function()
-    for _, value in ipairs({ "a\0b", "a\nb\127c", "a\194\128\194\133\194\159", "a\226\128\168b\226\128\169" }) do
+    for _, value in ipairs({
+      "a\0b",
+      "a\nb\127c",
+      "a\194\128\194\133\194\159",
+      "a\226\128\168b\226\128\169",
+      "a\n\239\187\191",
+      "a\n\239\191\190\239\191\191",
+    }) do
       local lines = yaml.format_plaintext(value, { key_raw = "k" }, true)
       eq(#lines, 1)
       eq(lines[1]:find("[^ -~]"), nil, "control characters and line breaks must be escaped")

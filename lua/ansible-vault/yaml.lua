@@ -582,19 +582,24 @@ end
 
 local IMPLICIT = { "y", "n", "yes", "no", "true", "false", "on", "off", "null" }
 
+-- YAML strings contain Unicode scalar values. Even a quoted \xFF denotes
+-- U+00FF, so quoting an invalid byte cannot preserve it.
+local utfR = vim.lpeg.utfR
+local valid_utf8 = (utfR(0, 0xd7ff) + utfR(0xe000, 0x10ffff)) ^ 0 * -1
+
+-- JSON may leave these controls, line breaks and format characters unescaped.
+local special = utfR(0x7f, 0x9f) + utfR(0x2028, 0x2029) + utfR(0xfeff, 0xfeff) + utfR(0xfffe, 0xffff)
+local literal_text = (vim.lpeg.S("\t\n") + (utfR(0x20, 0x10ffff) - special)) ^ 0 * -1
+local function unicode_escape(char)
+  return ("\\u%04x"):format(vim.fn.char2nr(char))
+end
+local escape_special = vim.lpeg.Cs((special / unicode_escape + 1) ^ 0)
+
 local function quote_value(value)
   if value:match("^[%a_][%w_ .-]*$") and value:sub(-1) ~= " " and not vim.list_contains(IMPLICIT, value:lower()) then
     return value
   end
-  -- JSON can leave characters that YAML rejects or reads as line breaks.
-  return (
-    vim.json.encode(value):gsub("[\127-\255][\128-\191]*", function(char)
-      local code = vim.fn.char2nr(char)
-      if code <= 0x9f or code == 0x2028 or code == 0x2029 or code == 0xfffe or code == 0xffff then
-        return ("\\u%04x"):format(code)
-      end
-    end)
-  )
+  return escape_special:match(vim.json.encode(value))
 end
 
 local function scalar_line(parsed, value)
@@ -609,12 +614,15 @@ end
 ---@param last_eol boolean Whether a newline will follow the last emitted line
 ---@param blank_width? integer Widest blank line immediately following the region
 ---@param next_indent? integer Indentation of the next nonblank line
----@return string[]
+---@return string[]|nil lines, string|nil err
 function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
+  if not valid_utf8:match(value) then
+    return nil, "The value is not valid UTF-8. Keep it encrypted or convert it to UTF-8 before using it in YAML."
+  end
   local width = scalar_base(parsed) + 2
   local trailing = value:sub(-1) == "\n"
   local literal_safe = value:find("\n", 1, true)
-    and not value:find("[^\n -~]")
+    and literal_text:match(value)
     and (parsed.key_raw or (parsed.dash or "") ~= "")
     and (last_eol or not trailing)
     and (not blank_width or blank_width <= width)

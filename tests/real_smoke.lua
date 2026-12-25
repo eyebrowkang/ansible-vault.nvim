@@ -547,7 +547,7 @@ check("PyYAML reads decrypted strings exactly between neighbouring keys", functi
   reset({ password_files = pass })
 
   local cases = {
-    { "password: |\n  first", "1,2", "first\n" },
+    { "password: |\n  # 中文\n  \techo ok", "1,3", "# 中文\n\techo ok\n" },
     { 'password: "first\\n\\n"', "1", "first\n\n" },
     { 'password: "\\n"', "1", "\n" },
     { 'password: ",abc"', "1", ",abc" },
