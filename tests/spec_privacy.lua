@@ -819,9 +819,9 @@ return function(H, tests)
   local escapes = {
     { "partial write", "1write" },
     { "partial range write", "1,2write" },
-    { "partial write with bang", "1write!" },
-    { "append", "write >>" },
-    { "partial append", "1write >>" },
+    { "partial write with bang", "1write!", existing = true },
+    { "append", "write >>", existing = true },
+    { "partial append", "1write >>", existing = true },
   }
 
   local function managed_buffer(kind, dir)
@@ -856,11 +856,17 @@ return function(H, tests)
         yes(H.text(buf):find(SECRET, 1, true) ~= nil, "precondition: the buffer holds the plaintext")
 
         local target = dir .. "/escaped"
-        -- An append to a file that already exists, so a refusal is the only
-        -- reason nothing can be added to it.
-        H.write_file(target, "pre-existing\n")
+        -- An existing file blocks ordinary partial writes with E13, but
+        -- appends need an existing target and :write! can overwrite one.
+        if escape.existing then
+          H.write_file(target, "pre-existing\n")
+        end
         H.write_fails(("silent %s %s"):format(escape[2], vim.fn.fnameescape(target)))
-        eq(H.read_file(target), "pre-existing\n", "not one byte of plaintext may reach the target")
+        if escape.existing then
+          eq(H.read_file(target), "pre-existing\n", "not one byte of plaintext may reach the target")
+        else
+          eq(vim.fn.getftype(target), "", "a refused write must not create a file")
+        end
       end
     end
   end
