@@ -161,8 +161,8 @@ inline Edit 打开一个值期间，可以保存源 YAML、修改其他位置，
 
 这两个新凭据参数互斥。使用新密码文件默认保留原有 vault 标签；`--new-vault-id`
 可选择新标签。新密码只能来自文件或脚本，不能交互输入。Rekey 不接受
-`--encrypt-vault-id`。整文件 Rekey 立即保存文件；inline Rekey 只修改源 buffer，
-由你自行保存。
+`--encrypt-vault-id`。整文件 Rekey 立即保存文件，文件只读时需要用 `:VaultRekey!`；
+inline Rekey 只修改源 buffer，由你自行保存。
 
 ## 密码与配置
 
@@ -294,9 +294,11 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
   文件就会恢复；`:edit!` 只在该 buffer 之前执行过 Decrypt 时才能恢复。加密整个
   buffer 会清空它的 undo 历史。详见 `:help ansible-vault-security`。
 - 受保护 buffer 拒绝 `:1w file` 这样的部分写入和 `:w >> file` 这样的追加写入。
-  对有文件名的已解密 buffer，即使随后执行 `:cd`，不带参数的 `:w` 仍写回原目标；
-  要在当前目录创建明文副本，请用 `:w ./copy.yml`，或用 `:saveas ./name` 采用新目标。
-  Edit/Create 的目标固定，View 完全禁止写入。
+  Edit/Create 的目标固定，View 完全禁止写入。Decrypt 之后，`:w file` 会另存一份明文。
+  `:noautocmd w file` 会绕过这些限制，从上述任何 buffer 写出明文。详见
+  `:help ansible-vault-write-restrictions`。
+- Decrypt 之后保存时，如果 Neovim 被强行终止，原文件旁边可能留下名为
+  `.ansible-vault.nvim.*` 的明文文件。详见 `:help ansible-vault-temporary-files`。
 - Decrypt 之后的保存会触发 `BufWritePre`/`BufWritePost`，状态栏和保存钩子能像
   对待普通写入一样看到它。`BufWritePre` 钩子失败时不会保存。Create 和 Edit 的保存
   不会触发这两个事件：它们把密文写到另一个

@@ -77,7 +77,7 @@ compatibility or migration guarantees.
 3. COMMANDS                                       *ansible-vault-commands*
 
 All six commands accept the credential arguments documented at
-|ansible-vault-command-args|. Only Create accepts a command bang (`!`).
+|ansible-vault-command-args|. Create and Rekey accept a command bang (`!`).
 
                                                   *ansible-vault-scope*
 TARGETS AND RANGES
@@ -199,8 +199,9 @@ and Rekey. Other YAML entries are left unchanged.
 
     A file changed on disk after it was read into the buffer, whether before
     or after the decryption, requires `:write!` to overwrite it. Review the
-    changes before forcing a save. If only its timestamps or permissions
-    changed before the decryption, `:write` works as usual.
+    changes before forcing a save. If its content is still the same and only
+    its timestamps or permissions changed, `:write` works as usual. A
+    read-only file requires `:write!` as well, as it does without Decrypt.
 
     When the plugin cannot tell whether the content changed, the first save
     requires `:write!` as well. This happens if the buffer had unsaved changes
@@ -212,18 +213,11 @@ and Rekey. Other YAML entries are left unchanged.
       automatically, was the last to save or reload the file. The plugin is
       not told about that, so it can also miss an outside change afterwards.
 
-    A bare `:write` from a named buffer keeps that buffer's full target,
-    including after `:cd`. `:write ./copy.yml` is an intentional plaintext
-    copy resolved from the current directory and leaves the named buffer
-    modified. `:saveas ./renamed.yml` likewise resolves from the current
-    directory, adopts that target, and later bare `:write` stays directed
-    there across `:cd`. From an unnamed buffer, `:write {file}` adopts the
-    resolved filename and marks it saved.
-
-    After `:cd`, `:write {old-short-buffer-name}` is deliberately treated as
-    a self-save to avoid an unintended plaintext copy. Use `./name` to
-    unambiguously request a current-directory relative target. Partial writes
-    and append writes are refused; see |ansible-vault-security|.
+    `:write`, `:write {file}`, `:saveas` and `:file` choose the file as they
+    do in any other buffer, also after `:cd`. `:write {file}` saves a
+    plaintext copy and leaves the buffer modified; a buffer without a name
+    takes that name instead. Partial writes and append writes are refused;
+    see |ansible-vault-write-restrictions|.
 
     The current buffer stays protected after a plaintext save. The saved
     plaintext file, opened fresh later, is an ordinary file. To put
@@ -310,7 +304,8 @@ and Rekey. Other YAML entries are left unchanged.
         editing buffer, and returns to the refreshed ciphertext source. It
         is refused, also with `!`, while the text of the source buffer is not
         what Edit opened, or if that buffer was renamed or wiped. See
-        |ansible-vault-troubleshooting|.
+        |ansible-vault-troubleshooting|. If the file is read-only, or
+        'readonly' is set in the source buffer, saving requires `:write!`.
 
     Inline value:
         The value opens in a split. `:write` encrypts it back into the
@@ -352,7 +347,7 @@ and Rekey. Other YAML entries are left unchanged.
     |:VaultEdit| on the file, then on the value; this returns to your edit.
 
                                                  *:VaultRekey*
-:[range]VaultRekey [args]
+:[range]VaultRekey[!] [args]
     Rotate the password using exactly one new-credential argument:
     `--new-vault-password-file {path}` or `--new-vault-id {label@source}`.
     The new password must come from a file or script; it cannot be typed.
@@ -365,7 +360,8 @@ and Rekey. Other YAML entries are left unchanged.
         Accepts extra empty lines at the end of the file. Saves new
         ciphertext directly to the original file and updates the buffer.
         A failure or intervening file change leaves the original file
-        untouched.
+        untouched. A read-only file, or a buffer with 'readonly' set,
+        requires `:VaultRekey!`.
 
     Inline value:
         Replaces only that ciphertext block in the source buffer; save
@@ -703,7 +699,8 @@ PROTECTED BUFFERS
   decrypted content arrives. Their saves do not create Neovim backup copies.
 - View/Edit/Create do not create plaintext editing files. Whole-file
   Edit/Create saves contain ciphertext; inline Edit saves ciphertext into
-  the source buffer only. View refuses all writes.
+  the source buffer only. View refuses all writes. `:noautocmd` gets around
+  this; see |ansible-vault-write-restrictions|.
 - The plugin does not write interactive passwords to files or cache them
   between operations. A macro you are recording does keep them; see
   |ansible-vault-shada|. Error messages do not expose raw command output or
@@ -711,7 +708,8 @@ PROTECTED BUFFERS
 - Failed encryption and conflicting saves do not overwrite the source or
   discard unsaved edits.
 - A Decrypt save intentionally produces plaintext, including temporary output
-  used during that save. The current buffer remains protected afterwards.
+  used during that save; see |ansible-vault-temporary-files|. The current
+  buffer remains protected afterwards.
   Encrypting only a range does not remove its protection. Successful
   whole-buffer encryption restores ordinary writing; the swap file comes
   back when the file is next read, for example with `:edit`.
@@ -741,16 +739,36 @@ directory. The `ansible-vault decrypt` command would leave it with mode 0600.
 To get the same result, restrict the file before you decrypt it: >vim
     :!chmod 600 %:S
 <
-WRITE RESTRICTIONS
+WRITE RESTRICTIONS                       *ansible-vault-write-restrictions*
 
 Partial writes, such as `:1write {file}`, and append writes, such as
 `:write >> {file}`, are refused in managed buffers and View windows.
-For a named decrypted buffer, bare `:write` keeps its full target across `:cd`.
-Use an explicit relative target such as `:write ./copy.yml` for an intentional
-plaintext copy in the current directory, or `:saveas ./name` to adopt that new
-target. See |:VaultDecrypt| for the deliberate stale-short-name safety rule.
 Create/Edit cannot redirect their fixed write target; View cannot save at all.
 
+Of the |++opt| arguments only `++p` works. Others, such as `++ff=dos` and
+`++enc=latin1`, are refused. To save with other line endings, set 'fileformat'
+in the buffer and use a plain `:write`.
+
+All of this needs autocommands. With |:noautocmd|, or with 'eventignore' set,
+Neovim writes the buffer itself when you name another file or a range, for
+example `:noautocmd write {file}`. That saves the decrypted text, from Create,
+Edit and View as well, with the permissions of any new file, often 0644.
+Without a file name the write fails. Check mappings that save without running
+formatters: do not use them in these buffers.
+
+TEMPORARY FILES                              *ansible-vault-temporary-files*
+
+A save writes a temporary file first and then renames it. It is in the
+directory of the file that is saved, or that a symbolic link leads to, and is
+named `.ansible-vault.nvim.{pid}.{number}`.
+
+If Neovim is killed or the machine stops during a save, the original file is
+still complete, but the temporary file can stay behind. After |:VaultDecrypt|
+it holds plaintext, with the permissions of the original file, or 0600 if the
+file is new. After a crash, look for such files in your project, and delete
+them once no Neovim is saving there: >vim
+    :!find . -name '.ansible-vault.nvim.*'
+<
 AUTOMATIC SAVES                                *ansible-vault-autowrite*
 
 With 'autowrite' or 'autowriteall' on, Neovim can save a buffer you did not
@@ -770,6 +788,7 @@ its ordinary write events. A save of the buffer's own file after
 |:VaultDecrypt| therefore fires `BufWritePre` and `BufWritePost` itself, so
 statuslines and save hooks see it as the write it is. If a `BufWritePre`
 autocommand fails, nothing is written; fix or disable it, then save again.
+If the file on disk changes while these autocommands run, `:write` is refused.
 
 Create and Edit saves deliberately do not. They write ciphertext to another
 path, under a `ansible-vault://` buffer name nothing ever writes, and those
@@ -799,7 +818,7 @@ completion does not offer unlisted names.
 taken, for example by another value with the same key, a number is added:
 `ansible-vault://{file}#{value}-2`.
 
-SESSION FILES                                  *ansible-vault-mksession*
+SESSION AND VIEW FILES                         *ansible-vault-mksession*
 
 |:mksession| records an open Create or Edit window by its name, without its
 text. Loading that session opens an empty buffer with the same
@@ -812,6 +831,23 @@ To avoid this, close Create and Edit windows before the session is saved,
 which a session plugin may do each time you quit. Or leave such windows out of
 session files, together with empty windows: >vim
     :set sessionoptions-=blank
+<
+A window with a buffer opened by |:VaultDecrypt| comes back empty as well, but
+under the name of the file. Run `:edit` to read the file. Do not use `:write!`
+there: it would replace the file with the empty buffer.
+
+If 'viewoptions' contains "options" or 'sessionoptions' contains
+"localoptions", the protection of a decrypted buffer is saved as well. After
+|:loadview| or loading the session, `:write` then fails with |E676|. Give the
+buffer its normal options back, then read the file: >vim
+    :setlocal buftype< swapfile< undofile<
+    :edit
+<
+A view file does this each time it is loaded, until you run |:mkview| again in
+the repaired buffer. The other way round, loading a view that was saved before
+the decryption turns the protection of a decrypted buffer off. Neither happens
+without these options, which are not on by default: >vim
+    :set viewoptions-=options sessionoptions-=localoptions
 <
 PERSISTENT UNDO
 
@@ -983,11 +1019,13 @@ Edit source changed, renamed or closed ~
     then reopen Edit on the current source. Do not export secrets or disable
     protection to work around the conflict.
 
-Reload failed; subsequent write reports E676 ~
-    Fix the file path or permissions and reload successfully, or use
-    `:bdelete` to close the failed buffer and reopen the file. Do not change
-    buffer options to force a write. As with ordinary `:edit!`, a forced
-    reload discards unsaved changes.
+Write reports E676 ~
+    After |:loadview| or loading a session, see |ansible-vault-mksession|.
+
+    After a reload that failed, fix the file path or permissions and reload
+    successfully, or use `:bdelete` to close the failed buffer and reopen the
+    file. Do not change buffer options to force a write. As with ordinary
+    `:edit!`, a forced reload discards unsaved changes.
 
 ==============================================================================
  vim:tw=78:ts=8:ft=help:norl:

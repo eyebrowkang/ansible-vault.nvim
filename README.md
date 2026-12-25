@@ -184,8 +184,9 @@ Supply one new credential; the old credential comes from the usual sources:
 These two new-credential flags are mutually exclusive. A new password file keeps
 the existing vault label by default; `--new-vault-id` can choose a new label. The
 new password must come from a file or script; it cannot be typed. Rekey does not
-accept `--encrypt-vault-id`. Whole-file Rekey saves the file immediately; inline
-Rekey changes only the source buffer and leaves you to save it.
+accept `--encrypt-vault-id`. Whole-file Rekey saves the file immediately, and
+needs `:VaultRekey!` if it is read-only; inline Rekey changes only the source
+buffer and leaves you to save it.
 
 ## Passwords and configuration
 
@@ -338,10 +339,13 @@ save you request with Decrypt.
   does so only if you ran Decrypt in that buffer first. Encrypting the whole
   buffer clears its undo history. See `:help ansible-vault-security`.
 - Partial writes such as `:1w file` and append writes such as `:w >> file` are
-  refused in protected buffers. For a named decrypted buffer, bare `:w` keeps its
-  target across `:cd`; use `:w ./copy.yml` for an intentional plaintext copy in
-  the current directory, or `:saveas ./name` to adopt a new target. Edit/Create
-  have fixed targets and View refuses writing entirely.
+  refused in protected buffers. Edit/Create have fixed targets and View refuses
+  writing entirely. After Decrypt, `:w file` saves a plaintext copy.
+  `:noautocmd w file` gets around these restrictions and writes plaintext from
+  any of these buffers. See `:help ansible-vault-write-restrictions`.
+- If Neovim is killed during a save after Decrypt, a plaintext file named
+  `.ansible-vault.nvim.*` can stay next to the original. See
+  `:help ansible-vault-temporary-files`.
 - A save after Decrypt fires `BufWritePre`/`BufWritePost`, so your statusline and
   save hooks see it like any other write. If a `BufWritePre` hook fails, nothing
   is saved. A Create or Edit save does not fire them: it
