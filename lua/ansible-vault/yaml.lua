@@ -48,10 +48,6 @@ function M.parse_header(line)
   return { version = parts[1], cipher = parts[2], label = label ~= "" and label or nil }
 end
 
-function M.is_vault_header(line)
-  return M.parse_header(line) ~= nil
-end
-
 function M.indent_width(line)
   return #(line:match("^([ \t]*)") or "")
 end
