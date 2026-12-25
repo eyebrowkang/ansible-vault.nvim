@@ -141,6 +141,25 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  tests["a partial vault range reports the full block before asking for a password"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local input = { "other: keep", "key: !vault |", "  $ANSIBLE_VAULT;1.1;AES256", "  abab", "  cdcd" }
+    local buf = H.new_buffer(input)
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return ""
+    end)
+    for _, command in ipairs({ "2,4VaultView", "3,5VaultEdit", "2VaultDecrypt", "4VaultEncrypt", "1,4VaultRekey" }) do
+      H.command_fails(command)
+      eq(prompts, 0, command)
+      yes(H.notification_contains("lines 2-5"), H.notification_text())
+      eq(H.lines(buf), input)
+      eq(H.calls(fake), 0)
+    end
+  end
+
   tests["range Encrypt refuses a selection that cuts a nested value in half"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

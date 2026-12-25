@@ -55,16 +55,23 @@ function M.line_region(buf, start_row, end_row)
   return { start_row = start_row, end_row = end_row, lines = lines }
 end
 
----The `!vault` block the cursor is inside, if any.
+---The `!vault` block at a given row, or at the cursor if no row was given.
 ---@param buf integer
+---@param row? integer
 ---@return AnsibleVaultRegion|nil
 ---@return string|nil err
-function M.block_under_cursor(buf)
-  if vim.api.nvim_win_get_buf(0) ~= buf then
+function M.block_at(buf, row)
+  if not row and vim.api.nvim_win_get_buf(0) ~= buf then
     return nil
   end
 
-  local cursor_row = vim.api.nvim_win_get_cursor(0)[1]
+  local cursor_row = row or vim.api.nvim_win_get_cursor(0)[1]
+  -- Most completion requests and plaintext ranges are outside a vault.
+  -- Avoid copying the whole buffer for an unrelated YAML line.
+  local line = vim.api.nvim_buf_get_lines(buf, cursor_row - 1, cursor_row, false)[1]
+  if not line or not (line:find("!vault", 1, true) or line:match("^%s*%$ANSIBLE_VAULT;") or line:match("^%s*%x+$")) then
+    return nil
+  end
   local start_row, end_row, err = yaml.find_block(vim.api.nvim_buf_get_lines(buf, 0, -1, false), cursor_row)
   if not start_row then
     return nil, err
@@ -121,6 +128,15 @@ function M.resolve_scope(buf, opts, want)
     if not region then
       return nil, "the given range is empty"
     end
+    -- The first few payload lines alone can look like a complete envelope.
+    local block, block_err = M.block_at(buf, region.start_row)
+    if not block and not block_err and region.end_row > region.start_row and want == "ciphertext" then
+      block, block_err = M.block_at(buf, region.end_row)
+    end
+    if block and (region.start_row ~= block.start_row or region.end_row ~= block.end_row) then
+      return nil,
+        ("The !vault block spans lines %d-%d. Select the entire value."):format(block.start_row, block.end_row)
+    end
     -- Even a complete-looking vault block can be text inside a larger value.
     if want == "plain" then
       local start, err
@@ -134,11 +150,10 @@ function M.resolve_scope(buf, opts, want)
             .. "Select the entire value."
       end
     end
-    local parsed, err = yaml.parse_block(table.concat(region.lines, "\n"))
-    if err then
-      return nil, err
+    if block_err then
+      return nil, block_err
     end
-    region.parsed = parsed
+    region.parsed = block and block.parsed
     return { scope = "inline", state = region.parsed and "ciphertext" or "plain", region = region }, nil
   end
 
@@ -151,7 +166,7 @@ function M.resolve_scope(buf, opts, want)
   end
 
   if want == "ciphertext" then
-    local region, err = M.block_under_cursor(buf)
+    local region, err = M.block_at(buf)
     if err then
       return nil, err
     end
