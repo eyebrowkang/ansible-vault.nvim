@@ -43,12 +43,17 @@ The preview prints the exact body without the version heading. It requires
 one matching heading and a nonempty body. Fix any errors before tagging.
 
 `make check` runs lint (including help tags), command tests, real Ansible
-tests and the crash leak test. Run `make helptags` after changing help tags
-and commit `doc/tags`. The real and leak suites use `uv`, the Python version
-in `.python-version` and `tests/requirements.txt`. The suites use private
-home and XDG directories and clear inherited `ANSIBLE_*` settings. If an
-ancestor of the test directory contains an Ansible config, set `TMPDIR`
-outside that tree. Use a host without `/etc/ansible/ansible.cfg`.
+tests and the crash leak test. Lint needs [StyLua](https://github.com/JohnnyMorganz/StyLua)
+and [luacheck](https://github.com/lunarmodules/luacheck) on PATH. CI pins the
+StyLua version in [ci.yml](.github/workflows/ci.yml).
+
+Run `make helptags` after changing help tags and commit `doc/tags`.
+
+The real and leak suites use `uv`, the Python version in `.python-version`
+and `tests/requirements.txt`. The suites use private home and XDG directories
+and clear inherited `ANSIBLE_*` settings. If an ancestor of the test directory
+contains an Ansible config, set `TMPDIR` outside that tree. Use a host without
+`/etc/ansible/ansible.cfg`.
 
 Commit the reviewed changelog and get it onto `main`. Wait for **CI** to
 pass on the exact commit you intend to tag.
@@ -90,7 +95,9 @@ A push matching `v[0-9]+.[0-9]+.[0-9]+*` triggers
 [Release](.github/workflows/release.yml) on Ubuntu. The verify job checks
 the tag and notes, then runs `make check` on stable Neovim. The release job
 validates the tag again, extracts the body to a temporary file, checks that
-it is nonempty and publishes with the tag as the title.
+it is nonempty and publishes with the tag as the title. A tag with a prerelease
+part, such as `v1.2.3-rc.1`, is published as a prerelease and does not become
+the latest release.
 
 Inspect the published tag and Markdown. Investigate failures before deciding
 whether another release is needed.

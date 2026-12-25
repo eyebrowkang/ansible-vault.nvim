@@ -59,12 +59,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Prepare curated release notes
+        id: notes
         env:
           VERSION: ${{ github.ref_name }}
         run: |
           python3 tools/check-version.py
           make release-notes > "$RUNNER_TEMP/release-notes.md"
           test -s "$RUNNER_TEMP/release-notes.md"
+          # A hyphen marks a prerelease, except in build metadata after "+".
+          case "${VERSION%%+*}" in
+            *-*) echo "prerelease=true" ;;
+            *) echo "prerelease=false" ;;
+          esac >> "$GITHUB_OUTPUT"
 
       - name: Publish the release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
@@ -72,3 +78,4 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: ${{ github.ref_name }}
           body_path: ${{ runner.temp }}/release-notes.md
+          prerelease: ${{ steps.notes.outputs.prerelease }}
