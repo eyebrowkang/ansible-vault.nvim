@@ -383,8 +383,8 @@ vault_ids ~
                                       *ansible-vault-config-encrypt_vault_id*
 encrypt_vault_id ~
     String. Encryption label for Encrypt, Create and Rekey with a new
-    password file. Edit ignores it. For the default selection see
-    |ansible-vault-vault-id-label|.
+    password file. Edit ignores it, and so does opening a vault. For the
+    default selection see |ansible-vault-vault-id-label|.
 
 Pass a table or omit it. Unknown keys, wrong types and empty strings in
 `password_files` or `vault_ids` are errors. List indices must start at 1
@@ -415,9 +415,13 @@ Opening a vault ~
     View and Rekey also load project sources after steps 2–5. Decrypt
     tries them after steps 2–5 and Edit after steps 3–5. Both stop at the
     first source that opens the vault. A failed source can produce a
-    warning even if another one works. With strict ID matching Ansible
-    requires a matching label. See |ansible-vault-trust| before using
-    scripts.
+    warning even if another one works. See |ansible-vault-trust| before
+    using scripts.
+
+    With strict ID matching Ansible requires a matching label. Typed
+    passwords, `--vault-password-file` and `password_files` take the label
+    of the vault, or the default identity if it has none. Vault IDs and
+    project sources keep their own.
 
     For a write, only the chosen credential can encrypt the result. If
     it fails, nothing is written. See |ansible-vault-vault-id-label|.
@@ -516,8 +520,10 @@ to add lines. <Enter> at the end counts as splitting a line.
     Check the label before saving. Deleting, splitting, joining or
     replacing whole lines can break tracking, even if you put them back.
     Reusing another decrypted key can also make the match ambiguous.
-    If necessary, undo the encryption, select the value and specify its
-    label. This example encrypts the current line for prod. >vim
+    If the value was encrypted with the wrong label, undo that first. If
+    the encryption failed, there is nothing to undo. Then select the value
+    and specify its label. This example encrypts the current line for
+    prod. >vim
         :.VaultEncrypt --encrypt-vault-id prod
 <
     Swapping just the text of two values with the same key or no key can
@@ -539,8 +545,8 @@ operation. Rekey can run it separately for old and new credentials.
 A script named with a `-client` suffix, optionally before an extension,
 can run once per identity. With a nonempty label it receives
 `--vault-id {label}`. For `password_files` and `--vault-password-file`
-the label can depend on the encryption setting or header. Use an explicit
-ID such as `default@~/bin/pass-client` for a fixed label.
+that is the label of the vault to open, or the new label on encryption.
+Use an explicit ID such as `default@~/bin/pass-client` for a fixed label.
 
 A named pipe must supply an unencrypted password each time the vault
 opens or is saved. The health check reports non-regular files as
