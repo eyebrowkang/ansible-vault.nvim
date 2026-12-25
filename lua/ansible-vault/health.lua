@@ -90,7 +90,11 @@ function M.check()
   end
   if buf > 0 and vim.api.nvim_buf_is_loaded(buf) then
     local header = buffer.parse_header(vim.api.nvim_buf_get_lines(buf, 0, 1, false))
-    context.header_label = header and header.label or vim.b[buf].ansible_vault_label
+    if header then
+      context.header_label = header.label
+    else
+      context.header_label = vim.b[buf].ansible_vault_label
+    end
   end
   local plan, err = credentials.plan(values, context)
   local cfg = plan.cfg

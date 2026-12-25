@@ -84,6 +84,31 @@ require('ansible-vault').setup({ vault_ids = 'dev@prompt', encrypt_vault_id = 'p
     eq(report:find("credential is named 'prod'", 1, true), nil, report)
   end
 
+  tests["checkhealth uses the unlabelled header after a reload"] = function()
+    local fake = H.create_fake_vault()
+    local path = fake.dir .. "/vault.yml"
+    H.write_file(path, table.concat(H.envelope("old", nil, "blue"), "\n") .. "\n")
+    local report = report_for(string.format(
+      [[
+require('ansible-vault').setup({ ansible_vault_path = %q, password_files = %q })
+local path = %q
+vim.cmd.edit(path)
+local source = vim.api.nvim_get_current_buf()
+vim.cmd('VaultView')
+assert(vim.wait(5000, function() return vim.api.nvim_get_current_buf() ~= source end))
+vim.cmd('close')
+vim.fn.writefile(%s, path)
+vim.cmd('edit!')
+]],
+      fake.path,
+      H.make_password_file(fake.dir),
+      path,
+      vim.inspect(H.envelope("new"))
+    ))
+    yes(report:find("Encryption vault ID: default", 1, true), report)
+    eq(report:find("blue", 1, true), nil, report)
+  end
+
   tests["checkhealth reports the credential in effect without creating one"] = function()
     local fake = H.create_fake_vault()
     local pass = H.make_password_file(fake.dir)
