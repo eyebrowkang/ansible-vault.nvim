@@ -2202,14 +2202,77 @@ end
     end
   end
 
-  tests["inline Decrypt saves a file in another encoding without a bang"] = function()
-    local buf, path = open_vault("inline")
-    H.write_file(path, "# caf\233\n" .. H.read_file(path))
-    vim.cmd("silent edit ++enc=latin1")
-    vim.cmd("normal! G")
-    decrypt(buf)
-    vim.cmd("silent write")
-    no(vim.bo[buf].modified)
+  ---Neovim keeps the encoding a file was read in, and so must a save after Decrypt.
+  ---What it cannot keep it has to refuse.
+  for name, case in pairs({
+    ["latin1"] = { read = "++enc=latin1", before = "# caf\233\n", after = '# caf\233\npassword: "\233"\n' },
+    ["UTF-8 with a BOM"] = {
+      before = "\239\187\191# caf\195\169\n",
+      after = '\239\187\191# caf\195\169\npassword: "\195\169"\n',
+    },
+    ["latin1, with a value that does not fit"] = {
+      read = "++enc=latin1",
+      before = "# caf\233\n",
+      value = "\226\130\172",
+    },
+    ["UTF-16"] = { utf16 = true, before = "# caf\195\169\n" },
+  }) do
+    tests["inline Decrypt keeps or refuses the encoding of the file: " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local value = case.value or "\195\169"
+      local block = H.inline(value)
+      block[1] = "password: !vault |"
+      local text = case.before .. table.concat(block, "\n") .. "\n"
+      if case.utf16 then
+        text = "\255\254" .. vim.iconv(text, "utf-8", "utf-16le")
+      end
+      local path = fake.dir .. "/vars.yml"
+      H.write_file(path, text)
+      vim.cmd("silent edit " .. (case.read or "") .. " " .. vim.fn.fnameescape(path))
+      local buf = vim.api.nvim_get_current_buf()
+      vim.cmd("normal! G")
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return #H.lines(buf) == 2
+      end)
+
+      if case.after then
+        vim.api.nvim_buf_set_lines(buf, 1, 2, false, { 'password: "' .. value .. '"' })
+        vim.cmd("silent write")
+        eq(H.read_file(path), case.after)
+        no(vim.bo[buf].modified)
+        return
+      end
+      local message = H.write_fails()
+      yes(message:find("fileencoding=utf-8", 1, true), message)
+      eq(H.read_file(path), text)
+      yes(vim.bo[buf].modified)
+      vim.cmd("setlocal fileencoding=utf-8 nobomb")
+      vim.cmd("silent write")
+      eq(H.read_file(path), H.text(buf) .. "\n")
+    end
+  end
+
+  ---The ciphertext is ASCII and says nothing about what is inside.
+  for _, encodings in ipairs({ "latin1", "ucs-bom" }) do
+    tests["whole Decrypt saves the decrypted bytes whatever the vault was read as: " .. encodings] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      vim.o.fileencodings = encodings
+      local value = "\239\187\191caf\195\169: \226\130\172 \255\n"
+      local path = fake.dir .. "/vault.yml"
+      local bom = encodings == "ucs-bom" and "\239\187\191" or ""
+      H.write_file(path, bom .. table.concat(H.envelope(value), "\n") .. "\n")
+      local buf = H.open_file(path)
+      eq({ vim.bo[buf].fileencoding, vim.bo[buf].bomb }, bom == "" and { "latin1", false } or { "utf-8", true })
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return not H.encrypted(buf)
+      end)
+      vim.cmd("silent write")
+      eq(H.read_file(path), value)
+    end
   end
 
   tests["a value encrypted and decrypted again before a save needs no bang"] = function()

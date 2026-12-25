@@ -198,8 +198,7 @@ local function run_write(session, event)
   local arguments = vim.trim((vim.v.cmdarg:gsub("%+%+p%f[%s%z]", "")))
   if arguments ~= "" then
     error(
-      arguments
-        .. " is not supported for decrypted content; use :w without it (for line endings, set 'fileformat' first)",
+      arguments .. " is not supported for decrypted content; set 'fileformat' or 'fileencoding' instead, then use :w",
       0
     )
   end
@@ -422,6 +421,16 @@ local function write_plaintext(session, path, bang)
     end
   end
 
+  local data = buffer.encoded_bytes(buf)
+  if not data then
+    return false,
+      string.format(
+        "nothing was written because this text cannot be saved as %s; "
+          .. "use :setlocal fileencoding=utf-8 nobomb to save it as UTF-8",
+        vim.bo[buf].fileencoding
+      )
+  end
+
   local current, target_err = fs.signature(path)
   if target_err then
     return false, target_err
@@ -444,7 +453,7 @@ local function write_plaintext(session, path, bang)
     end
   end
 
-  local ok, err = fs.atomic_write(path, buffer.bytes(buf), current or false)
+  local ok, err = fs.atomic_write(path, data, current or false)
   if not ok then
     return false, "failed to write " .. path .. ": " .. tostring(err)
   end

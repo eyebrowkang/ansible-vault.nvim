@@ -337,6 +337,7 @@ function H.run(test)
     "undodir",
     "backupdir",
     "wildignore",
+    "fileencodings",
     "shell",
   }) do
     options[key] = vim.o[key]
