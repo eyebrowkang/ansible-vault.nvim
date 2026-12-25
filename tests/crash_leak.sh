@@ -400,10 +400,11 @@ echo "  interactive password residue:"
 IWORK="$BASE/interactive"
 mkdir -p "$IWORK/run" "$IWORK/tmp"
 printf 'api_key: %s\n' "$SECRET" > "$IWORK/vault.yml"
-printf '%s\n' "$PASSWORD" > "$IWORK/pass"
-chmod 600 "$IWORK/pass"
-"$VAULT_BIN" encrypt --vault-password-file "$IWORK/pass" "$IWORK/vault.yml" >/dev/null 2>&1
-cat > "$IWORK/interactive.lua" <<LUA
+# Keep the two fixtures that contain secrets outside the directory we scan.
+printf '%s\n' "$PASSWORD" > "$BASE/interactive-pass"
+chmod 600 "$BASE/interactive-pass"
+"$VAULT_BIN" encrypt --vault-password-file "$BASE/interactive-pass" "$IWORK/vault.yml" >/dev/null 2>&1
+cat > "$BASE/interactive.lua" <<LUA
 vim.opt.runtimepath:prepend("$ROOT")
 require("ansible-vault").setup({ ansible_vault_path = "$VAULT_BIN" })
 local asked = false
@@ -421,7 +422,7 @@ io.stdout:write(asked and ok and "TYPED_OK\n" or "TYPED_FAILED\n")
 io.stdout:flush()
 LUA
 XDG_RUNTIME_DIR="$IWORK/run" TMPDIR="$IWORK/tmp" \
-  nvim --headless -u NONE -l "$IWORK/interactive.lua" > "$IWORK/out" 2>&1
+  nvim --headless -u NONE -l "$BASE/interactive.lua" > "$IWORK/out" 2>&1
 if grep -q TYPED_OK "$IWORK/out"; then
   echo "    ok   a typed password decrypted the file"
 else
@@ -429,9 +430,8 @@ else
   sed 's/^/           /' "$IWORK/out"
   status=1
 fi
-scan "typed password in runtime dir" "$PASSWORD" "$IWORK/run"
-scan "typed password in temp dir" "$PASSWORD" "$IWORK/tmp"
-scan "plaintext in runtime dir" "$SECRET" "$IWORK/run"
+scan "typed password in interactive directory" "$PASSWORD" "$IWORK"
+scan "plaintext in interactive directory" "$SECRET_PIECES" "$IWORK"
 helper="$IWORK/run/ansible-vault.nvim/askpass.sh"
 if [ -f "$helper" ]; then
   perm="$(stat -c '%a' "$helper" 2>/dev/null || stat -f '%Lp' "$helper")"
