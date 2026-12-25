@@ -95,7 +95,9 @@ encrypted.
   single value inside a Create or Edit buffer.
 - `:VaultDecrypt` on a value followed by blank lines or comments no longer adds
   newlines to it.
-- `[range]VaultEncrypt` keeps a comment that follows the value.
+- `[range]VaultEncrypt` accepts a value with an indented comment on the next
+  line, and keeps that comment. A comment on the same line as the value is still
+  removed.
 - A failing `BufWritePre` autocommand stops the save of a decrypted buffer, as it
   does for any other.
 - A decrypted buffer opened by a relative name stays on its own file after `:cd`.
