@@ -252,7 +252,8 @@ end
 local function shape(line)
   local parsed = M.parse_key_line(line)
   if parsed then
-    parsed.var_name = parsed.key
+    -- This name also appears in the Edit buffer name, which ends at a NUL.
+    parsed.var_name = parsed.key:find("%c") and vim.json.encode(parsed.key) or parsed.key
   else
     local indent, rest = line:match("^([ \t]*)(.*)$")
     local dash, after = rest:match("^(%-[ \t]+)(.*)$")
