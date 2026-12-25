@@ -10,11 +10,8 @@
 ---    `$ANSIBLE_VAULT` header and hex payload.
 ---
 ---The pair `parse_plaintext` / `format_plaintext` is the whole reason an inline
----value survives a decrypt/encrypt round trip byte for byte. A decrypted value is
----arbitrary bytes: it can be empty, start with a space, contain newlines, or end
----with none, one or several of them. Rendering it as a literal block with an
----explicit indentation indicator and an explicit chomping indicator is what makes
----all of those readable in the buffer *and* recoverable exactly.
+---value survives a decrypt/encrypt round trip byte for byte. The YAML parser
+---must see the same string, including leading spaces and trailing newlines.
 local M = {}
 
 local BARE_KEY_REJECT_FIRST = "[#!&*%[%]{}|>%%@`,]"
@@ -583,28 +580,21 @@ function M.parse_plaintext(lines, last_eol, parent_indent)
   return parsed
 end
 
-function M.needs_quoting(value)
-  return value == ""
-    or value:find("[%c]") ~= nil
-    or value:match("^[%s%d%[%{%]%}'\"&*!|>%%@`~%+%-%.]") ~= nil
-    or value:match("[#:]%s?") ~= nil
-    or value:match("%s$") ~= nil
-    or ({
-        yes = true,
-        no = true,
-        ["true"] = true,
-        ["false"] = true,
-        null = true,
-        on = true,
-        off = true,
-        y = true,
-        n = true,
-      })[value:lower()]
-      == true
-end
+local IMPLICIT = { "y", "n", "yes", "no", "true", "false", "on", "off", "null" }
 
-function M.quote_value(value)
-  return M.needs_quoting(value) and vim.json.encode(value) or value
+local function quote_value(value)
+  if value:match("^[%a_][%w_ .-]*$") and value:sub(-1) ~= " " and not vim.list_contains(IMPLICIT, value:lower()) then
+    return value
+  end
+  -- JSON can leave characters that YAML rejects or reads as line breaks.
+  return (
+    vim.json.encode(value):gsub("[\127-\255][\128-\191]*", function(char)
+      local code = vim.fn.char2nr(char)
+      if code <= 0x9f or code == 0x2028 or code == 0x2029 or code == 0xfffe or code == 0xffff then
+        return ("\\u%04x"):format(code)
+      end
+    end)
+  )
 end
 
 local function scalar_line(parsed, value)
@@ -612,14 +602,8 @@ local function scalar_line(parsed, value)
   return (parsed.indent or "") .. (parsed.dash or "") .. key .. value .. (parsed.comment or "")
 end
 
----Render arbitrary bytes as the value of `parsed`'s key.
----
----A single line becomes a quoted scalar; multiline values normally use a
----literal block with an explicit `2` indentation indicator, so a value whose
----first line starts with a space is still unambiguous. The chomping indicator
----carries the trailing newline: `+` keeps every one of them, `-` says there was
----none. Bytes that no literal block can hold (carriage returns, control
----characters) fall back to a quoted scalar.
+---Use a literal only when its parent is on this line and its body cannot
+---absorb a separator or comment. Explicit indentation preserves leading spaces.
 ---@param value string
 ---@param parsed table From `parse_plaintext` or `parse_block`
 ---@param last_eol boolean Whether a newline will follow the last emitted line
@@ -627,37 +611,26 @@ end
 ---@param next_indent? integer Indentation of the next nonblank line
 ---@return string[]
 function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
-  if not value:find("\n", 1, true) or value:find("\r", 1, true) or value:find("[%z\1-\8\11\12\14-\31]") then
-    return { scalar_line(parsed, M.quote_value(value)) }
-  end
-  -- A comment outside a deeply indented envelope can become literal text
-  -- when its replacement uses a shallower body.
-  if next_indent and next_indent >= scalar_base(parsed) + 2 then
-    return { scalar_line(parsed, M.quote_value(value)) }
-  end
+  local width = scalar_base(parsed) + 2
   local trailing = value:sub(-1) == "\n"
-  local style = trailing and "|2+" or "|2-"
-  if blank_width then
-    -- Clip keeps one final newline on a nonempty body. Keep would absorb
-    -- separators too, and spaces past the body indentation are always data.
-    if blank_width > scalar_base(parsed) + 2 or value == "\n" or value:sub(-2) == "\n\n" then
-      return { scalar_line(parsed, M.quote_value(value)) }
-    end
-    if trailing then
-      style = "|2"
-    end
+  local literal_safe = value:find("\n", 1, true)
+    and not value:find("[^\n -~]")
+    and (parsed.key_raw or (parsed.dash or "") ~= "")
+    and (last_eol or not trailing)
+    and not blank_width
+    and (not next_indent or next_indent < width)
+  if not literal_safe then
+    return { scalar_line(parsed, quote_value(value)) }
   end
+
+  local lines = { scalar_line(parsed, trailing and "|2+" or "|2-") }
+  local indent = string.rep(" ", width)
   local body = vim.split(value, "\n", { plain = true })
   if trailing then
     table.remove(body)
   end
-  local lines = { scalar_line(parsed, style) }
-  local indent = (parsed.indent or "") .. string.rep(" ", dash_width(parsed) + 2)
   for _, line in ipairs(body) do
     lines[#lines + 1] = indent .. line
-  end
-  if trailing and not last_eol then
-    lines[#lines + 1] = indent
   end
   return lines
 end

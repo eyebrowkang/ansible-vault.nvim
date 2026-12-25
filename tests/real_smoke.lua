@@ -541,7 +541,7 @@ check("an empty inline string survives Encrypt and Rekey", function()
   assert_eq(lines(buf), input)
 end)
 
-check("inline Decrypt keeps blank lines between keys out of the saved value", function()
+check("PyYAML reads decrypted strings exactly between neighbouring keys", function()
   local dir = temp_dir()
   local pass = password_file(dir, "pass", "secret")
   reset({ password_files = pass })
@@ -550,6 +550,9 @@ check("inline Decrypt keeps blank lines between keys out of the saved value", fu
     { "password: |\n  first", "1,2", "first\n" },
     { 'password: "first\\n\\n"', "1", "first\n\n" },
     { 'password: "\\n"', "1", "\n" },
+    { 'password: ",abc"', "1", ",abc" },
+    { 'password: "? x"', "1", "? x" },
+    { [[password: "a\0\x7f\x80\N\L\P\nend"]], "1", "a\0\127\194\128\194\133\226\128\168\226\128\169\nend" },
   }
   for i, case in ipairs(cases) do
     local path = dir .. "/vars" .. i .. ".yml"

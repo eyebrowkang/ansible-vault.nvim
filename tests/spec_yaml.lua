@@ -2,7 +2,7 @@
 ---@param H table
 ---@param tests table
 return function(H, tests)
-  local eq, yes, no = H.assert_eq, H.assert_true, H.assert_false
+  local eq, yes = H.assert_eq, H.assert_true
   local yaml = require("ansible-vault.yaml")
 
   --- YAML shapes --------------------------------------------------------
@@ -93,6 +93,9 @@ return function(H, tests)
     eq(written, { "- |2+", "    indented", "  next" })
     eq(yaml.parse_plaintext(written, true).content, "  indented\nnext\n")
 
+    -- A standalone indicator would count from a key on an earlier line.
+    eq(yaml.format_plaintext("first\nsecond", { indent = "  " }, true), { [[  "first\nsecond"]] })
+
     -- A plain keyless value continues on any line indented past the sequence, so
     -- a selection that stopped short of one is a half-selected value.
     eq(yaml.parse_plaintext({ "- plain" }, true).continues_at, 1)
@@ -173,15 +176,40 @@ return function(H, tests)
   end
 
   tests["values that would be ambiguous as bare YAML are quoted"] = function()
-    local ambiguous = { "", "true", "no", "null", " leading", "trailing ", "a: b", "#comment", "- item", "1.5" }
+    local ambiguous = {
+      "",
+      "true",
+      "no",
+      "null",
+      " leading",
+      "trailing ",
+      "a: b",
+      "#comment",
+      "- item",
+      "1.5",
+      ",abc",
+      "?",
+      "? x",
+      "=",
+      "<<",
+      "012",
+      "ON",
+    }
+    local key = { key_raw = "k" }
     for _, value in ipairs(ambiguous) do
-      yes(yaml.needs_quoting(value), string.format("%q must be quoted", value))
-      local quoted = yaml.quote_value(value)
-      eq(yaml.unquote(quoted), value, string.format("%q must survive quoting", value))
+      eq(yaml.format_plaintext(value, key, true), { 'k: "' .. value .. '"' })
     end
     for _, value in ipairs({ "plain", "some value", "a-b_c" }) do
-      no(yaml.needs_quoting(value), string.format("%q needs no quoting", value))
-      eq(yaml.quote_value(value), value)
+      eq(yaml.format_plaintext(value, key, true), { "k: " .. value })
+    end
+  end
+
+  tests["inline Decrypt escapes control characters and Unicode line breaks"] = function()
+    for _, value in ipairs({ "a\0b", "a\nb\127c", "a\194\128\194\133\194\159", "a\226\128\168b\226\128\169" }) do
+      local lines = yaml.format_plaintext(value, { key_raw = "k" }, true)
+      eq(#lines, 1)
+      eq(lines[1]:find("[^ -~]"), nil, "control characters and line breaks must be escaped")
+      eq(yaml.parse_plaintext(lines, true).content, value)
     end
   end
 end
