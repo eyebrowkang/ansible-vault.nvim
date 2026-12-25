@@ -340,8 +340,9 @@ end
 ---Read, never resolved: no child process, no password, no prompt. Everything
 ---here is a name the user has already written down somewhere, and a failure to
 ---find any of it just means fewer suggestions.
+---@param line string
 ---@return string[]
-local function known_labels()
+local function known_labels(line)
   local labels, seen = {}, {}
   local function add(label)
     if is_nonempty_string(label) and not seen[label] then
@@ -361,6 +362,11 @@ local function known_labels()
     local buf = vim.api.nvim_get_current_buf()
     -- What the buffer holds now, and what it held before it was decrypted.
     local header = buffer.parse_header(vim.api.nvim_buf_get_lines(buf, 0, 1, false))
+    local ok, cmd = pcall(vim.api.nvim_parse_cmd, line, {})
+    if ok and (cmd.range or not header) then
+      local block = inline.block_at(buf, cmd.range and cmd.range[1])
+      add(block and block.parsed.header.label)
+    end
     add(header and header.label)
     add(vim.b[buf].ansible_vault_label)
 
@@ -376,10 +382,11 @@ local function known_labels()
 end
 
 ---@param lead string
+---@param line string
 ---@return string[]
-local function complete_label(lead)
+local function complete_label(lead, line)
   local candidates = {}
-  for _, label in ipairs(known_labels()) do
+  for _, label in ipairs(known_labels(line)) do
     if vim.startswith(label, lead) then
       table.insert(candidates, label)
     end
@@ -398,15 +405,16 @@ end
 ---not just the part after the separator.
 ---@param lead string
 ---@param can_ask boolean
+---@param line string
 ---@return string[]
-local function complete_vault_id(lead, can_ask)
+local function complete_vault_id(lead, can_ask, line)
   local label, source = lead:match("^([^@]+)@(.*)$")
   if not label then
     -- Still naming the identity. The labels already in use are offered with the
     -- separator attached, so the next completion is of the source behind it.
     return vim.tbl_map(function(known)
       return known .. "@"
-    end, complete_label(lead))
+    end, complete_label(lead, line))
   end
 
   local candidates = {}
@@ -456,8 +464,9 @@ end
 ---@param given string[]
 ---@param lead string
 ---@param command table
+---@param line string
 ---@return string[]
-local function candidates_for(given, lead, command)
+local function candidates_for(given, lead, command, line)
   local flags = FLAG_SETS[command.flags]
   local awaiting = flags[given[#given] or ""]
 
@@ -469,10 +478,10 @@ local function candidates_for(given, lead, command)
       return file_names(lead)
     end
     if awaiting.complete == "vault_id" then
-      return complete_vault_id(lead, awaiting.key ~= "new_vault_id")
+      return complete_vault_id(lead, awaiting.key ~= "new_vault_id", line)
     end
     if awaiting.complete == "label" then
-      return complete_label(lead)
+      return complete_label(lead, line)
     end
     return {}
   end
@@ -500,12 +509,13 @@ end
 local function complete_args(arg_lead, cmd_line, cursor_pos, command)
   -- nvim_parse_cmd splits nargs=* at quoted spaces and strips backslashes.
   -- Keep the original text after the command, including abbreviated names.
-  local args = cmd_line:sub(1, cursor_pos):match("Vault%a+!?%s+(.*)$") or ""
+  local line = cmd_line:sub(1, cursor_pos)
+  local args = line:match("Vault%a+!?%s+(.*)$") or ""
   local given, _, lead = parse_command_args(args)
   local _, quote, fixed = parse_command_args(args:sub(1, #args - #arg_lead))
   fixed = fixed or ""
   local results = {}
-  for _, value in ipairs(candidates_for(given, lead or "", command)) do
+  for _, value in ipairs(candidates_for(given, lead or "", command, line)) do
     if vim.startswith(value, fixed) then
       table.insert(results, escape_arg(value:sub(#fixed + 1)) .. (quote or ""))
     end

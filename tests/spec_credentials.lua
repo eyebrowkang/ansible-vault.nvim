@@ -331,6 +331,14 @@ return function(H, tests)
     yes(vim.tbl_contains(complete("VaultEncrypt --encrypt-vault-id "), "fromfile"))
   end
 
+  tests["completion starts with the inline label at the cursor or in the range"] = function()
+    H.reset_config(H.create_fake_vault(), { vault_ids = { "other@prompt" } })
+    H.new_buffer(vim.list_extend(H.inline("one", "a:", nil, "blue"), H.inline("two", "b:", nil, "red")))
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    eq(complete("VaultEdit --encrypt-vault-id "), { "blue", "other" })
+    eq(complete("4,6VaultRekey --vault-id "), { "red@", "other@" })
+  end
+
   tests["completion offers a known label with the separator for a vault id"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false, vault_ids = { "dev@/1", "prod@/2" } })
