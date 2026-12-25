@@ -55,6 +55,7 @@ function M.encrypt(target, opts)
       -- one value out of a file proves no such thing, which is why only this
       -- path releases the buffer.
       plaintext.leave(target)
+      plaintext.warn_backup(target)
     end
   end)
   if not finish then

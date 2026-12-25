@@ -1364,6 +1364,45 @@ return function(H, tests)
     end
   end
 
+  ---The save after an encryption is an ordinary one, so Neovim backs up the plaintext
+  ---file it replaces. That is the user's setting as well.
+  for option, setting in pairs({ backup = "set backup", patchmode = "set patchmode=.orig" }) do
+    for _, scope in ipairs({ "whole", "range" }) do
+      tests[scope .. " Encrypt says that '" .. option .. "' can keep the plaintext"] = function()
+        local dirs = persistence_dirs()
+        H.reset_config(H.create_fake_vault())
+        vim.o.backupskip = ""
+        local encrypt = scope == "whole" and "VaultEncrypt" or "1VaultEncrypt"
+        local function encrypt_file(name, lines)
+          H.clear_notifications()
+          local buf = H.new_file_buffer(dirs.base, name, lines)
+          if H.encrypted(buf) then
+            vim.cmd("VaultDecrypt")
+            H.wait_until(function()
+              return not H.encrypted(buf)
+            end)
+          end
+          vim.cmd(encrypt)
+          H.wait_until(function()
+            return H.notification_contains("encrypted successfully")
+          end)
+          vim.cmd("silent write")
+        end
+
+        encrypt_file("quiet.yml", { "api_key: ordinary" })
+        no(H.notified_error(), "nothing to warn about while the option is off")
+        vim.cmd(setting)
+        encrypt_file("vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
+        no(H.notified_error(), "the file on disk was encrypted already")
+        eq(H.grep_under(dirs.backup, SECRET), {})
+
+        encrypt_file("vars.yml", { "api_key: " .. SECRET })
+        yes(H.notification_contains("'" .. option .. "'"), H.notification_text())
+        eq(#H.grep_under(dirs.base, SECRET), 1, "the user's own option must keep working")
+      end
+    end
+  end
+
   ---The buffer still holds the user's own unencrypted file then, so losing its
   ---crash recovery and undo file would be a cost with nothing gained.
   for _, scope in ipairs({ "whole", "range" }) do

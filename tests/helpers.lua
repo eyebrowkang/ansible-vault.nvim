@@ -326,6 +326,7 @@ function H.run(test)
     "swapfile",
     "backup",
     "backupskip",
+    "patchmode",
     "writebackup",
     "autowrite",
     "autowriteall",

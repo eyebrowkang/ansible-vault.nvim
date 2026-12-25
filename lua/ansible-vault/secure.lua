@@ -414,6 +414,12 @@ function M.autowrite_option()
   return vim.o.autowriteall and "autowriteall" or vim.o.autowrite and "autowrite" or nil
 end
 
+---The option that makes Neovim keep the old version of a file it saves.
+---@return "backup"|"patchmode"|nil
+function M.backup_option()
+  return vim.o.backup and "backup" or vim.o.patchmode ~= "" and "patchmode" or nil
+end
+
 ---Global options the plugin deliberately does not change, but which can still
 ---leak plaintext the user put somewhere we do not control.
 ---@return string[] warnings
@@ -428,8 +434,12 @@ function M.global_warnings()
     )
   end
 
-  if vim.o.backup then
-    table.insert(warnings, "'backup' is enabled: writes outside this plugin keep a plaintext copy alongside the file")
+  local backup = M.backup_option()
+  if backup then
+    table.insert(
+      warnings,
+      string.format("'%s' is enabled: writes outside this plugin can keep a plaintext copy of the file", backup)
+    )
   end
 
   if vim.o.writebackup then

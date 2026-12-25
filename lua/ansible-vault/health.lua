@@ -145,7 +145,7 @@ function M.check()
   if info then
     health.info(info)
   elseif #warnings == 0 then
-    health.ok("'shada' is empty and 'backup', 'writebackup', 'autowrite' and 'autowriteall' are off")
+    health.ok("'shada' and 'patchmode' are empty; 'backup', 'writebackup', 'autowrite' and 'autowriteall' are off")
   end
   for _, warning in ipairs(warnings) do
     health.warn(warning)

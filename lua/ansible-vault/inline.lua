@@ -317,6 +317,7 @@ function M.encrypt_region(buf, region, opts)
     end
 
     vim.notify("Value encrypted successfully" .. buffer.label_note(output, context), vim.log.levels.INFO)
+    plaintext.warn_backup(buf)
   end)
   if not finish then
     return

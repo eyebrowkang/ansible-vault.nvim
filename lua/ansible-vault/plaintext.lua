@@ -27,6 +27,7 @@ local buffer = require("ansible-vault.buffer")
 local config = require("ansible-vault.config")
 local fs = require("ansible-vault.fs")
 local secure = require("ansible-vault.secure")
+local yaml = require("ansible-vault.yaml")
 
 ---@class AnsibleVaultSession
 ---@field buf integer The managed buffer
@@ -509,6 +510,29 @@ function M.enter(buf, signature, conflict)
   end
   vim.notify(message, level)
   return true
+end
+
+---Say that saving an encryption can leave the plaintext in a backup.
+---
+---Only for writes Neovim makes itself: the plugin's own writer makes no backup.
+---@param buf integer
+function M.warn_backup(buf)
+  local option = secure.backup_option()
+  if not option or M.kind(buf) then
+    return
+  end
+  local _, _, data = fs.snapshot(vim.api.nvim_buf_get_name(buf))
+  if data and not yaml.vault_lines(data) then
+    vim.notify(
+      string.format(
+        "'%s' is on, so the next :w can keep a copy of the file as it is on disk now, with any plaintext in it; "
+          .. "use :set %s before you save, or delete that copy",
+        option,
+        option == "backup" and "nobackup" or "patchmode="
+      ),
+      vim.log.levels.WARN
+    )
+  end
 end
 
 ---Keep a buffer off the disk until its encryption has finished.

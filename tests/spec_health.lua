@@ -165,10 +165,10 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
     eq(report:find("will prompt", 1, true), nil)
   end
 
-  for _, option in ipairs({ "autowrite", "autowriteall", "backup", "writebackup" }) do
+  for _, option in ipairs({ "autowrite", "autowriteall", "backup", "patchmode=.orig", "writebackup" }) do
     tests["checkhealth warns that '" .. option .. "' can save decrypted content"] = function()
       local report = report_for("vim.cmd('set shada= nobackup nowritebackup backupcopy=yes " .. option .. "')")
-      yes(report:find("WARNING '" .. option .. "' is enabled", 1, true), report)
+      yes(report:find("WARNING '" .. option:match("%a+") .. "' is enabled", 1, true), report)
     end
   end
 
@@ -183,7 +183,7 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
 
   tests["checkhealth limits its all-clear to the options it checked"] = function()
     local report = report_for("vim.cmd('set shada= nobackup nowritebackup noautowrite noautowriteall')")
-    for _, name in ipairs({ "shada", "backup", "writebackup", "autowrite", "autowriteall" }) do
+    for _, name in ipairs({ "shada", "backup", "patchmode", "writebackup", "autowrite", "autowriteall" }) do
       yes(report:find("'" .. name .. "'", 1, true), report)
     end
     eq(report:find("No global options", 1, true), nil, report)
