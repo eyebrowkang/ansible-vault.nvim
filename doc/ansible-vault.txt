@@ -219,6 +219,12 @@ and Rekey. Other YAML entries are left unchanged.
     takes that name instead. Partial writes and append writes are refused;
     see |ansible-vault-write-restrictions|.
 
+    After decrypting a whole file, `:write` saves exactly the bytes that were
+    encrypted. After decrypting one value, the file keeps its 'fileencoding'
+    and 'bomb'. If the text cannot be saved in that encoding, or the file is
+    UTF-16 or UTF-32, `:write` is refused. To save it as UTF-8, run
+    `:setlocal fileencoding=utf-8 nobomb` first.
+
     The current buffer stays protected after a plaintext save. The saved
     plaintext file, opened fresh later, is an ordinary file. To put
     ciphertext back on disk, use |:VaultEncrypt| then `:write`. To edit
@@ -746,8 +752,9 @@ Partial writes, such as `:1write {file}`, and append writes, such as
 Create/Edit cannot redirect their fixed write target; View cannot save at all.
 
 Of the |++opt| arguments only `++p` works. Others, such as `++ff=dos` and
-`++enc=latin1`, are refused. To save with other line endings, set 'fileformat'
-in the buffer and use a plain `:write`.
+`++enc=latin1`, are refused. After |:VaultDecrypt|, set 'fileformat' or
+'fileencoding' in the buffer and use a plain `:write`. Create and Edit follow
+'fileformat' only.
 
 All of this needs autocommands. With |:noautocmd|, or with 'eventignore' set,
 Neovim writes the buffer itself when you name another file or a range, for
