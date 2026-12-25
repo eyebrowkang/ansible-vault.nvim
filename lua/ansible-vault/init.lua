@@ -62,6 +62,14 @@ local function parse_command_args(args)
   return result, quote, token and table.concat(token)
 end
 
+local function all_args(text)
+  local args, quote, last = parse_command_args(text)
+  if last then
+    table.insert(args, last)
+  end
+  return args, quote
+end
+
 ---Flags that name which credential opens a vault, spelled exactly as
 ---`ansible-vault` spells them.
 ---`complete` names what the flag's *value* is, for argument completion. A flag
@@ -164,14 +172,11 @@ end
 ---@param command table
 ---@return table|nil parsed, string|nil err
 local function parse_operation_options(text, command)
-  local args, quote, last = parse_command_args(text)
+  local args, quote = all_args(text)
   if quote then
     return nil, "unmatched quote. Escape it with a backslash or enclose the path in matching quotes."
   end
 
-  if last then
-    table.insert(args, last)
-  end
   local flags = FLAG_SETS[command.flags]
   local result = { overrides = {}, positionals = {} }
   local seen = {}
@@ -517,31 +522,33 @@ local function complete_args(arg_lead, cmd_line, cursor_pos, command)
   local right = cmd_line:sub(cursor_pos + 1)
   local given, open, lead = parse_command_args(args)
   local replacing = #arg_lead - #right
-  local _, left_quote, fixed = parse_command_args(args:sub(1, #args - replacing))
-  lead, fixed = lead or "", fixed or ""
+  local left = args:sub(1, #args - replacing)
+  local _, left_quote, fixed = parse_command_args(left)
+  fixed = fixed or ""
 
-  -- Keep the rest of this argument, including any closing quote, in place.
-  local suffix, right_quote = "", nil
-  if right ~= "" and (open or right:match("^%S")) then
-    local all, unclosed, last = parse_command_args(args .. right)
-    local whole = all[#given + 1] or last
-    if not whole or not vim.startswith(whole, lead) then
-      return {}
-    end
-    suffix = whole:sub(#lead + 1)
-    if all[#given + 1] or not unclosed then
-      right_quote = open
-    end
+  -- A space or escape can span the replacement boundary. Check the exact
+  -- arguments the command would receive, allowing only this one to change.
+  local expected = all_args(args .. right)
+  local index = #given + 1
+  if not lead and right:match("^[ \t]") then
+    table.insert(expected, index, "") -- Inserting between arguments.
+  end
+  local function matches(text)
+    local actual, quote = all_args(left .. text .. right)
+    return not quote and vim.deep_equal(actual, expected)
   end
 
   local results = {}
-  for _, value in ipairs(candidates_for(given, lead, command, line)) do
-    if vim.startswith(value, fixed) and vim.endswith(value, suffix) and #value >= #lead + #suffix then
-      local text = escape_arg(value:sub(#fixed + 1, #value - #suffix))
-      if left_quote ~= right_quote then
-        text = (right_quote or "") .. text .. (left_quote or "")
+  for _, value in ipairs(candidates_for(given, lead or "", command, line)) do
+    if vim.startswith(value, fixed) then
+      expected[index] = value
+      local text = escape_arg(value:sub(#fixed + 1))
+      local quoted = left_quote and text .. left_quote or open and open .. text
+      if matches(text) then
+        table.insert(results, text)
+      elseif quoted and matches(quoted) then
+        table.insert(results, quoted)
       end
-      table.insert(results, text)
     end
   end
   return results

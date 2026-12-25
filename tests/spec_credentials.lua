@@ -417,20 +417,31 @@ return function(H, tests)
     yes(vim.tbl_contains(complete("VaultEncrypt --vault-password-file vault-pass --"), "--vault-password-file"))
   end
 
-  tests["Tab completes only the missing part of a password file at the cursor"] = function()
-    local dir = completion_dir()
-    for _, name in ipairs({ "prod.key", "d.key", "two words" }) do
-      H.write_file(dir .. "/" .. name, "test\n")
-    end
-    local prefix = "VaultEncrypt --vault-password-file "
-    for _, case in ipairs({
-      { "pro", " --encrypt-vault-id dev", "prod.key --encrypt-vault-id dev" },
-      { "'two w", "'", "'two words'" },
-      { '"pro', '"', '"prod.key"' },
-      { "pro", ".key", "prod.key" },
-      { "pro", "x", "prox" },
-      { "pro", "", "prod.key" },
-    }) do
+  for _, case in ipairs({
+    -- Left of cursor, right of cursor, expected after Tab, password file or error.
+    { "'two w", "s now", "'two ws now", nil, "unmatched quote" },
+    { "two\\", " words", "two\\ words", "two words" },
+    { [['two '"w]], [[s" output]], [['two '"ws" output]], "two ws" },
+    { "pro", ".key", "pro.key", nil, "requires a file path" },
+    { "pro", "x", "prox", nil, "requires a file path" },
+    { "pro", " 'output", "pro 'output", nil, "unmatched quote" },
+    { "", " output", "prod.key output", "prod.key" },
+    { "pro", " --encrypt-vault-id dev", "prod.key --encrypt-vault-id dev", "prod.key" },
+    { "'two w", "'", "'two words'", "two words" },
+    { '"pro', '"', '"prod.key"', "prod.key" },
+    { "two\\ w", "", "two\\ words", "two words" },
+    { "'two w", "", "'two words'", "two words" },
+    { "pro", "", "prod.key", "prod.key" },
+  }) do
+    tests["Tab preserves Create arguments at " .. case[1] .. "|" .. case[2]] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      local dir = H.temp_dir()
+      vim.cmd("cd " .. vim.fn.fnameescape(dir))
+      for _, name in ipairs({ "prod.key", "two words", "two words now", "two\\", "two ws" }) do
+        H.write_file(dir .. "/" .. name, "test\n")
+      end
+      local prefix = "VaultCreate --vault-password-file "
       local actual
       vim.keymap.set("c", "<F5>", function()
         actual = vim.fn.getcmdline()
@@ -440,6 +451,20 @@ return function(H, tests)
       vim.api.nvim_feedkeys(vim.keycode(":" .. line .. move .. "<Tab><F5><C-C>"), "xt", false)
       vim.keymap.del("c", "<F5>")
       eq(actual, prefix .. case[3], line)
+
+      local password = case[4]
+      if not password then
+        H.command_fails(actual)
+        yes(H.notification_contains(case[5]), H.notification_text())
+        eq(H.calls(fake), 0)
+        return
+      end
+      vim.cmd(vim.endswith(actual, " output") and actual or actual .. " output")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, { "test" })
+      vim.cmd("silent write")
+      eq(vim.fn.filereadable(dir .. "/output"), 1, H.notification_text())
+      local label = actual:find("--encrypt-vault-id", 1, true) and "dev@" or ""
+      yes(H.log_has_line(fake.log, "ARG:" .. label .. dir .. "/" .. password), H.read_file(fake.log))
     end
   end
 
