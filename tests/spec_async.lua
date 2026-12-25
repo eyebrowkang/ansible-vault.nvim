@@ -2460,30 +2460,48 @@ end
     eq(#vim.api.nvim_list_wins(), windows, "a second window on the same plaintext is not wanted")
   end
 
-  ---Two values can share a key under different parents, and so a buffer name.
-  tests["Edit does not answer one value with the unsaved edit of another"] = function()
-    local fake = H.create_fake_vault()
-    H.reset_config(fake)
-    local input = { "first:" }
-    vim.list_extend(input, H.inline("one", "  password:"))
-    table.insert(input, "second:")
-    local second = #input + 1
-    vim.list_extend(input, H.inline("two", "  password:"))
-    local source = H.new_file_buffer(fake.dir, "vars.yml", input)
+  ---Values can share a key under different parents, and list items have none.
+  for key, prefix in pairs({ password = "  password:", ["no key"] = "  -" }) do
+    tests["two inline values with " .. key .. " can be edited at once"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local input = { "first:" }
+      vim.list_extend(input, H.inline("one", prefix))
+      table.insert(input, "second:")
+      vim.list_extend(input, H.inline("two", prefix))
+      local source = H.new_file_buffer(fake.dir, "vars.yml", input)
+      local win = vim.api.nvim_get_current_win()
 
-    vim.api.nvim_win_set_cursor(0, { 2, 0 })
-    local scratch = H.open_scratch("VaultEdit", source)
-    eq(H.lines(scratch), { "one" })
-    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
-    vim.cmd("close")
+      local function edit(section)
+        vim.api.nvim_set_current_win(win)
+        vim.fn.cursor(vim.fn.index(H.lines(source), section) + 2, 1)
+        return H.open_scratch("VaultEdit", source)
+      end
+      local first = edit("first:")
+      eq(H.lines(first), { "one" })
+      vim.api.nvim_buf_set_lines(first, 0, -1, false, { "new one" })
+      vim.cmd("close")
+      -- The second value is now on the line the first one was opened from.
+      vim.api.nvim_set_current_win(win)
+      vim.cmd("silent 1,4move $")
+      eq(H.lines(source)[1], "second:")
 
-    vim.api.nvim_win_set_cursor(0, { second, 0 })
-    H.command_fails("VaultEdit")
-    eq(vim.api.nvim_get_current_buf(), source)
-    yes(H.notification_contains(":buffer " .. scratch), "the way to the other edit must be named")
+      local second = edit("second:")
+      eq(H.lines(second), { "two" })
+      vim.api.nvim_buf_set_lines(second, 0, -1, false, { "new two" })
+      eq(edit("first:"), first, "each value must lead back to its own edit")
+      eq(edit("second:"), second)
 
-    vim.cmd("bdelete! " .. scratch)
-    eq(H.lines(H.open_scratch("VaultEdit", source)), { "two" })
+      for _, scratch in ipairs({ first, second }) do
+        vim.cmd("sbuffer " .. scratch)
+        vim.cmd("silent write")
+        H.wait_until(function()
+          return not vim.api.nvim_buf_is_valid(scratch)
+        end)
+      end
+      eq(H.lines(edit("first:")), { "new one" })
+      eq(H.lines(edit("second:")), { "new two" })
+    end
   end
 
   ---The same ciphertext under two parents, as copying a value leaves it. Only
@@ -2504,11 +2522,15 @@ end
     return source, scratch, rows, path, #section + 1
   end
 
-  local function refuses_other_edit(source, scratch, row)
-    vim.api.nvim_win_set_cursor(0, { row, 0 })
-    H.command_fails("VaultEdit")
-    eq(vim.api.nvim_get_current_buf(), source, "the edit of the other value must not be shown as this one")
-    yes(H.notification_contains(":buffer " .. scratch), H.notification_text())
+  local function opens_another_edit(source, scratch, row)
+    local win = vim.api.nvim_get_current_win()
+    vim.api.nvim_win_set_cursor(win, { row, 0 })
+    local other = H.open_scratch("VaultEdit", source)
+    no(other == scratch, "the edit of the other value must not be shown as this one")
+    eq(H.lines(other), { "shared" })
+    eq(H.lines(scratch), { "unsaved" })
+    vim.cmd("close")
+    vim.api.nvim_set_current_win(win)
   end
 
   for _, state in ipairs({ "still showing", "closed" }) do
@@ -2517,7 +2539,7 @@ end
       if state == "closed" then
         vim.api.nvim_win_close(vim.fn.win_findbuf(scratch)[1], false)
       end
-      refuses_other_edit(source, scratch, rows.second)
+      opens_another_edit(source, scratch, rows.second)
 
       vim.api.nvim_win_set_cursor(0, { rows.first, 0 })
       eq(H.open_scratch("VaultEdit", source), scratch, "the first value still leads back to its edit")
@@ -2528,7 +2550,7 @@ end
     local source, scratch, rows = copied_value_fixture()
     vim.api.nvim_buf_set_lines(source, 0, 0, false, { "# one", "# two" })
     vim.api.nvim_buf_set_lines(source, 0, 1, false, {})
-    refuses_other_edit(source, scratch, rows.second + 1)
+    opens_another_edit(source, scratch, rows.second + 1)
 
     vim.api.nvim_win_set_cursor(0, { rows.first + 1, 0 })
     eq(H.open_scratch("VaultEdit", source), scratch)
@@ -2550,7 +2572,7 @@ end
         end
       end
       eq(H.lines(source)[1], "second:", "precondition: only the second value is left")
-      refuses_other_edit(source, scratch, rows.first)
+      opens_another_edit(source, scratch, rows.first)
     end
   end
 
@@ -2594,12 +2616,16 @@ end
       vim.cmd("close")
 
       vim.api.nvim_win_set_buf(0, source)
-      H.command_fails(command)
-      eq(vim.api.nvim_get_current_buf(), source)
+      -- An inline Edit takes another name instead.
+      if kind ~= "inline" then
+        H.command_fails(command)
+        eq(vim.api.nvim_get_current_buf(), source)
+        yes(H.notification_contains("buffer " .. scratch), H.notification_text())
+      end
       eq(H.lines(scratch), { "typed later" })
-      yes(H.notification_contains("buffer " .. scratch), H.notification_text())
-
-      vim.cmd("bdelete! " .. scratch)
+      if kind ~= "inline" then
+        vim.cmd("bdelete! " .. scratch)
+      end
       eq(H.lines(open()), { kind == "create" and "" or "old" }, "the way out it names must work")
     end
   end

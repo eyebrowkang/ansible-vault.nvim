@@ -882,14 +882,15 @@ end
 ---Whether a session is editing this very block, rather than a copy of it.
 ---
 ---Answers no when it cannot tell. Taking a copy for the original would put the
----user in the wrong value without a word, while a wrong no only names the buffer
----to go to.
+---user in the wrong value without a word, while a wrong no only opens it again.
 ---@param session AnsibleVaultEditSession
 ---@param source integer
 ---@param block table From `inline.resolve_scope`
 ---@return boolean
 local function edits_block(session, source, block)
-  if not vim.deep_equal(session.block_lines, block.lines) then
+  if
+    session.source_name ~= vim.api.nvim_buf_get_name(source) or not vim.deep_equal(session.block_lines, block.lines)
+  then
     return false
   end
 
@@ -905,6 +906,49 @@ local function edits_block(session, source, block)
   -- The position is lost, to a reload for example. Ciphertext is salted, so the
   -- only copy then and the only copy now are the same value.
   return session.only_copy and count_copies(source, block.lines) == 1
+end
+
+---The buffer in which this block is already being edited, connected to it again if
+---the source it was opened from is gone or was read again.
+---@param source integer
+---@param block table From `inline.resolve_scope`
+---@return integer|nil
+local function block_editor(source, block)
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    local session = plaintext.get(buf)
+    if
+      session
+      and session.kind == "inline"
+      -- Renamed is how an edit that could not be saved is put aside.
+      and vim.api.nvim_buf_get_name(buf) == session.write_name
+      and edits_block(session, source, block)
+    then
+      if session.source_buf ~= source or not tracked_row(session) then
+        track_block(session, source, block.start_row)
+      end
+      return buf
+    end
+  end
+  return nil
+end
+
+---A name for an inline edit. Values under different parents can share a key, and
+---list items have none, so the name may need a number.
+---@param base string
+---@return string
+local function free_name(base)
+  local name, count = base, 1
+  local buf = buffer_named(name)
+  while buf do
+    if not plaintext.get(buf) and disposable(buf) then
+      discard_buffer(buf)
+      break
+    end
+    count = count + 1
+    name = base .. "-" .. count
+    buf = buffer_named(name)
+  end
+  return name
 end
 
 ---Show a session's buffer, remembering which window that opened.
@@ -925,14 +969,11 @@ end
 ---back to an edit whose window is gone. A buffer nobody is looking at and nobody
 ---changed is not worth going back to: it is discarded, and the caller opens a
 ---fresh one from the current ciphertext.
----@param name string Buffer name the new session would take
+---@param buf integer|nil The buffer that session would have
 ---@param label string What the user would call the target
 ---@param split boolean
----@param source? integer For an inline value, the buffer it is in
----@param block? table For an inline value, the block being opened
 ---@return boolean handled Whether there is nothing left for the caller to open
-local function resume_session(name, label, split, source, block)
-  local buf = buffer_named(name)
+local function resume_session(buf, label, split)
   if not buf then
     return false
   end
@@ -956,21 +997,6 @@ local function resume_session(name, label, split, source, block)
       vim.log.levels.ERROR
     )
     return true
-  end
-
-  -- Values under different parents can share a key, and with it this name.
-  if block and not edits_block(session, source, block) then
-    vim.notify(
-      string.format("Another edit of %s is still open; go to it with :buffer %d and save or close it", label, buf),
-      vim.log.levels.ERROR
-    )
-    return true
-  end
-
-  -- Edit was run on the ciphertext this session has, so it can be saved there even
-  -- if the buffer it was opened from is gone or was read again.
-  if block and not (session.source_buf == source and tracked_row(session)) then
-    track_block(session, source, block.start_row)
   end
 
   local shown
@@ -1145,7 +1171,7 @@ function M.create(opts)
   end
 
   local scratch_name = SCHEME .. path
-  if resume_session(scratch_name, path, false) then
+  if resume_session(buffer_named(scratch_name), path, false) then
     local session = plaintext.get(buffer_named(scratch_name))
     if session and session.kind == "create" then
       session.opts, session.context = opts, context
@@ -1273,7 +1299,7 @@ function M.edit_file(source, opts)
   end
 
   local scratch_name = SCHEME .. file
-  if resume_session(scratch_name, file, false) then
+  if resume_session(buffer_named(scratch_name), file, false) then
     return
   end
 
@@ -1343,7 +1369,7 @@ function M.edit_file(source, opts)
         )
         return
       end
-      if resume_session(scratch_name, file, false) then
+      if resume_session(buffer_named(scratch_name), file, false) then
         return
       end
 
@@ -1403,13 +1429,7 @@ function M.edit_inline(source, block, opts)
   local value_name = parsed.var_name or "the value"
   local source_name = vim.api.nvim_buf_get_name(source)
   local source_label = source_name ~= "" and vim.fn.fnamemodify(source_name, ":t") or "the buffer"
-  local scratch_name = string.format(
-    "%s%s#%s",
-    SCHEME,
-    source_name ~= "" and source_name or "buffer",
-    parsed.var_name or ("line" .. block.start_row)
-  )
-  if resume_session(scratch_name, value_name, true, source, block) then
+  if resume_session(block_editor(source, block), value_name, true) then
     return
   end
 
@@ -1444,6 +1464,12 @@ function M.edit_inline(source, block, opts)
         return
       end
 
+      if resume_session(block_editor(source, block), value_name, true) then
+        return
+      end
+
+      local scratch_name =
+        free_name(SCHEME .. (source_name ~= "" and source_name or "buffer") .. "#" .. (parsed.var_name or "value"))
       local buf = named_buffer(scratch_name)
       if not buf then
         vim.notify("VaultEdit: buffer name conflict for " .. scratch_name, vim.log.levels.ERROR)
