@@ -758,8 +758,9 @@ A source given in the same command, with `--vault-id` or
 
 If several sources share the selected label, only the first is used. If it is
 a password file that is itself encrypted, the sources listed before it that do
-not prompt are used to open it. Encrypt and Create cannot use such a file from
-`setup()` or the command if only an identity of the project opens it.
+not prompt are used to open it. Encrypt, Create and Edit cannot use such a
+file from `setup()` or the command if only an identity of the project opens
+it. An inline Rekey cannot use an encrypted file for the new password at all.
 
 Edit does not make this choice. It keeps the existing label, or none if the
 vault has none, unless the command names one with `--encrypt-vault-id`.
