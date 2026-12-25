@@ -279,16 +279,13 @@ end
 ---so a buffer that was decrypted and then re-read still has the plaintext sitting
 ---one `:undo` away — and one ordinary write away from an undo file.
 ---
----The documented recipe (`:h clear-undo`): with 'undolevels' at -1, make one
----change, which discards the tree instead of adding to it. The change is a space
----typed and immediately erased, so the text is identical afterwards; 'modified'
----is put back because that no-op must not make a freshly read buffer look edited.
+---With 'undolevels' at -1 any change discards the tree instead of adding to it, and
+---forgetting the changed line makes some that cancel out. Not by typing, as
+---`:h clear-undo` does it: 'formatoptions' and abbreviations apply to typed text.
+---'modified' is put back because this must not make a freshly read buffer look edited.
 ---
 ---Reports whether the history is *actually* gone, by looking at the resulting
----undo tree rather than at whether the attempt appeared to run: `silent!`
----deliberately swallows the error the `normal!` would otherwise raise, so "it
----executed" is no evidence. Callers must treat `false` as "the plaintext is still
----reachable".
+---undo tree. Callers must treat `false` as "the plaintext is still reachable".
 ---@param buf integer
 ---@return boolean cleared
 function M.clear_undo_history(buf)
@@ -298,23 +295,17 @@ function M.clear_undo_history(buf)
 
   local modified = vim.bo[buf].modified
   local modifiable = vim.bo[buf].modifiable
-  local undolevels = vim.bo[buf].undolevels
 
   -- Something may protect every file it reads this way. The text stays the same.
   vim.bo[buf].modifiable = true
-  vim.bo[buf].undolevels = -1
-  local ok, cleared = pcall(vim.api.nvim_buf_call, buf, function()
-    vim.cmd("silent! noautocmd normal! a \8\27")
-    return #vim.fn.undotree().entries == 0
-  end)
+  local ok = M.with_cleared_undo(buf, function() end)
 
   pcall(function()
-    vim.bo[buf].undolevels = undolevels
     vim.bo[buf].modifiable = modifiable
     vim.bo[buf].modified = modified
   end)
 
-  return ok and cleared == true
+  return ok and #vim.fn.undotree(buf).entries == 0
 end
 
 ---Replace a buffer's contents with plaintext, hardening it first and leaving no

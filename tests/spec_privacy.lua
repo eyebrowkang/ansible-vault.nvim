@@ -479,6 +479,21 @@ return function(H, tests)
     assert_no_persisted_copy(dirs)
   end
 
+  tests["a reload with automatic formatting on leaves the lines of the file alone"] = function()
+    H.reset_config(H.create_fake_vault())
+    local input = { "mode: dev", "count: 2" }
+    vim.list_extend(input, H.inline(SECRET, "api_key:"))
+    local buf = H.new_file_buffer(H.temp_dir(), "vars.yml", input)
+    vim.cmd("3,5VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf):find(SECRET, 1, true) ~= nil
+    end)
+    vim.cmd("setlocal formatoptions+=a textwidth=78")
+    vim.cmd("silent edit!")
+    eq(H.lines(buf), input)
+    no(vim.bo[buf].modified)
+  end
+
   ---Plugins repeat read events for buffers that are already open.
   for _, events in ipairs({ { "BufNewFile" }, { "BufReadPre", "BufReadPost" } }) do
     tests["repeating " .. table.concat(events, " and ") .. " does not unprotect a decrypted buffer"] = function()
