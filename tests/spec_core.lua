@@ -471,7 +471,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       end,
     })
     local message = H.write_fails()
-    yes(message:find("changed on disk since it was decrypted; use :w!", 1, true), message)
+    yes(message:find("changed on disk since it was read or saved; use :w!", 1, true), message)
     eq(H.read_file(path), outside)
     vim.cmd("silent write!")
     eq(H.read_file(path), "plain: old\n")

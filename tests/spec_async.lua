@@ -880,6 +880,103 @@ end
     end
   end
 
+  ---Save as if `:w` was typed. An error in the middle of it does not stop Neovim
+  ---then, which takes the refused write for a finished one and does not ask any more
+  ---before it overwrites what another program has written since.
+  local function type_refused_write(path)
+    local before = H.read_file(path)
+    vim.cmd("silent! write")
+    eq(H.read_file(path), before, "precondition: the write must be refused")
+  end
+
+  for _, case in ipairs({
+    { "decrypted" },
+    { "whole" },
+    { "range" },
+    { "whole", fails = true },
+    { "range", fails = true },
+    { "decrypted", fails = true },
+  }) do
+    local scope, result = case[1], case.fails and "a failed" or "an"
+    tests["a file that changed is not overwritten after " .. result .. " Encrypt (" .. scope .. ")"] = function()
+      local buf, path = encrypting_fixture(scope, "ansible-vault")
+      local outside = "someone: else\n"
+      H.write_file(path, outside)
+      yes(vim.uv.fs_utime(path, 1, 1))
+      if scope == "decrypted" then
+        type_refused_write(path)
+      end
+      vim.env.FAKE_VAULT_FAIL = case.fails and "1" or nil
+      vim.cmd(scope == "range" and "1VaultEncrypt" or "VaultEncrypt")
+      type_refused_write(path)
+      open_gate()
+      H.wait_until(function()
+        return H.notification_contains(case.fails and "Encryption failed" or "encrypted successfully")
+      end)
+
+      for _ = 1, 2 do
+        local message = H.write_fails()
+        yes(message:find("changed on disk since", 1, true), message)
+        yes(message:find("use :w! to overwrite it anyway", 1, true), message)
+      end
+      eq(H.read_file(path), outside, "an ordinary :w must keep the outside change")
+      yes(vim.bo[buf].modified)
+
+      vim.cmd("silent write!")
+      eq(H.read_file(path), H.text(buf) .. "\n")
+      no(vim.bo[buf].modified)
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "" })
+      vim.cmd("silent write")
+      eq(H.read_file(path), H.text(buf) .. "\n", "once overwritten, the conflict is over")
+      if scope == "range" then
+        no(vim.bo[buf].undofile, "the undo history still has the value that was encrypted")
+      end
+
+      -- Reading the file ends all of it, whoever wrote it last.
+      vim.cmd("silent edit!")
+      assert_swap_and_undo(buf, true)
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "" })
+      vim.cmd("silent write")
+    end
+  end
+
+  tests["a file encrypted over an outside change is an ordinary one after :w!"] = function()
+    local buf, path = encrypting_fixture("decrypted", "ansible-vault")
+    H.write_file(path, "someone: else\n")
+    type_refused_write(path)
+    vim.cmd("VaultEncrypt")
+    open_gate()
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    H.write_fails()
+    vim.cmd("silent write!")
+    yes(H.notification_contains("Saved: " .. path), H.notification_text())
+    eq({ vim.bo[buf].buftype, vim.bo[buf].undofile }, { "", true }, "Neovim writes the buffer itself again")
+
+    -- Decrypting instead of saving has to protect the buffer as ever.
+    H.write_file(path, "someone: else\n")
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: secret"
+    end)
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    H.clear_notifications()
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: secret"
+    end)
+    yes(H.notification_contains("Buffer holds decrypted content"), H.notification_text())
+    H.assert_hardened(buf)
+    H.write_fails()
+    vim.cmd("silent write!")
+    H.assert_hardened(buf)
+    eq(vim.bo[buf].buftype, "acwrite", "a buffer with decrypted text stays protected after a save")
+  end
+
   ---Neovim gives a file closed with `:bdelete` its old buffer number again.
   for _, scope in ipairs({ "whole", "range" }) do
     tests["an Encrypt of a closed buffer leaves the next one of that file alone (" .. scope .. ")"] = function()
@@ -2050,7 +2147,7 @@ end
         change(buf, path, fake)
 
         local message = H.write_fails()
-        yes(message:find("changed on disk before it was decrypted; use :w!", 1, true), message)
+        yes(message:find("changed on disk since it was read or saved; use :w!", 1, true), message)
         eq(H.read_file(path), outside, "the outside change must survive an ordinary :w")
         yes(H.text(buf):find("old", 1, true), "the decrypted text is still there")
 
@@ -2105,7 +2202,7 @@ end
       H.write_file(path, before)
       decrypt(buf)
       local message = H.write_fails()
-      yes(message:find("changed on disk before it was decrypted", 1, true), message)
+      yes(message:find("changed on disk since it was read or saved", 1, true), message)
       eq(H.read_file(path), before)
     end
   end
@@ -2586,7 +2683,7 @@ end
           return H.text(buf) == "edited"
         end)
         local message = H.write_fails()
-        yes(message:find("changed on disk before it was decrypted", 1, true), message)
+        yes(message:find("changed on disk since it was read or saved", 1, true), message)
       end
       eq(H.read_file(path), before)
     end
@@ -2746,7 +2843,7 @@ end
       yes(ok, result)
       eq(result.saved, not case.refused, result.message)
       if case.refused then
-        local expected = " " .. case.refused .. " on disk before it was decrypted; use :w!"
+        local expected = " " .. case.refused .. " on disk since it was read or saved; use :w!"
         yes(result.message:find(expected, 1, true), result.message)
         yes(H.read_file(path):find("ANSIBLE_VAULT", 1, true), "nothing may be written")
       end

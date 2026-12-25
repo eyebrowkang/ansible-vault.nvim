@@ -37,6 +37,7 @@ local yaml = require("ansible-vault.yaml")
 ---@field target? string Path this session writes to, for the fixed-target kinds
 ---@field signature? table Baseline for detecting outside changes to `target`
 ---@field conflict? string How `target` differed from the buffer before that baseline
+---@field handover? fun() Set once the buffer needs no session but to settle a conflict; lets Neovim write it again
 ---@field epoch? integer Owned by this module; advanced on write and teardown
 ---@field writing? boolean Whether the BufWriteCmd handler is running
 ---@field autocmds? integer[] Installed by manage
@@ -74,7 +75,8 @@ end
 ---@param buf? integer
 ---@return boolean
 function M.holds_plaintext(buf)
-  return M.kind(buf) == "plaintext"
+  local session = M.get(buf)
+  return session ~= nil and session.kind == "plaintext" and not session.handover
 end
 
 ---Whether the session, and optionally one of its writes, still owns this buffer.
@@ -372,6 +374,25 @@ local function before_write(buf)
   return false, tostring(err):gsub('^.*BufWritePre Autocommands for ".-": ', ""):match("^[^\n]*")
 end
 
+---Why a plain `:w` must not replace the file at `path`, if it must not.
+---@param session AnsibleVaultSession
+---@param path string
+---@param current table|nil The signature of what is there now
+---@return string|nil err
+local function overwrite_error(session, path, current)
+  -- A file that is gone is no conflict: saving overwrites nobody's work.
+  if not current then
+    return nil
+  end
+  if path ~= session.target then
+    return path .. " already exists; use :w! to overwrite it"
+  end
+  local conflict = session.conflict or not fs.unchanged(session.signature, current) and "changed"
+  return conflict
+      and string.format("%s %s on disk since it was read or saved; use :w! to overwrite it anyway", path, conflict)
+    or nil
+end
+
 ---Save the plaintext a `:VaultDecrypt`ed buffer is holding.
 ---
 ---This is the one writer that puts decrypted bytes on disk, and it does so
@@ -418,18 +439,12 @@ local function write_plaintext(session, path, bang)
   if asked and current and current.path ~= asked then
     return false, path .. " leads to another file since the save began; check the link and retry"
   end
-  -- A file that is gone is no conflict: saving overwrites nobody's work.
-  if current and not bang then
-    if not own or path ~= session.target then
-      return false, path .. " already exists; use :w! to overwrite it"
-    end
-    if session.conflict then
-      return false,
-        string.format("%s %s on disk before it was decrypted; use :w! to overwrite it anyway", path, session.conflict)
-    end
-    if not fs.unchanged(session.signature, current) then
-      return false, path .. " changed on disk since it was decrypted; use :w! to overwrite it anyway"
-    end
+  if current and not own and not bang then
+    return false, path .. " already exists; use :w! to overwrite it"
+  end
+  local conflict = own and not bang and overwrite_error(session, path, current)
+  if conflict then
+    return false, conflict
   end
 
   local ok, err = fs.atomic_write(path, data, current or false)
@@ -451,10 +466,35 @@ local function write_plaintext(session, path, bang)
       vim.bo[buf].readonly = false
     end
     announce_write(buf)
+    if session.handover and M.current(session) then
+      M.release(buf)
+      session.handover()
+      vim.notify("Saved: " .. path, vim.log.levels.INFO)
+      return true, nil
+    end
   end
 
   vim.notify("Saved decrypted content: " .. path, vim.log.levels.INFO)
   return true, nil
+end
+
+---Manage a buffer whose `:w` saves its text as it is.
+---@param buf integer
+---@param signature? table From `buffer.file_state`
+---@param conflict? string From `buffer.file_state` as well
+---@param handover? fun() See `AnsibleVaultSession`
+---@return AnsibleVaultSession|nil
+local function manage_plaintext(buf, signature, conflict, handover)
+  local name = vim.api.nvim_buf_get_name(buf)
+  return M.manage({
+    buf = buf,
+    kind = "plaintext",
+    target = name ~= "" and absolute_path(name) or nil,
+    signature = signature,
+    conflict = conflict,
+    handover = handover,
+    write = write_plaintext,
+  })
 end
 
 ---Manage a buffer that now holds real plaintext, so `:w` saves that plaintext.
@@ -473,23 +513,14 @@ function M.enter(buf, signature, conflict)
   -- A buffer whose writes already encrypt keeps that writer. Decrypting one
   -- `!vault` value inside a `:VaultEdit` scratch adds plaintext to plaintext; it
   -- does not turn the scratch into something that saves itself in the clear.
-  if M.kind(buf) then
+  -- One that would be handed over to Neovim after a save must not be any more.
+  local session = M.get(buf)
+  if session and not session.handover then
     secure.protect(buf)
     return true
   end
 
-  local name = vim.api.nvim_buf_get_name(buf)
-  local target = name ~= "" and absolute_path(name) or nil
-  local session = M.manage({
-    buf = buf,
-    kind = "plaintext",
-    target = target,
-    signature = signature,
-    conflict = conflict,
-    write = write_plaintext,
-  })
-
-  if not session then
+  if not manage_plaintext(buf, signature, conflict) then
     vim.notify(
       "This buffer holds decrypted content but could not be secured; do not write it. "
         .. "Undo the decryption or close it without saving.",
@@ -552,6 +583,10 @@ end
 ---Marking the buffer modified is part of the refusal. Neovim quits an unmodified
 ---buffer after `:wq` even if the write failed, and `:x` and `:wqa` do not try to
 ---write one at all.
+---
+---Neovim takes a refused write for a finished one, and after that would overwrite a
+---file that another program changed without asking. The session takes over then,
+---until a save settles it.
 ---@param buf integer
 ---@param operation integer From `buffer.start_operation`
 ---@param callback fun(success: boolean, output: string|nil, was_modified?: boolean) Handles the child's result, and
@@ -571,7 +606,7 @@ function M.refuse_writes_until(buf, operation, callback)
     return nil
   end
 
-  local guard, buftype
+  local guard, buftype, refused
   if not kind then
     buftype = vim.bo[buf].buftype
     vim.bo[buf].buftype = "acwrite"
@@ -579,6 +614,7 @@ function M.refuse_writes_until(buf, operation, callback)
       buffer = buf,
       desc = "Refuse to save plaintext that is still being encrypted",
       callback = function()
+        refused = true
         error(STILL_ENCRYPTING, 0)
       end,
     })
@@ -611,9 +647,18 @@ function M.refuse_writes_until(buf, operation, callback)
       return
     end
 
-    if guard then
+    local function restore_buftype()
       vim.bo[buf].buftype = buftype
       secure.refresh_name(buf)
+    end
+    local signature, conflict
+    if refused then
+      signature, conflict = buffer.file_state(buf)
+    end
+    if conflict then
+      manage_plaintext(buf, signature, conflict, restore_buftype)
+    elseif guard then
+      restore_buftype()
     end
 
     -- Not put back before this: the callback compares 'changedtick' to tell whether
@@ -627,7 +672,7 @@ function M.refuse_writes_until(buf, operation, callback)
     if not was_modified and buffer.changedtick(buf) == tick then
       vim.bo[buf].modified = false
     end
-    if buffer.changedtick(buf) == finished_tick then
+    if not conflict and buffer.changedtick(buf) == finished_tick then
       unprotect()
     end
   end
@@ -641,11 +686,23 @@ end
 ---
 ---Not only for managed buffers: encrypting turns protection on without a session.
 ---
+---A file that `:w` would have refused to overwrite has to be saved with `:w!` or read
+---again first. Neovim may not ask about it any more; see `refuse_writes_until`.
+---
 ---The swap file comes back with the next read.
 ---@param buf integer
 function M.leave(buf)
+  local function handover()
+    secure.restore_writes(buf)
+  end
+
+  local session, name = M.get(buf), vim.api.nvim_buf_get_name(buf)
+  if session and name ~= "" and overwrite_error(session, name, fs.signature(name)) then
+    session.handover = handover
+    return
+  end
   M.release(buf)
-  secure.restore_writes(buf)
+  handover()
 end
 
 return M
