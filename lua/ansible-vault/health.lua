@@ -117,10 +117,11 @@ function M.check()
   end
   check_vault_ids(plan.identities, plan.default_identity)
 
-  -- Project sources can still open a vault even when a write cannot use them.
+  -- Reads try the project's sources after these, and a write takes the one with the
+  -- chosen label.
   if cfg.has_credentials then
     if #plan.identities > 0 then
-      health.info("Additional Ansible credentials for decryption only")
+      health.info("Additional Ansible credentials for decryption, and to encrypt for a label only they have")
     end
     check_vault_ids(cfg.settings.vault_identity_list, plan.default_identity)
     if cfg.settings.vault_password_file then

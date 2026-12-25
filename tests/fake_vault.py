@@ -8,8 +8,8 @@ around plaintext.
 
 What it deliberately does NOT model: Ansible's secret *precedence*. Real
 ansible-vault builds its pool from DEFAULT_VAULT_IDENTITY_LIST before the
---vault-id flags, which is the whole reason `credentials.identity_list_env`
-exists; reproducing that from memory would make this file an authority on
+--vault-id flags, which is why the plugin passes it an empty configuration and
+every source as a flag; reproducing that from memory would make this file an authority on
 something it only guesses at. Here CLI flags win and ansible.cfg is a fallback.
 Precedence, and every claim about which password a file actually ends up under,
 is verified against the real binary in tests/real_smoke.lua.

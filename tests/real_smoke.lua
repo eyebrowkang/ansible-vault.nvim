@@ -1383,6 +1383,28 @@ for _, name in ipairs({ "VaultDecrypt", "VaultView", "VaultRekey", "inline Vault
   end)
 end
 
+---The label stays, so the password everyone else has for it must keep working.
+check("a decrypted file is encrypted again with the project's password for its label", function()
+  local dir = temp_dir()
+  local mine = password_file(dir, "mine", "mine-secret")
+  local prod = password_file(dir, "prod", "prod-secret")
+  write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = prod@" .. prod .. "\n")
+  reset({ password_files = mine })
+  local path = make_vault_file(dir, "vault.yml", "keep: 1\n", "prod", prod)
+  local buf = open_file(path)
+  vim.cmd("VaultDecrypt")
+  wait_until(function()
+    return lines(buf)[1] == "keep: 1"
+  end)
+  vim.cmd("VaultEncrypt")
+  wait_until(function()
+    return lines(buf)[1]:match("^%$ANSIBLE_VAULT") ~= nil
+  end)
+  vim.cmd("silent write")
+  assert_eq(read_file(path):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;prod")
+  assert_eq({ opens_with(prod, path) }, { true, "keep: 1\n" })
+end)
+
 ---A script that finds the password only while it can read the project's config.
 local function project_script(dir, secret)
   local path = dir .. "/script"

@@ -1199,29 +1199,161 @@ return function(H, tests)
     no(H.log_has_line(fake.log, "ARG:prod@" .. ids))
   end
 
-  ---A password file has no label. One the command names belongs to the identity that
-  ---carries it, and only a label nobody carries is put on the password file.
-  tests["--encrypt-vault-id uses the password of the identity it names"] = function()
-    local fake = H.create_fake_vault()
-    local mine = H.make_password_file(fake.dir, "mine", "mine")
-    local ids = H.make_password_file(fake.dir, "ids", "ids")
-    local root = H.make_project({ "[defaults]", "vault_identity_list = prod@.vault_pass" })
-    H.write_file(root .. "/other", "other\n")
-    for _, case in ipairs({
-      { "prod", "cfgsecret" },
-      { "dev", "ids" },
-      { "new", "mine" },
-      { "default", "mine" },
-      -- Both on the command line, so the user put the label on that file.
-      { "prod --vault-password-file " .. root .. "/other", "other" },
-    }) do
-      H.reset_config(fake, { password_files = mine, vault_ids = "dev@" .. ids })
+  ---One rule wherever the label comes from: the command, `setup()`, the project, the
+  ---header the text had before. The password is that of the identity carrying it,
+  ---and only a label that nobody carries can go on a source without one.
+  for name, case in pairs({
+    ["the command, for setup"] = { flags = "--encrypt-vault-id dev", want = { "dev", "ids" } },
+    ["the command, for the project"] = { flags = "--encrypt-vault-id prod", want = { "prod", "cfgsecret" } },
+    ["the command, for both"] = { flags = "--encrypt-vault-id both", want = { "both", "ids" } },
+    ["the command, for nobody"] = { flags = "--encrypt-vault-id new", want = { "new", "mine" } },
+    ["the command, for the password file"] = { flags = "--encrypt-vault-id default", want = { nil, "mine" } },
+    ["setup"] = {
+      setup = { encrypt_vault_id = "prod" },
+      demand = "both",
+      header = "both",
+      want = { "prod", "cfgsecret" },
+    },
+    ["setup, for nobody"] = { setup = { encrypt_vault_id = "new" }, want = { "new", "mine" } },
+    ["the command before setup"] = {
+      setup = { encrypt_vault_id = "prod" },
+      flags = "--encrypt-vault-id dev",
+      want = { "dev", "ids" },
+    },
+    ["ansible.cfg"] = { demand = "prod", want = { "prod", "cfgsecret" } },
+    ["ansible.cfg, for setup"] = { demand = "both", want = { "both", "ids" } },
+    ["ansible.cfg before the header"] = { demand = "prod", header = "dev", want = { "prod", "cfgsecret" } },
+    ["the environment"] = { demand = "dev", env = "prod", want = { "prod", "cfgsecret" } },
+    ["the header, for setup"] = { header = "dev", want = { "dev", "ids" } },
+    ["the header, for the project"] = { header = "prod", want = { "prod", "cfgsecret" } },
+    ["the header, for nobody"] = { header = "old", want = { "old", "mine" } },
+    ["the header, with vault_ids only"] = { header = "old", files = false, want = { "dev", "ids" } },
+    -- A source given in the command is the one to use.
+    ["the command, with a file"] = {
+      flags = "--encrypt-vault-id prod --vault-password-file OTHER",
+      want = { "prod", "other" },
+    },
+    ["ansible.cfg, with a file"] = { demand = "prod", flags = "--vault-password-file OTHER", want = { nil, "other" } },
+    ["ansible.cfg, with an identity"] = { demand = "prod", flags = "--vault-id x@OTHER", want = { "x", "other" } },
+    ["ansible.cfg, with two identities"] = {
+      demand = "prod",
+      flags = "--vault-id x@OTHER --vault-id prod@OTHER",
+      want = { "prod", "other" },
+    },
+    ["the header, with a file"] = {
+      header = "prod",
+      flags = "--vault-password-file OTHER",
+      want = { "prod", "other" },
+    },
+    -- `ask_vault_pass` asks only for what no identity supplies.
+    ["the command, with ask_vault_pass"] = {
+      ask = true,
+      flags = "--encrypt-vault-id prod",
+      want = { "prod", "cfgsecret" },
+    },
+    ["the command, for nobody, with ask_vault_pass"] = {
+      ask = true,
+      flags = "--encrypt-vault-id new",
+      want = { "new", "typed" },
+    },
+    ["ansible.cfg, with ask_vault_pass"] = { ask = true, demand = "prod", want = { "prod", "cfgsecret" } },
+    ["ansible.cfg, with --ask-vault-password"] = {
+      demand = "prod",
+      flags = "--ask-vault-password",
+      want = { "prod", "typed" },
+    },
+    ["nothing, with ask_vault_pass"] = { ask = true, want = { nil, "typed" } },
+  }) do
+    tests["the password belongs to the label chosen by " .. name] = function()
+      local fake = H.create_fake_vault()
+      local mine = H.make_password_file(fake.dir, "mine", "mine")
+      local ids = H.make_password_file(fake.dir, "ids", "ids")
+      local cfg = { "[defaults]", "vault_identity_list = prod@.vault_pass, both@.vault_pass" }
+      if case.demand then
+        table.insert(cfg, "vault_encrypt_identity = " .. case.demand)
+      end
+      if case.ask then
+        table.insert(cfg, "ask_vault_pass = true")
+      end
+      local root = H.make_project(cfg)
+      H.write_file(root .. "/other", "other\n")
+      local vault_ids = case.files == false and { "dev@" .. ids } or { "dev@" .. ids, "both@" .. ids }
+      H.reset_config(
+        fake,
+        vim.tbl_extend(
+          "force",
+          { password_files = case.files ~= false and mine, vault_ids = vault_ids },
+          case.setup or {}
+        )
+      )
+      vim.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY = case.env
+      local questions = {}
+      H.patch(vim.fn, "inputsecret", function(question)
+        table.insert(questions, question)
+        return "typed"
+      end)
+
+      local label, secret = case.want[1], case.want[2]
+      local function check(header, body)
+        eq(header, label and "$ANSIBLE_VAULT;1.2;AES256;" .. label or "$ANSIBLE_VAULT;1.1;AES256")
+        yes(body:find(H.hex(vim.fn.sha256(secret)), 1, true), "encrypted with another password than " .. secret)
+        local question = label and ("Vault password (%s): "):format(label) or "Ansible Vault Password: "
+        eq(questions, secret == "typed" and { question, "Confirm " .. question } or {})
+        questions = {}
+      end
+      local flags = case.flags and " " .. case.flags:gsub("OTHER", vim.fn.fnameescape(root .. "/other")) or ""
       local buf = H.new_file_buffer(root, "vars.yml", { "plain: value" })
-      vim.cmd("VaultEncrypt --encrypt-vault-id " .. case[1])
+      vim.b[buf].ansible_vault_label = case.header
+      vim.cmd("VaultEncrypt" .. flags)
       H.wait_until(function()
         return H.encrypted(buf)
       end)
-      eq(H.lines(buf)[2]:find(H.hex(vim.fn.sha256(case[2])), 1, true) ~= nil, true, case[1])
+      check(unpack(H.lines(buf)))
+
+      if not case.header then
+        local path = root .. "/new.yml"
+        vim.cmd("VaultCreate" .. flags .. " " .. vim.fn.fnameescape(path))
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "created" })
+        vim.cmd("silent write")
+        check(unpack(vim.split(H.read_file(path), "\n")))
+      end
+    end
+  end
+
+  tests["a label the project asks for and nobody has is an error that says what to do"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.make_password_file(fake.dir)
+    local root = H.make_project({ "[defaults]", "vault_encrypt_identity = prod" })
+    local cfg = "vault_encrypt_identity in " .. root .. "/ansible.cfg"
+    local content = { "plain: value" }
+    for _, case in ipairs({
+      { { password_files = false, vault_ids = { "dev@" .. pass, "test@" .. pass } }, cfg, "(dev, test)" },
+      { { password_files = pass }, cfg, "(default)" },
+      { { password_files = pass }, "ANSIBLE_VAULT_ENCRYPT_IDENTITY", "(default)" },
+    }) do
+      H.reset_config(fake, case[1])
+      vim.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY = case[2] ~= cfg and "prod" or nil
+      local buf = H.new_file_buffer(root, "vars.yml", content)
+      for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt", "VaultCreate " .. root .. "/new.yml" }) do
+        H.command_fails(command)
+        for _, text in ipairs({
+          case[2] .. " asks for vault ID 'prod'",
+          case[3],
+          "--encrypt-vault-id",
+          "encrypt_vault_id",
+        }) do
+          yes(H.notification_contains(text), H.notification_text())
+        end
+      end
+      eq(H.lines(buf), content)
+      eq(H.calls(fake), 0)
+
+      -- Following the advice has to work.
+      vim.cmd("VaultEncrypt --encrypt-vault-id " .. case[3]:match("%w+"))
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end)
+      vim.fn.delete(fake.log)
       vim.api.nvim_buf_delete(buf, { force = true })
     end
   end

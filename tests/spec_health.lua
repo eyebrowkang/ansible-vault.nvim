@@ -69,19 +69,21 @@ require('ansible-vault').setup({ password_files = 'unused-pass', vault_ids = 'de
     eq(report:find("takes precedence", 1, true), nil, report)
   end
 
-  tests["checkhealth distinguishes the selected vault ID from a read fallback"] = function()
+  tests["checkhealth names the vault ID that encrypts, wherever it is configured"] = function()
     local root = H.make_project({ "[defaults]", "vault_identity_list = prod@.vault_pass" })
-    local report = report_for(string.format(
-      [[
+    for label, expected in pairs({ prod = "Encryption vault ID: prod", old = "No password for vault ID 'old'" }) do
+      local report = report_for(string.format(
+        [[
 vim.cmd.cd(%q)
-require('ansible-vault').setup({ vault_ids = 'dev@prompt', encrypt_vault_id = 'prod' })
+require('ansible-vault').setup({ vault_ids = 'dev@prompt', encrypt_vault_id = %q })
 ]],
-      root
-    ))
-    yes(report:find("dev", 1, true), report)
-    yes(report:find(root .. "/.vault_pass", 1, true), report)
-    yes(report:find("No password for vault ID 'prod'", 1, true), report)
-    eq(report:find("credential is named 'prod'", 1, true), nil, report)
+        root,
+        label
+      ))
+      yes(report:find("Vault ID dev prompts", 1, true), report)
+      yes(report:find(root .. "/.vault_pass", 1, true), report)
+      yes(report:find(expected, 1, true), report)
+    end
   end
 
   tests["checkhealth uses the unlabelled header after a reload"] = function()

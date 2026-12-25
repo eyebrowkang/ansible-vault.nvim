@@ -358,7 +358,6 @@ end
 ---@field env_settings table The part of `settings` that came from the environment
 ---@field has_credentials boolean Whether Ansible can find a password on its own
 ---@field credential_source string|nil Which layer supplies them, when it does
----@field label string|nil Vault id label Ansible would encrypt with
 
 ---Resolve everything Ansible itself would resolve for a given file.
 ---@param file_path string|nil Buffer path; its directory starts the upward walk
@@ -411,14 +410,6 @@ function M.resolve(file_path)
     credential_source = from_env and "ANSIBLE_* environment" or "ansible.cfg"
   end
 
-  local label = settings.vault_encrypt_identity
-  if (not label or label == "") and type(identities) == "table" and #identities == 1 then
-    label = identities[1]:match("^([^@]+)@") or settings.vault_identity
-  end
-  if not label or label == "" then
-    label = nil
-  end
-
   return {
     cfg_path = cfg_path,
     cfg_source = cfg_source,
@@ -431,7 +422,6 @@ function M.resolve(file_path)
     env_settings = env_settings,
     has_credentials = has_credentials,
     credential_source = credential_source,
-    label = label,
   }
 end
 
@@ -443,8 +433,7 @@ end
 ---its credentials reported as available here and resolve to nothing in the child.
 ---
 ---A password file from the environment is passed on too, because the child would
----look a relative one up in its own working directory. An identity list needs the
----same, and `credentials.identity_list_env` sees to it.
+---look a relative one up in its own working directory.
 ---
 ---This names the files Ansible was going to read anyway, so it cannot change which
 ---layer wins. Only the child sees it: the user's own environment is not the

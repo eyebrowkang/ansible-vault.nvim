@@ -364,10 +364,8 @@ end
 ---@field identities string[] `label@source` for each credential the plugin supplies
 ---@field cwd string|nil Directory the child process should run in
 ---@field source string Human-readable credential source
----@field our_label string Vault id label the plugin's own credential carries
 ---@field default_identity string Label a bare password file lands under
 ---@field needs_password boolean Whether an interactive prompt is required
----@field needs_disambiguation boolean Whether to pin our label over a project default
 ---@field choice? AnsibleVaultChoice What an Edit was opened with, and is saved with
 ---@field cfg AnsibleVaultCfg Resolved ansible.cfg/environment state
 
@@ -375,6 +373,7 @@ end
 ---@class AnsibleVaultChoice
 ---@field label string Label for the new header
 ---@field identities string[] The source to use, after the ones that could open it
+---@field typed? boolean The source is a password the user types, not an identity of its own
 
 ---The flags that hand `identities` to `ansible-vault`, in the same order.
 ---
@@ -440,7 +439,8 @@ function M.sources(config)
   return vim.tbl_map(M.expand_path, password_files), vim.tbl_map(M.expand_vault_id, vault_ids)
 end
 
----Work out where credentials come from, without prompting for anything.
+---Work out where credentials come from, without prompting for anything. A write
+---makes its own choice among them, see `M.choose`.
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@return AnsibleVaultPlan
@@ -455,37 +455,20 @@ function M.plan(config, context)
     cwd = cfg.cwd,
     cfg = cfg,
     needs_password = false,
-    needs_disambiguation = false,
-    our_label = default_identity,
     default_identity = default_identity,
     source = "interactive",
   }
 
   local password_files, vault_ids = M.sources(config)
 
-  -- The label the result should carry, when the caller knows one. A password
-  -- file has no label of its own, so this is what decides whether re-encrypting
-  -- keeps the file's 1.2 identity or quietly rewrites it as 1.1.
-  local wanted
+  -- A password file or a typed password has no label of its own. It gets the one it
+  -- is encrypted with, because strict matching compares it and a password client is
+  -- given it.
+  local label = default_identity
   if is_nonempty_string(config.encrypt_vault_id) then
-    wanted = config.encrypt_vault_id
+    label = config.encrypt_vault_id
   elseif context and is_nonempty_string(context.header_label) then
-    wanted = context.header_label
-  end
-
-  -- A password file has no label of its own. When the command names a label, look
-  -- for the identity that carries it, or it would end up on an unrelated password.
-  if config.names_identity and wanted == config.encrypt_vault_id and wanted ~= default_identity then
-    local function carried_by(identities)
-      return vim.iter(identities):any(function(identity)
-        return vault_id_label(identity, default_identity) == wanted
-      end)
-    end
-    if carried_by(vault_ids) then
-      password_files = {}
-    elseif carried_by(project_identities(cfg)) then
-      password_files, vault_ids = {}, {}
-    end
+    label = context.header_label
   end
 
   -- Opening and saving an edit must agree on whether to ask, even when
@@ -493,94 +476,32 @@ function M.plan(config, context)
   if config.ask_password == true or cfg.settings.ask_vault_pass == true then
     plan.needs_password = true
     plan.source = config.ask_password == true and "ask_password" or "ansible.cfg ask_vault_pass"
-    plan.our_label = wanted or default_identity
   elseif #password_files > 0 then
     plan.source = #password_files > 1 and string.format("password_files (%d)", #password_files) or "password_files"
-    plan.our_label = wanted or default_identity
     for _, path in ipairs(password_files) do
-      table.insert(plan.identities, plan.our_label .. "@" .. path)
+      table.insert(plan.identities, label .. "@" .. path)
     end
   elseif #vault_ids > 0 then
     plan.source = #vault_ids > 1 and string.format("vault_ids (%d)", #vault_ids) or "vault_ids"
     vim.list_extend(plan.identities, vault_ids)
-    plan.our_label = vault_id_label(plan.identities[1], default_identity)
   elseif cfg.has_credentials then
     plan.source = cfg.credential_source or "ansible.cfg"
-    plan.our_label = cfg.label or default_identity
   else
     plan.needs_password = true
-    plan.our_label = wanted or default_identity
   end
   if plan.needs_password then
-    plan.identities = { plan.our_label .. "@prompt" }
+    plan.identities = { label .. "@prompt" }
   end
-
-  -- A project's encrypt identity must not override the sole named source.
-  -- Several labels still need a choice, even in a project with credentials.
-  plan.needs_disambiguation = #plan.identities == 1 and cfg.has_credentials
 
   -- Validate the entire pool before asking for even the first password.
   -- A source can itself contain @, so only check the label before the first one.
-  local err = cfg.error or yaml.label_error(plan.default_identity) or yaml.label_error(wanted)
-  if not config.new_vault_id and not config.new_password_file then
-    err = err or yaml.label_error(M.encrypt_label(config, plan, context))
-  end
+  local err = cfg.error or yaml.label_error(default_identity) or yaml.label_error(label)
   for _, identities in ipairs({ plan.identities, cfg.settings.vault_identity_list }) do
     for _, identity in ipairs(identities) do
       err = err or yaml.label_error(vault_id_label(identity, default_identity))
     end
   end
   return plan, err
-end
-
----The identities a write may choose from: the plugin's, or else the project's.
----@param plan AnsibleVaultPlan
----@return string[]
-local function write_identities(plan)
-  return #plan.identities > 0 and plan.identities or project_identities(plan.cfg)
-end
-
----The label the new ciphertext will carry, or nil when several are possible.
----
----An explicit setting always wins, even if nothing carries it: the user named an
----identity, and failing is better than encrypting with a different one. Otherwise
----the label already recorded in the file's own
----`$ANSIBLE_VAULT;1.2;AES256;<label>` header is reused, so re-encrypting does not
----silently downgrade the file to format 1.1 and drop its label — but only when
----the credential in hand actually carries that label, because naming one it does
----not carry would either fail outright or match some *other* identity that
----happens to share the name.
----@param config table
----@param plan AnsibleVaultPlan
----@param context? { header_label?: string }
----@return string|nil
-function M.encrypt_label(config, plan, context)
-  if is_nonempty_string(config.encrypt_vault_id) then
-    return config.encrypt_vault_id
-  end
-
-  local labels = {}
-  for _, identity in ipairs(write_identities(plan)) do
-    labels[vault_id_label(identity, plan.default_identity)] = true
-  end
-
-  -- Keep requesting the header label even if the project no longer
-  -- supplies it. A missing source must not silently change the label.
-  local header = context and context.header_label
-  if is_nonempty_string(header) and (labels[header] or #plan.identities == 0) then
-    return header
-  end
-
-  -- Several password files can all belong to the same label.
-  -- Different labels still need a selection before loading any of the files.
-  local label = next(labels)
-  local only = next(labels, label) == nil and label or nil
-  if plan.needs_disambiguation or (only and #plan.identities > 1) then
-    return plan.our_label
-  end
-
-  local configured = plan.cfg.settings.vault_encrypt_identity
-  return is_nonempty_string(configured) and configured or only
 end
 
 ---The sources to load for the last one in `identities`.
@@ -600,6 +521,12 @@ end
 ---The only place that decides this. It reads no password file, starts no process
 ---and asks nothing, so a command can also call it to refuse before opening a
 ---buffer that could never be saved.
+---
+---A label names an identity wherever it comes from: the command, `setup()`, the
+---project or the ciphertext being replaced. So the password is that identity's, from
+---`setup()` or else from the project, as `ansible-vault` would use. Putting the label
+---on another password would lock out everyone who has the right one. Only when
+---nothing carries it may it go on a source that has no label.
 ---@param config table
 ---@param plan AnsibleVaultPlan
 ---@param context? { header_label?: string }
@@ -610,32 +537,114 @@ function M.choose(config, plan, context)
     return plan.choice, nil
   end
 
-  local label = M.encrypt_label(config, plan, context)
-  if not label then
-    return nil,
-      "Multiple vault IDs are available. Choose one with --encrypt-vault-id or set encrypt_vault_id in setup()"
-  end
-  local err = written_label_error(label)
-  if err then
-    return nil, err
-  end
-  -- A typed password belongs to no identity yet, so it takes the chosen label.
-  if plan.needs_password then
-    return { label = label, identities = { label .. "@prompt" } }, nil
+  local cfg, default_identity = plan.cfg, plan.default_identity
+  local password_files, vault_ids = M.sources(config)
+  local project = config.names_source and {} or project_identities(cfg)
+
+  local function label_of(identity)
+    return vault_id_label(identity, default_identity)
   end
 
-  -- Asking for a password this write does not use would only confuse.
-  local usable = vim.tbl_filter(function(identity)
-    local _, source = ansible_cfg.split_vault_id(identity)
-    return not M.is_prompt_source(source) or vault_id_label(identity, plan.default_identity) == label
-  end, write_identities(plan))
-  for index, identity in ipairs(usable) do
-    -- Stop at the first match so no other source can supply the label.
-    if vault_id_label(identity, plan.default_identity) == label then
-      return { label = label, identities = vim.list_slice(usable, 1, index) }, nil
+  -- Where a label is looked up. A source given in the command is the one to use,
+  -- so the project is left out then, and everything for a password to type.
+  local unlabelled = vim.tbl_map(function(path)
+    return default_identity .. "@" .. path
+  end, password_files)
+  local pools = config.ask_password and {} or { unlabelled, vault_ids, project }
+
+  ---@param label string
+  ---@return string[]|nil identities
+  local function carrying(label)
+    for _, pool in ipairs(pools) do
+      -- Asking for a password this write does not use would only confuse.
+      local usable = vim.tbl_filter(function(identity)
+        local _, source = ansible_cfg.split_vault_id(identity)
+        return not M.is_prompt_source(source) or label_of(identity) == label
+      end, pool)
+      for index, identity in ipairs(usable) do
+        -- Stop at the first match so no other source can supply the label.
+        if label_of(identity) == label then
+          return vim.list_slice(usable, 1, index)
+        end
+      end
+    end
+    return nil
+  end
+
+  ---@param label string
+  ---@param identities string[]|nil Nil for the source without a label
+  local function choice(label, identities)
+    local err = written_label_error(label)
+    if err then
+      return nil, err
+    end
+    local typed = not identities and plan.needs_password
+    identities = identities or { label .. "@" .. (typed and "prompt" or password_files[1]) }
+    return { label = label, identities = identities, typed = typed }, nil
+  end
+
+  ---@param label string
+  ---@param setting string|nil The project's setting that asks for it
+  ---@return string err
+  local function missing(label, setting)
+    local err = written_label_error(label)
+    if err or not setting then
+      return err or string.format("No password for vault ID '%s'. Check --vault-id and --encrypt-vault-id", label)
+    end
+    local others = {}
+    for _, identity in ipairs(vim.iter(pools):flatten():totable()) do
+      if not vim.tbl_contains(others, label_of(identity)) then
+        table.insert(others, label_of(identity))
+      end
+    end
+    return string.format(
+      "%s asks for vault ID '%s', but it has no password. Configure one for it, "
+        .. "or choose another vault ID (%s) with --encrypt-vault-id or encrypt_vault_id in setup()",
+      setting,
+      label,
+      table.concat(others, ", ")
+    )
+  end
+
+  -- `attach`: may go on a password file that has no label. The project cannot know
+  -- which password that is. A typed one is asked for by its label, so it always may.
+  -- `required`: no other label may be used instead.
+  local wanted = {
+    { label = config.encrypt_vault_id, attach = true, required = true },
+    {
+      label = cfg.settings.vault_encrypt_identity,
+      setting = cfg.env_settings.vault_encrypt_identity and "ANSIBLE_VAULT_ENCRYPT_IDENTITY"
+        or string.format("vault_encrypt_identity in %s", cfg.cfg_path),
+      required = not config.names_source,
+    },
+    { label = context and context.header_label, attach = true, required = #vault_ids == 0 },
+  }
+  for _, want in ipairs(wanted) do
+    if is_nonempty_string(want.label) then
+      local identities = carrying(want.label)
+      if identities or plan.needs_password or (want.attach and #password_files > 0) then
+        return choice(want.label, identities)
+      end
+      if want.required then
+        return nil, missing(want.label, want.setting)
+      end
     end
   end
-  return nil, string.format("No password for vault ID '%s'. Check --vault-id and --encrypt-vault-id", label)
+
+  if plan.needs_password or #password_files > 0 then
+    return choice(default_identity)
+  end
+  -- Several sources can belong to one label. Different labels need a selection
+  -- before any of them is loaded.
+  local label
+  for _, identity in ipairs(#vault_ids > 0 and vault_ids or project) do
+    if label and label_of(identity) ~= label then
+      return nil,
+        "Multiple vault IDs are available. Choose one with --encrypt-vault-id or set encrypt_vault_id in setup()"
+    end
+    label = label_of(identity)
+  end
+  return choice(label, carrying(label))
 end
 
 ---Save an Edit with the source that opened it, whatever the settings say then.
@@ -645,7 +654,11 @@ end
 ---@param header? string Label the vault already carries
 ---@return AnsibleVaultPlan
 function M.keep_source(plan, identities, index, header)
-  plan.choice = { label = header or "default", identities = vim.list_slice(identities, 1, index) }
+  plan.choice = {
+    label = header or "default",
+    identities = vim.list_slice(identities, 1, index),
+    typed = plan.needs_password,
+  }
   return plan
 end
 
@@ -785,7 +798,7 @@ function M.resolve(config, context, callback, action)
     identities = needed_sources(choice.identities)
     -- Another identity's prompt is a new key: confirm it, and do not demand that
     -- it also decrypt the file it is about to replace.
-    if not plan.needs_password and choice.label ~= (context.header_label or "default") then
+    if not choice.typed and choice.label ~= (context.header_label or "default") then
       replaces_key = replaces_key or M.is_prompt_source(select(2, ansible_cfg.split_vault_id(identities[#identities])))
     end
   elseif not config.ask_password and not (action == "edit" and plan.needs_password) then
@@ -795,7 +808,12 @@ function M.resolve(config, context, callback, action)
   end
 
   local answers = { env = {}, helpers = {}, confirm = replaces_key, side = target and "Current" }
-  local err = answer_prompts(answers, identities, plan.needs_password)
+  -- A new password is asked for by the label it is going to carry.
+  local unnamed = plan.needs_password
+  if choice then
+    unnamed = choice.typed and (plan.choice ~= nil or choice.label == plan.default_identity)
+  end
+  local err = answer_prompts(answers, identities, unnamed)
   -- The same `label@prompt` on both sides is two different passwords.
   local new_answers = { env = answers.env, helpers = {}, confirm = true, side = "New" }
   if target and not err then
@@ -834,10 +852,7 @@ function M.describe(config, context)
     cwd = plan.cwd,
     cfg_path = plan.cfg.cfg_path,
     cfg_source = plan.cfg.cfg_source,
-    error = plan.cfg.error,
     ignored = plan.cfg.ignored,
-    needs_disambiguation = plan.needs_disambiguation,
-    encrypt_label = M.encrypt_label(config, plan, context),
     settings = plan.cfg.settings,
   }
 end
