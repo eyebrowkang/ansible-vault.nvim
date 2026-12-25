@@ -1785,6 +1785,57 @@ for _, kind in ipairs({ "file", "inline" }) do
     end)
   end)
 
+  ---Opening goes by the label in the ciphertext, whatever new ones are encrypted with.
+  for source, label in pairs({ typed = "dev", file = "dev", client = "dev", ["file, no label"] = false }) do
+    check("strict matching opens a vault despite encrypt_vault_id: " .. kind .. " " .. source, function()
+      local dir = temp_dir()
+      local old = password_file(dir, "old", "old-secret")
+      local new = password_file(dir, "new", "new-secret")
+      write_file(dir .. "/ansible.cfg", "[defaults]\nvault_id_match = True\n")
+      local path = vault_fixture(dir, kind, old, label or nil)
+      local flags = " --vault-password-file " .. old
+      if source == "typed" then
+        flags = " --ask-vault-password"
+      elseif source == "client" then
+        local client = dir .. "/pass-client"
+        write_file(client, '#!/bin/sh\n[ "$*" = "--vault-id dev" ] && echo old-secret || echo other\n')
+        vim.fn.setfperm(client, "rwx------")
+        flags = " --vault-password-file " .. client
+      end
+      reset({ encrypt_vault_id = "prod" })
+      local buf = open_file(path)
+      if label then
+        check_refused("VaultView --vault-id prod@" .. old, buf)
+      end
+
+      with_answers({ [""] = "old-secret" }, function()
+        for _, command in ipairs({ "VaultView", "VaultEdit", "VaultDecrypt" }) do
+          notifications = {}
+          vim.cmd(command .. flags)
+          wait_until(function()
+            return #notifications > 0 or vim.api.nvim_get_current_buf() ~= buf
+          end)
+          local shown = table.concat(lines(), "\n")
+          assert_true(shown:find("keep", 1, true), command .. ": " .. vim.inspect(notifications))
+          if command ~= "VaultDecrypt" then
+            vim.cmd("bwipeout!")
+            vim.api.nvim_set_current_buf(buf)
+          end
+        end
+        vim.cmd("silent edit!")
+        notifications = {}
+        vim.cmd("VaultRekey" .. flags .. " --new-vault-password-file " .. new)
+        wait_until(function()
+          return #notifications > 0
+        end)
+      end)
+      assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+      local result = kind == "inline" and extract_envelope(buf, dir) or path
+      assert_rotated(result, old, new, "keep\n", source)
+      assert_eq(read_file(result):match("^[^\n]+"), "$ANSIBLE_VAULT;1.2;AES256;prod")
+    end)
+  end
+
   check("Edit with ask_vault_pass keeps the typed password: " .. kind, function()
     local dir = temp_dir()
     local mine = password_file(dir, "mine", "global-secret")

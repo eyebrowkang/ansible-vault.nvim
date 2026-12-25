@@ -488,15 +488,10 @@ function M.plan(config, context)
 
   local password_files, vault_ids = M.sources(config)
 
-  -- A password file or a typed password has no label of its own. It gets the one it
-  -- is encrypted with, because strict matching compares it and a password client is
-  -- given it.
-  local label = default_identity
-  if is_nonempty_string(config.encrypt_vault_id) then
-    label = config.encrypt_vault_id
-  elseif context and is_nonempty_string(context.header_label) then
-    label = context.header_label
-  end
+  -- A password file or a typed password has no label of its own. It gets the one of
+  -- the vault it is to open, because strict matching compares it and a password client
+  -- is given it. What new vaults are encrypted with says nothing about this one.
+  local label = context and is_nonempty_string(context.header_label) and context.header_label or default_identity
 
   -- Opening and saving an edit must agree on whether to ask, even when
   -- setup() supplies a global password file.
@@ -816,10 +811,7 @@ end
 ---@param action? "encrypt"|"decrypt"|"edit"|"save"|"rekey"
 function M.resolve(config, context, callback, action)
   local plan, label_err = context and context.edit_plan, nil
-  if action == "edit" then
-    -- A requested change of label applies only to the new ciphertext.
-    plan, label_err = M.plan(vim.tbl_extend("force", config, { encrypt_vault_id = false }), context)
-  elseif not plan then
+  if not plan then
     plan, label_err = M.plan(config, context)
   end
 
