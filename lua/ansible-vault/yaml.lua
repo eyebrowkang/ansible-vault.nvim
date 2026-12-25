@@ -122,7 +122,7 @@ local ESCAPES = {
 local function scalar(value)
   local quote = value:sub(1, 1)
   if quote ~= "'" and quote ~= '"' then
-    if value:match("^[!&*%[%]{}|>@`%%]") or value:match(":%s") or value:match("^%-%f[%s%z]") then
+    if value == "" or value:match("^[!&*%[%]{}|>@`%%]") or value:match(":%s") or value:match("^[-?:]%f[%s%z]") then
       return nil, "select one scalar, not a YAML collection, tag, or alias"
     end
     return value
@@ -302,6 +302,11 @@ local function value_start(line, col, base)
     base, col = col - 1, after
   end
 
+  -- Neither side of an explicit key is a standalone selection. Its
+  -- indented children belong to it, but the next peer does not.
+  if line:match("^[?:]%f[%s%z]", col) then
+    return col - 1, line:sub(col)
+  end
   if line:find(":", col, true) then
     -- Avoid decoding every simple key in a large mapping.
     local rest = line:match("^[%w_.-]+:[ \t]+(.*)", col)
@@ -318,13 +323,17 @@ local function value_start(line, col, base)
   return base, line:sub(col)
 end
 
+function M.is_document_marker(line)
+  return line:match("^%-%-%-%f[%s%z]") or line:match("^%.%.%.%f[%s%z]")
+end
+
 local function scan_line(line, row, base, start, quote, tag)
   if quote then
     local _, remaining = M.strip_comment(line, quote)
     return base, start, remaining
   end
   local col = line:find("%S")
-  if col == 1 and line:match("^%-%-%-%f[%s%z]") then
+  if col == 1 and M.is_document_marker(line) then
     base, start, tag = -1, nil, nil
     col = line:find("%S", 4)
   end
@@ -508,6 +517,9 @@ end
 function M.parse_plaintext(lines, last_eol, parent_indent)
   if #lines == 0 then
     return nil, "empty selection"
+  end
+  if M.is_document_marker(lines[1]) then
+    return nil, "leave the YAML document marker on its own line and select only the value"
   end
   local parsed = shape(lines[1])
   if parsed.indent:find("\t") or parsed.dash:find("\t") then
