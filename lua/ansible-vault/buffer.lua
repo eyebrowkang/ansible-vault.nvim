@@ -95,24 +95,33 @@ end
 ---The digest is of the buffer's text, not of the file: by now a hook such as a
 ---formatter may have written the file again. It also tells a file that was only
 ---touched from one that changed. The signature is for what cannot be compared as
----text, such as a buffer that a hook changed, and for files without a vault, which
----are not worth a digest.
+---text, and for files without a vault, which are not worth a digest.
+---
+---After a read, a hook may have changed the text instead. The digest is then of the
+---file, as long as that is still the one that was read.
 ---@param buf integer
 ---@param signature? table
-function M.remember_file(buf, signature)
+---@param reading? boolean
+function M.remember_file(buf, signature, reading)
+  local name = vim.api.nvim_buf_get_name(buf)
+  local text = is_small(buf) and M.bytes(buf) or ""
+  local has_vault = text:find("$ANSIBLE_VAULT;", 1, true)
+  if reading and has_vault then
+    local now, _, data = fs.snapshot(name)
+    if data and fs.same_signature(signature, now) then
+      seen[buf] = { name = name, digest = digest(data), signature = signature }
+      return
+    end
+  end
   -- A hook changed the text already, so it is no longer what the file has.
   if vim.bo[buf].modified then
     return
   end
 
   local encoding = vim.bo[buf].fileencoding
-  local sum
-  if (encoding == "" or encoding == "utf-8") and not vim.bo[buf].bomb and is_small(buf) then
-    local text = M.bytes(buf)
-    sum = text:find("$ANSIBLE_VAULT;", 1, true) and digest(text)
-  end
-  if sum or signature then
-    seen[buf] = { name = vim.api.nvim_buf_get_name(buf), digest = sum or nil, signature = signature }
+  local comparable = has_vault and (encoding == "" or encoding == "utf-8") and not vim.bo[buf].bomb
+  if comparable or signature then
+    seen[buf] = { name = name, digest = comparable and digest(text) or nil, signature = signature }
   end
 end
 
@@ -133,7 +142,7 @@ vim.api.nvim_create_autocmd("BufReadPost", {
     -- read has `BufReadPre` before it.
     local known = seen[event.buf]
     if not known or known.reading then
-      M.remember_file(event.buf, known and known.signature)
+      M.remember_file(event.buf, known and known.signature, true)
     end
   end,
 })

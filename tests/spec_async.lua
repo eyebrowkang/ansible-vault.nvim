@@ -2180,6 +2180,28 @@ end
     eq(H.read_file(path), "old")
   end
 
+  for _, action in ipairs({ "Decrypt", "Edit" }) do
+    tests["whole " .. action .. " accepts a touched file whose text a read hook had cleaned up"] = function()
+      local buf, path = open_vault("whole")
+      H.write_file(path, (H.read_file(path):gsub("\n$", "  \n")))
+      -- Hooks run in the order they were defined, and this one comes first when the
+      -- plugin is loaded after it.
+      local own = vim.api.nvim_get_autocmds({ group = "ansible_vault_seen_files", event = "BufReadPost" })[1]
+      vim.api.nvim_del_autocmd(own.id)
+      H.sabotage("BufReadPost", { command = [[silent %s/\s\+$//e | setlocal nomodified]] })
+      vim.api.nvim_create_autocmd("BufReadPost", { group = own.group, desc = own.desc, callback = own.callback })
+      vim.cmd("silent edit")
+      no(H.read_file(path) == H.text(buf) .. "\n", "precondition: the hook changed the text")
+
+      yes(vim.uv.fs_utime(path, 1, 1))
+      vim.cmd("Vault" .. action)
+      H.wait_until(function()
+        return H.text(0) == "old"
+      end, "the vault was not opened")
+      vim.cmd("silent write")
+    end
+  end
+
   tests["inline Decrypt saves a file in another encoding without a bang"] = function()
     local buf, path = open_vault("inline")
     H.write_file(path, "# caf\233\n" .. H.read_file(path))
