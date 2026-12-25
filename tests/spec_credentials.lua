@@ -591,8 +591,8 @@ return function(H, tests)
     eq(complete("VaultEncrypt --encrypt-vault-id "), { "prod" })
     eq(vim.fn.filereadable(mark), 0, "completing a label must not run anything")
 
-    credentials.describe(config.values, { file_path = vim.api.nvim_buf_get_name(0) })
-    eq(vim.fn.filereadable(mark), 0, "describing credentials must not run anything")
+    credentials.plan(config.values, { file_path = vim.api.nvim_buf_get_name(0) })
+    eq(vim.fn.filereadable(mark), 0, "planning credentials must not run anything")
   end
 
   ---Neovim hands a name it cannot expand itself to 'shell', so the shell here
@@ -1523,9 +1523,9 @@ return function(H, tests)
     end)
     yes(H.log_has_line(fake.log, "CWD:" .. root), "the child must run where the config was found")
 
-    local described = credentials.describe(config.values, { file_path = root .. "/group_vars/prod/vault.yml" })
-    eq(described.cfg_path, root .. "/ansible.cfg")
-    eq(described.source, "ansible.cfg")
+    local plan = credentials.plan(config.values, { file_path = root .. "/group_vars/prod/vault.yml" })
+    eq(plan.cfg.cfg_path, root .. "/ansible.cfg")
+    eq(plan.source, "ansible.cfg")
   end
 
   tests["a project .ansible.cfg supplies credentials too"] = function()
@@ -1570,8 +1570,8 @@ return function(H, tests)
     H.reset_config(fake, { password_files = false })
     local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
     vim.env.ANSIBLE_VAULT_PASSWORD_FILE = H.make_password_file(fake.dir)
-    local described = credentials.describe(config.values, { file_path = root .. "/group_vars/prod/vault.yml" })
-    yes(described.source:find("ANSIBLE_* environment", 1, true) ~= nil, described.source)
+    local plan = credentials.plan(config.values, { file_path = root .. "/group_vars/prod/vault.yml" })
+    yes(plan.source:find("ANSIBLE_* environment", 1, true) ~= nil, plan.source)
   end
 
   tests["a symlinked TMPDIR keeps test paths outside the project that owns the link"] = function()
@@ -1696,9 +1696,9 @@ return function(H, tests)
       H.write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = planted@/planted\n")
     end
     vim.fn.setfperm(odd, "rwxrwxrwx")
-    local described = credentials.describe(config.values, { file_path = odd .. "/sub/vault.yml" })
-    eq(described.cfg_path, outer .. "/ansible.cfg")
-    yes(described.ignored:find(odd .. "/ansible.cfg", 1, true) ~= nil, described.ignored)
+    local plan = credentials.plan(config.values, { file_path = odd .. "/sub/vault.yml" })
+    eq(plan.cfg.cfg_path, outer .. "/ansible.cfg")
+    yes(plan.cfg.ignored:find(odd .. "/ansible.cfg", 1, true) ~= nil, plan.cfg.ignored)
 
     -- Naming the file is how the user vouches for it, here as in Ansible.
     H.clear_notifications()
@@ -1712,7 +1712,7 @@ return function(H, tests)
     vim.env.HOME = shared
     vim.fn.rename(shared .. "/ansible.cfg", shared .. "/.ansible.cfg")
     vim.fn.rename(outer .. "/ansible.cfg", outer .. "/unused.cfg")
-    local resolved = credentials.describe(config.values, { file_path = shared .. "/sub/vault.yml" })
+    local resolved = credentials.plan(config.values, { file_path = shared .. "/sub/vault.yml" }).cfg
     eq(resolved.cfg_path, shared .. "/.ansible.cfg")
     eq(resolved.ignored, nil)
   end
@@ -1725,7 +1725,7 @@ return function(H, tests)
     local outer = H.make_project({ "[defaults]", "vault_identity_list = outer@.vault_pass" })
     local inner = outer .. "/group_vars/prod"
     local function resolved()
-      return credentials.describe(config.values, { file_path = inner .. "/vault.yml" })
+      return credentials.plan(config.values, { file_path = inner .. "/vault.yml" }).cfg
     end
 
     H.write_file(inner .. "/ansible.cfg", "[defaults]\nvault_identity_list = inner@/pass\n")
@@ -1865,7 +1865,7 @@ io.stdout:write("SEARCH_OK\n")
     H.reset_config(fake)
     local function source(value)
       local root = H.make_project({ "[defaults]", "ask_vault_pass = " .. value })
-      return credentials.describe(config.values, { file_path = root .. "/group_vars/prod/vault.yml" }).source
+      return credentials.plan(config.values, { file_path = root .. "/group_vars/prod/vault.yml" }).source
     end
     local spellings = { "y", "T", "yes ; always", "on", "1", "True" }
     vim.list_extend(spellings, { "y\194\160; always", "y\227\128\128; always" })

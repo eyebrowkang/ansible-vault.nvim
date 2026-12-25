@@ -847,22 +847,4 @@ function M.resolve(config, context, callback, action)
   callback(creds)
 end
 
---- Diagnostics ------------------------------------------------------------
-
----Describe credential resolution for `:checkhealth` without side effects.
----@param config table
----@param context? { file_path?: string }
----@return table
-function M.describe(config, context)
-  local plan = M.plan(config, context)
-  return {
-    source = plan.source,
-    cwd = plan.cwd,
-    cfg_path = plan.cfg.cfg_path,
-    cfg_source = plan.cfg.cfg_source,
-    ignored = plan.cfg.ignored,
-    settings = plan.cfg.settings,
-  }
-end
-
 return M
