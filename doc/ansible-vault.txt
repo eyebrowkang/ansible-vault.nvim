@@ -140,10 +140,16 @@ A trailing comment stays on the encrypted header through Encrypt, Edit and
 Rekey, as in `key: !vault | # note`. Decrypt puts it after the value or the
 literal block indicator, as in `key: value # note` or `key: |2- # note`.
 
-Scalar presentation may change. Decrypt quotes ambiguous strings and escapes
-control characters and Unicode line breaks. Multiline values can come back
-as one double-quoted line, including when followed by a blank line or a
-deeply indented comment. Select the complete result to encrypt it again.
+Decrypt quotes ambiguous strings. Multiline values normally use a literal
+block, including values with Unicode text or tabs. Before a blank line,
+`|2-` preserves a value without a final newline and `|2` keeps one final
+newline on a nonempty value. Decrypt uses a double-quoted line when a
+block would change the value, for example with multiple final newlines
+before a blank line, or with control characters that need escaping.
+Select the complete result to encrypt it again.
+
+If the decrypted bytes are invalid UTF-8, |:VaultDecrypt| leaves the inline
+block encrypted. Convert the value to UTF-8 before using it as YAML.
 
 For hand-written ciphertext, use `!vault |` and indent every ciphertext
 line equally. The plugin can open a folded `!vault >` block or one whose

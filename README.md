@@ -148,7 +148,8 @@ leaves the buffer unchanged.
 
 Quoted keys, indentation, list items and value content are preserved, including
 meaningful whitespace and newlines. Use `key: ""` for an empty string.
-Decrypt may add quotes or write a multiline value as one double-quoted line.
+Decrypt normally keeps multiline values in a literal block, including before
+a blank line. It uses double quotes when a block would change the value.
 
 Trailing comments stay on the encrypted header through Encrypt, Edit and
 Rekey, as in `key: !vault | # note`. Decrypt puts the comment after the value
