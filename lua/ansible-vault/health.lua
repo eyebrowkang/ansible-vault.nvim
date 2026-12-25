@@ -140,13 +140,14 @@ function M.check()
   end
 
   -- Global options the plugin deliberately leaves alone.
-  local warnings = secure.global_warnings()
-  if #warnings == 0 then
+  local warnings, info = secure.global_warnings()
+  if info then
+    health.info(info)
+  elseif #warnings == 0 then
     health.ok("'shada' is empty and 'backup', 'writebackup', 'autowrite' and 'autowriteall' are off")
-  else
-    for _, warning in ipairs(warnings) do
-      health.warn(warning)
-    end
+  end
+  for _, warning in ipairs(warnings) do
+    health.warn(warning)
   end
 end
 

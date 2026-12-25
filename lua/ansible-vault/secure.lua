@@ -337,9 +337,10 @@ end
 
 ---Global options the plugin deliberately does not change, but which can still
 ---leak plaintext the user put somewhere we do not control.
----@return string[]
+---@return string[] warnings
+---@return string|nil info
 function M.global_warnings()
-  local warnings = {}
+  local warnings, info = {}, nil
 
   if vim.o.shada ~= "" then
     table.insert(
@@ -353,10 +354,12 @@ function M.global_warnings()
   end
 
   if vim.o.writebackup then
-    table.insert(
-      warnings,
-      "'writebackup' is enabled: writes outside this plugin can leave a temporary plaintext backup"
-    )
+    local message = "'writebackup' is enabled: writes outside this plugin can leave a temporary plaintext backup"
+    if vim.list_contains(vim.opt_global.backupcopy:get(), "yes") then
+      table.insert(warnings, message)
+    else
+      info = message
+    end
   end
 
   local autowrite = M.autowrite_option()
@@ -370,7 +373,7 @@ function M.global_warnings()
     )
   end
 
-  return warnings
+  return warnings, info
 end
 
 return M

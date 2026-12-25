@@ -157,10 +157,19 @@ io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
     yes(report:find("Checking directory: " .. shared, 1, true), report)
   end
 
-  for _, option in ipairs({ "autowrite", "autowriteall", "writebackup" }) do
+  for _, option in ipairs({ "autowrite", "autowriteall", "backup", "writebackup" }) do
     tests["checkhealth warns that '" .. option .. "' can save decrypted content"] = function()
-      local report = report_for("vim.cmd('set shada= nobackup backupcopy=auto " .. option .. "')")
+      local report = report_for("vim.cmd('set shada= nobackup nowritebackup backupcopy=yes " .. option .. "')")
       yes(report:find("WARNING '" .. option .. "' is enabled", 1, true), report)
+    end
+  end
+
+  tests["checkhealth explains temporary backups without warning for auto or no"] = function()
+    for _, mode in ipairs({ "auto", "no" }) do
+      local report = report_for("vim.cmd('set shada= nobackup writebackup backupcopy=" .. mode .. "')")
+      yes(report:find("'writebackup' is enabled", 1, true), report)
+      eq(report:find("WARNING 'writebackup'", 1, true), nil, report)
+      eq(report:find("are off", 1, true), nil, report)
     end
   end
 
