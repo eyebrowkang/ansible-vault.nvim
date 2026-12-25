@@ -55,13 +55,18 @@ return { "eyebrowkang/ansible-vault.nvim", lazy = false }
 
 没有配置凭据来源时，插件会提示输入密码。密码不会缓存。
 想在本次查看时只用手动输入的密码，可执行 `:VaultView --ask-vault-password`。
-使用已有密码文件时，把以下代码放在 Neovim 配置中，等插件加载后执行。
+用 lazy.nvim 时，要使用已有的密码文件，在插件的配置表里加上 `opts`。
 
 ```lua
-require("ansible-vault").setup({
-  password_files = "~/.ansible/vault-pass",
-})
+return {
+  "eyebrowkang/ansible-vault.nvim",
+  lazy = false,
+  opts = { password_files = "~/.ansible/vault-pass" },
+}
 ```
+
+lazy.nvim 会把 `opts` 传给 `setup()`。不用 lazy.nvim 时，用同样的选项调用
+`require("ansible-vault").setup({ … })`。
 
 插件也读取 Ansible 环境变量和 `ansible.cfg`。优先级见
 `:help ansible-vault-passwords`，多个身份的配置见
@@ -90,4 +95,4 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 
 0.x 阶段命令、配置和行为仍可能变化。从 1.0.0 起遵循[语义化版本约定](DESIGN.md#compatibility)。
 
-[MIT 许可](LICENSE)
+[报告安全漏洞](SECURITY.md) · [MIT 许可](LICENSE)

@@ -58,14 +58,19 @@ for selections and `:help ansible-vault-command-args` for flags.
 
 With no credential source the plugin prompts you. Passwords are never cached.
 To request a prompt for one read, use `:VaultView --ask-vault-password`.
-To use an existing password file, add this to your Neovim configuration
-after the plugin loads.
+To use an existing password file with lazy.nvim, add `opts` to the plugin's
+table.
 
 ```lua
-require("ansible-vault").setup({
-  password_files = "~/.ansible/vault-pass",
-})
+return {
+  "eyebrowkang/ansible-vault.nvim",
+  lazy = false,
+  opts = { password_files = "~/.ansible/vault-pass" },
+}
 ```
+
+lazy.nvim passes `opts` to `setup()`. Without lazy.nvim, call
+`require("ansible-vault").setup({ … })` with the same options.
 
 The plugin also reads Ansible environment variables and `ansible.cfg`.
 See `:help ansible-vault-passwords` for precedence and
@@ -98,4 +103,4 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 Commands, configuration and behaviour may change during 0.x. From 1.0.0
 the plugin follows [Semantic Versioning](DESIGN.md#compatibility).
 
-[MIT license](LICENSE)
+[Report a vulnerability](SECURITY.md) · [MIT license](LICENSE)

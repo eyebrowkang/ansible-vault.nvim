@@ -356,6 +356,15 @@ setup([opts]) ~
     Each call replaces your settings. Call with no arguments to reset.
     All four options default to nil.
 
+    With lazy.nvim put the options in `opts` instead. It passes them to
+    setup() when it loads the plugin. >lua
+        return {
+          "eyebrowkang/ansible-vault.nvim",
+          lazy = false,
+          opts = { password_files = "~/.ansible/vault-pass" },
+        }
+<
+
                                     *ansible-vault-config-ansible_vault_path*
 ansible_vault_path ~
     String. Executable path or name. By default look up `ansible-vault`
