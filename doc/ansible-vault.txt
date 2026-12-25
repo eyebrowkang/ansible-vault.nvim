@@ -4,486 +4,289 @@ Author: eyebrowkang
 License: MIT
 
 ==============================================================================
-TABLE OF CONTENTS                                   *ansible-vault-contents*
+CONTENTS                                             *ansible-vault-contents*
 
-1. Introduction ....................... |ansible-vault-intro|
-2. Requirements and installation ...... |ansible-vault-requirements|
-3. Commands ........................... |ansible-vault-commands|
-   Targets and ranges ................. |ansible-vault-scope|
-   Command arguments .................. |ansible-vault-command-args|
-   Keymaps ............................ |ansible-vault-keymaps|
-4. Configuration ...................... |ansible-vault-config|
-5. Credentials ........................ |ansible-vault-passwords|
-   Typed passwords .................... |ansible-vault-typed-passwords|
-   Password scripts ................... |ansible-vault-password-scripts|
-   Paths .............................. |ansible-vault-paths|
-   Ansible configuration discovery .... |ansible-vault-ansible-cfg|
-   Projects you do not trust .......... |ansible-vault-trust|
-   Vault ID labels .................... |ansible-vault-vault-id-label|
-6. Protection and limits .............. |ansible-vault-security|
-7. Health check and troubleshooting ... |ansible-vault-health|
-
-==============================================================================
-1. INTRODUCTION                                     *ansible-vault-intro*
-
-Encrypt, decrypt, view, edit and rekey whole Ansible Vault files or individual
-inline YAML `!vault` values. |:VaultCreate| creates encrypted files only.
-
-Choose the command by what you want to save:
-
-    Decrypt       :write saves PLAINTEXT from the current buffer.
-    Create/Edit   :write encrypts to the fixed target and ends that scratch.
-    Inline Edit   :write encrypts into the source BUFFER, not its file.
-    View          Read-only; all writes are refused.
-
-A successful Create/Edit write disposes its plaintext scratch. A normal
-`:write` shows the created ciphertext file, refreshed whole-file source, or
-inline source respectively; run |:VaultEdit| again for another plaintext edit.
-
-Quick start: open a vault file and run |:VaultEdit|. Enter the password if
-prompted, make changes in the separate buffer, then use `:write` to encrypt
-and save. Passwords are not cached: if you typed one to open the vault, type
-the same one to save. `:wq` and `:x` wait for the real result and close only
-after success. No password file or `setup()` call is required.
-
-For an intentional plaintext file, use |:VaultDecrypt| followed by `:write`.
-For protection boundaries, see |ansible-vault-security|.
+1. First edit .............................. |ansible-vault-intro|
+   Installation ............................ |ansible-vault-requirements|
+   Before using someone else's project ..... |ansible-vault-trust|
+2. Commands ................................ |ansible-vault-commands|
+   Targets and ranges ...................... |ansible-vault-scope|
+   Saving and returning to an edit ......... |ansible-vault-session-buffers|
+   Arguments ............................... |ansible-vault-command-args|
+   Completion .............................. |ansible-vault-completion|
+   Keymaps ................................. |ansible-vault-keymaps|
+3. Inline YAML ............................. |ansible-vault-yaml|
+4. Configuration ........................... |ansible-vault-config|
+5. Credentials ............................. |ansible-vault-passwords|
+   Typed passwords ......................... |ansible-vault-typed-passwords|
+   Encryption labels ....................... |ansible-vault-vault-id-label|
+   Re-encrypting an inline value ........... |ansible-vault-value-label|
+   Password scripts ........................ |ansible-vault-password-scripts|
+   Paths ................................... |ansible-vault-paths|
+   Project settings ........................ |ansible-vault-ansible-cfg|
+6. Protection and limits ................... |ansible-vault-security|
+7. Health check ............................ |ansible-vault-health|
+   Errors and recovery ..................... |ansible-vault-troubleshooting|
 
 ==============================================================================
-2. REQUIREMENTS AND INSTALLATION              *ansible-vault-requirements*
+1. FIRST EDIT                                            *ansible-vault-intro*
 
-                                            *ansible-vault-version-policy*
-- Neovim 0.12. Other versions are not guaranteed to work.
-- Ansible, with `ansible-vault` in PATH, or its executable path supplied via
-  |ansible-vault-config-ansible_vault_path|.
+Open an encrypted file in a trusted project. Run |:VaultEdit| and enter the
+password if asked. Edit the plaintext in the separate buffer. Use `:write`
+to encrypt and save. If you typed a password, type it again. A successful
+save returns you to the ciphertext. Run |:VaultEdit| again to make more
+changes.
 
-Ansible installation:
+For a single YAML `!vault` value, put the cursor inside its block and run
+the same command. Write twice, first in the split to update the value,
+then in the source buffer to save the YAML file.
+
+Use |:VaultView| to read without editing. Use |:VaultDecrypt| only if you
+want plaintext in the source buffer. A write there saves PLAINTEXT.
+Check |ansible-vault-security| before handling secrets.
+
+INSTALLATION                                      *ansible-vault-requirements*
+                                                *ansible-vault-version-policy*
+
+Use Neovim 0.12 or newer and install Ansible with `ansible-vault` on PATH.
+For another executable see |ansible-vault-config-ansible_vault_path|.
 https://docs.ansible.com/ansible/latest/installation_guide/intro_installation.html
 
-With lazy.nvim, add this plugin spec: >lua
-    { "eyebrowkang/ansible-vault.nvim" }
+If lazy.nvim imports `plugins`, add this file in your config directory
+as `lua/plugins/ansible-vault.lua`. >lua
+    return { "eyebrowkang/ansible-vault.nvim", lazy = false }
 <
-With packer.nvim: >lua
-    use { "eyebrowkang/ansible-vault.nvim" }
-<
-The six commands are available as soon as the plugin is loaded. Calling
-|ansible-vault.setup()| is optional. Check installation with: >vim
+Restart Neovim and run `:checkhealth ansible-vault`. Loading the plugin
+registers all six commands. |ansible-vault.setup()| is optional.
+
+                                              *ansible-vault-stability-policy*
+Commands, configuration and behaviour may change during 0.x. From 1.0.0
+the plugin follows Semantic Versioning as described in DESIGN.md under
+"Compatibility".
+
+PROJECTS YOU DO NOT TRUST                                *ansible-vault-trust*
+
+A project's `ansible.cfg` or `.ansible.cfg` can name an executable as a
+password source. Vault commands can run it with your permissions, without
+asking. The search includes parent directories of the target file, even
+when Neovim started elsewhere. Changing directory alone does not prevent
+this. See |ansible-vault-ansible-cfg|.
+
+Even with your own `--vault-password-file` or `--vault-id`, Decrypt, View
+and Rekey can run project scripts. Edit can try them if your password
+fails. Encrypt and Create can select a project identity by label when
+you have not supplied a source on the command line.
+
+Check unfamiliar projects before running a vault command.
+
+1. Run `:checkhealth ansible-vault` from the target file. Check the file
+   or directory shown, the executable, config path and credential sources.
+   This check and completion do not run password scripts.
+2. Inspect `vault_password_file` and `vault_identity_list` in the selected
+   config. Check your ANSIBLE_* variables, `setup()` paths and PATH too.
+3. To exclude the project config, first create a readable config you
+   control outside the project. It can be empty. Point $ANSIBLE_CONFIG
+   at that file in this Neovim process and verify the path again. >vim
+    :let $ANSIBLE_CONFIG = expand('~/empty-ansible.cfg')
     :checkhealth ansible-vault
 <
-                                           *ansible-vault-stability-policy*
-Before v1.0.0, commands, configuration and behaviour may change without
-compatibility or migration guarantees.
+   A missing or unreadable path allows discovery to continue. Use trusted
+   absolute paths for credentials and executables. Open a fresh edit after
+   changing settings. Existing edits keep their original choices.
+
+For a one-off read, `:VaultView --ask-vault-password` uses only the password
+you type. This flag still allows config discovery and other settings. On
+Rekey it controls only the OLD password. A new password script you name
+can still run. If you cannot verify the sources, skip the operation.
 
 ==============================================================================
-3. COMMANDS                                       *ansible-vault-commands*
+2. COMMANDS                                           *ansible-vault-commands*
 
-All six commands accept the credential arguments documented at
-|ansible-vault-command-args|. Create and Rekey accept a command bang (`!`).
+TARGETS AND RANGES                                       *ansible-vault-scope*
 
-                                                  *ansible-vault-scope*
-TARGETS AND RANGES
+Create takes one filename and no range. The other commands accept a range.
 
-- |:VaultCreate| takes one filename, does not accept a range, and creates
-  whole-file vaults only.
-- |:VaultEncrypt| without a range ALWAYS encrypts the entire buffer, even
-  after an inline decryption. Use `:.VaultEncrypt` for the current line.
-- Decrypt, View, Edit and Rekey choose their target in this order:
-    1. Explicit range: one complete inline `!vault` block.
-    2. Vault header on line 1: the whole buffer.
-    3. Otherwise: the inline `!vault` block under the cursor.
+- An explicit range means ONE inline value, even with `%`. Ranges use
+  whole lines. See |ansible-vault-yaml| for what to select.
+- Without a range, Encrypt always targets the WHOLE buffer, even after
+  decrypting one value.
+- Without a range, Decrypt, View, Edit and Rekey use the whole buffer if
+  line 1 is a vault header. Otherwise put the cursor on the `!vault` line
+  or anywhere in its ciphertext. A previous selection has no effect.
 
-Pass a visual selection explicitly, for example `:'<,'>VaultEncrypt`.
-A later normal-mode command does not reuse an earlier visual selection.
-See |ansible-vault-keymaps| for visual mappings.
+For [args] see |ansible-vault-command-args|. Only Create and Rekey take `!`.
+For a refused operation see |ansible-vault-troubleshooting|.
 
-An inline range must contain exactly one complete scalar or vault block.
-If you select part of a `!vault` block, the command reports its line range
-before asking for a password. Select those lines or place the cursor inside
-the block and omit the range for Decrypt, View, Edit or Rekey. Multiple values
-and neighbouring YAML entries are rejected without changing the buffer.
-If the value starts on the line below `key:`, start your selection there.
-An anchor after `key:` is fine. Remove any tag such as `!!str` there before
-encrypting the value.
-
-Ansible reads inline `!vault` values as strings. Encrypting unquoted `yes`,
-`012` or `null` stores the literal text. |:VaultDecrypt| writes `"yes"`, `"012"`
-or `"null"`. Encrypt the whole file to preserve YAML types.
-
-Use `key: ""` for an empty string. A bare `key:` has no value to encrypt.
-You can also clear a string in |:VaultEdit| and rekey the empty string with
-|:VaultRekey|.
-
-Keep document markers (`---` and `...`) on separate lines outside the range.
-Use ordinary `key: value` entries or `- value` list items. |:VaultEncrypt|
-rejects explicit keys (`? key` and `: value`) and values inside flow
-collections (`{...}` and `[...]`). Rewrite the collection in block style first.
-
-For multiline plaintext, use a literal `|` block and select the line with `|`
-and the entire block body. >yaml
-    service:
-      "private key": |-
-        first line
-        second line
-<
-Here, select `"private key"` and its two content lines. In a `|+` block, select
-the blank lines at the end too. If you start inside a value, even on a line
-that looks like `key: value`, |:VaultEncrypt| reports where the value begins
-and leaves the buffer unchanged.
-
-An indentation digit in `|2-` counts spaces from the parent key or list dash,
-even when the `|` is on its own line. A body of only blank lines without an
-indentation digit is rejected. Use a double-quoted value such as "\n\n" for
-two line breaks.
-
-Encryption keeps the original key, indentation, list prefix and value bytes,
-including spaces, newlines and escaped NUL bytes. Keys such as `-foo` and
-`"a # b"` are supported. Control characters in a key appear as escapes in
-the |:VaultEdit| buffer name. Saving keeps the key as written in the YAML.
-
-A trailing comment stays on the encrypted header through Encrypt, Edit and
-Rekey, as in `key: !vault | # note`. Decrypt puts it after the value or the
-literal block indicator, as in `key: value # note` or `key: |2- # note`.
-
-Decrypt quotes ambiguous strings. Multiline values normally use a literal
-block, including values with Unicode text or tabs. Before a blank line,
-`|2-` preserves a value without a final newline and `|2` keeps one final
-newline on a nonempty value. Decrypt uses a double-quoted line when a
-block would change the value, for example with multiple final newlines
-before a blank line, or with control characters that need escaping.
-Select the complete result to encrypt it again.
-
-If the decrypted bytes are invalid UTF-8, |:VaultDecrypt| leaves the inline
-block encrypted. Convert the value to UTF-8 before using it as YAML.
-
-For hand-written ciphertext, use `!vault |` and indent every ciphertext
-line equally. The plugin can open a folded `!vault >` block or one whose
-indentation digit disagrees with the body, even when Ansible cannot read
-it. Replace the indicator with `|` and keep the ciphertext indented.
-
-Keyless `!vault` blocks, including list items, support Decrypt, View, Edit
-and Rekey. Other YAML entries are left unchanged.
-
-                                                 *:VaultEncrypt*
-:[range]VaultEncrypt [args]
-    Without a range, replace the whole buffer with ciphertext. This does
-    not save the file; use `:write` afterwards.
-
-    Encryption runs in the background, with or without a range. From the
-    start of the command, also while it asks for a password, the buffer is
-    marked as modified and writes are refused, because they would save
-    plaintext. Write once you see the success message. If the command fails
-    or you cancel it, the plaintext can be written again.
-
-    With 'backup' on or 'patchmode' set, that write can keep the old file,
-    plaintext included; see |ansible-vault-backup|.
-
-    Without a range, the bytes of the file are encrypted, like `ansible-vault
-    encrypt` does, including a BOM and an encoding other than UTF-8. After
-    Decrypt, such bytes show as `<feff>` or `<e9>`, and a save keeps them. As
-    with `:write`, a few characters that cp932 can store in two ways may come
-    back as the other one.
-    UTF-16 and UTF-32 files, and text that does not fit the 'fileencoding',
-    are refused. To encrypt the file as UTF-8 instead, run
-    `:setlocal fileencoding=utf-8 nobomb` first.
-
-    With a range, replace one scalar with an inline `!vault` value, like
-    `ansible-vault encrypt_string`. For example, `password: secret`
-    becomes: >yaml
-        password: !vault |
-          $ANSIBLE_VAULT;1.1;AES256
-          3132333435...
-<
-    Save the source YAML yourself. Range encryption does not imply that the
-    rest of the buffer contains no secrets. See |ansible-vault-security|
-    for the effect of encryption on persistent undo.
-
-                                                 *:VaultDecrypt*
-:[range]VaultDecrypt [args]
-    Replace whole-file ciphertext or one inline `!vault` block with
-    plaintext in the current buffer. `:write` SAVES PLAINTEXT: no
-    re-encryption, second password prompt or extra confirmation. With
-    'autowrite' or 'autowriteall' on, Neovim can also save it without
-    `:write`; see |ansible-vault-autowrite|.
-
-    For inline decryption, other vault values remain encrypted. `:write`
-    saves the YAML as shown, including any decrypted values. To encrypt
-    only one value again, select its complete scalar and use
-    `[range]VaultEncrypt`. It gets the label it had; see
-    |ansible-vault-value-label|. Without a range, Encrypt encrypts the whole
-    YAML.
-
-    A file changed on disk after it was read into the buffer, whether before
-    or after the decryption, requires `:write!` to overwrite it. Review the
-    changes before forcing a save. If its content is still the same and only
-    its timestamps or permissions changed, `:write` works as usual. A
-    read-only file requires `:write!` as well, as it does without Decrypt.
-
-    When the plugin cannot tell whether the content changed, the first save
-    requires `:write!` as well. This happens if the buffer had unsaved changes
-    before the decryption, and one of these is true:
-    - The plugin was loaded after those changes were made.
-    - The file's timestamps changed, and it is over 1 MiB, is not UTF-8, or
-      had no vault in it when it was read or saved.
-    - An autocommand without |autocmd-nested|, for example one that saves
-      automatically, was the last to save or reload the file. The plugin is
-      not told about that, so it can also miss an outside change afterwards.
-
-    `:write`, `:write {file}`, `:saveas` and `:file` choose the file as they
-    do in any other buffer, also after `:cd`. `:write {file}` saves a
-    plaintext copy and leaves the buffer modified; a buffer without a name
-    takes that name instead. Partial writes and append writes are refused;
-    see |ansible-vault-write-restrictions|.
-
-    After decrypting a whole file, `:write` saves exactly the bytes that were
-    encrypted. After decrypting one value, the file keeps its 'fileencoding'
-    and 'bomb'. If the text cannot be saved in that encoding, or the file is
-    UTF-16 or UTF-32, `:write` is refused. To save it as UTF-8, run
-    `:setlocal fileencoding=utf-8 nobomb` first.
-
-    The current buffer stays protected after a plaintext save. The saved
-    plaintext file, opened fresh later, is an ordinary file. To put
-    ciphertext back on disk, use |:VaultEncrypt| then `:write`. To edit
-    without saving plaintext at all, use |:VaultEdit| instead.
-
-    `:edit!` discards unsaved changes and reloads what is on disk. After a
-    plaintext save, that is plaintext, not the original encrypted file.
-
-                                                 *:VaultCreate*
-:VaultCreate[!] {file} [args]
-    Open an empty protected buffer for a new encrypted file. This command
-    is file-only; it does not create inline values. The file is not created
-    until the first successful `:write`, which writes ciphertext to the fixed
-    target, disposes the scratch, and on a normal `:write` shows the new
-    ciphertext file.
-
-    An existing file requires `:VaultCreate!`; it is not overwritten before
-    saving. A path already open in another buffer is refused even with `!`;
-    a buffer closed with `:bdelete` does not count.
-    The target directory must already exist. For symbolic links, see
-    |ansible-vault-permissions|.
-
-    A leading `%` in {file} stands for the current file name and accepts
-    modifiers in the same order as |:edit|. Use `:p` once at most, then
-    any number of `:.` or `:~`, then any number of `:h`, then at most one
-    `:t`, then any number of `:e` or `:r`. The remaining suffix is literal.
-    For example, `%:r:test.yml` appends `:test.yml` to the file stem.
-    Use `:VaultCreate %:h/new.yml` to create a file in the same directory.
-    For a name starting with a literal `%`, use `./%name.yml`.
-    `#`, `#3` and `<cfile>` accept the same modifiers as whole arguments
-    only. For other paths see |ansible-vault-paths|.
-
-    `:write {other-file}` and `:saveas` cannot redirect this buffer's output.
-    `:wq` and `:x` wait for encryption and saving; failure leaves the buffer
-    open with your changes for retry. Credentials are obtained for each
-    attempted write, using the arguments and settings the buffer was opened
-    with. To change them, run `:VaultCreate [args] {file}` again: it returns
-    to the unsaved buffer and keeps its text, but uses the new arguments and
-    the current settings.
-
-    If the settings do not decide which label to encrypt with, or name one
-    that has no password source, the command fails before opening a buffer.
-    See |ansible-vault-vault-id-label|.
-
-                                                 *:VaultView*
+                                                               *:VaultView*
 :[range]VaultView [args]
-    Show decrypted whole-file content or one inline value in a protected,
-    read-only floating window. The source buffer is unchanged. No plaintext
-    editing file is created. A final newline adds no extra blank line.
-    Press `q` or `<Esc>`, or use `:q` or `:close` to close the view.
-    The view does not block `:qa`.
+    Show decrypted text in a read-only floating window. The source stays
+    unchanged. Close with `q`, <Esc>, `:q` or `:close`. A final newline
+    adds no extra blank line. The view does not block `:qa`.
 
-    ALL writes are refused, including `:write`, `:write {path}`, `:saveas`
-    and `:%write {path}`. Unlike Edit/Create, View has no encrypted save
-    operation either. Use |:VaultDecrypt| if you want plaintext on disk.
-
-                                                 *:VaultEdit*
+                                                               *:VaultEdit*
 :[range]VaultEdit [args]
-    Open decrypted content in a separate protected editing buffer. Opening
-    it and each attempted write obtain credentials separately; interactive
-    passwords are not cached, so both can prompt. A successful write ends
-    this protected editing session; run |:VaultEdit| again for another
-    plaintext edit.
+    Edit in a separate protected buffer. By default, a save checks the
+    password against the original ciphertext and keeps the vault's label.
+    To select an encryption identity explicitly, open the edit with
+    `--encrypt-vault-id {label}`. See |ansible-vault-vault-id-label|.
 
-    Saving keeps the password and label the vault already has. It uses the
-    credential that opened the vault, and writes nothing if that credential
-    no longer opens the original. `encrypt_vault_id` in `setup()` and
-    Ansible's default encryption identity have no effect here. To save with
-    another identity, open the vault with `--encrypt-vault-id {label}`; this
-    fails at once if the label has no password source.
+    Whole file   Start from a file with no unsaved changes. `:write` saves
+                 ciphertext to the original file and refreshes the source.
+                 A read-only source requires `:write!` to overwrite it.
+    Inline       `:write` in the split puts ciphertext back into the source
+                 buffer and closes the split. Save the source separately.
+                 You can edit several values at once, change other parts of
+                 the source and save it while a value is open.
 
-    The editing buffer is named `ansible-vault://{file}` and is not listed,
-    so it does not appear beside that file under the same name. See
-    |ansible-vault-session-buffers| for getting back to an unsaved one.
+    For nested edits, save the inner value first. Saving the outer edit
+    closes the buffer the value came from. For recovery see
+    |ansible-vault-edit-conflicts|.
 
-    Whole file:
-        Requires an encrypted, file-backed buffer with no unsaved changes.
-        If the file changed on disk after it was read, Edit does not open:
-        reload it with `:edit` first. A change while Edit is opening cancels
-        it.
+                                                             *:VaultCreate*
+:VaultCreate[!] {file} [args]
+    Open an empty protected buffer. `:write` creates the encrypted file
+    and opens it. The parent directory must exist. Use `:VaultCreate!`
+    to allow replacement of an existing file at save time. Even with `!`,
+    the path must be free. Close an existing buffer with `:bdelete`.
 
-        `:write` encrypts and saves to the original file, disposes the
-        editing buffer, and returns to the refreshed ciphertext source. It
-        is refused, also with `!`, while the text of the source buffer is not
-        what Edit opened, or if that buffer was renamed or wiped. See
-        |ansible-vault-troubleshooting|. If the file is read-only, or
-        'readonly' is set in the source buffer, saving requires `:write!`.
+    Use `:VaultCreate %:h/new.yml` to create a vault beside the current
+    file. See |ansible-vault-paths| for filename expansion.
 
-    Inline value:
-        The value opens in a split. `:write` encrypts it back into the
-        source BUFFER only, disposes the editing buffer, closes that split
-        and returns to the source. Use a second normal `:write` there to
-        save the YAML file. Unsaved source changes already present when
-        Edit opened are kept. Keyless blocks and list items are supported.
+                                              *ansible-vault-session-buffers*
+SAVING AND RETURNING TO CREATE OR EDIT
 
-        `:wqa` and `:xa` are refused while the value has unsaved changes,
-        because Neovim would quit before the source file is saved. Use
-        `:write` in the editing buffer first, then `:wqa`.
+Use `:write` without a filename. A successful save ends the edit and
+disposes of its plaintext buffer. `:wq` and `:x` wait for any write to
+finish. A failed or cancelled save leaves your changes available for retry.
+CTRL-C can cancel a pending write.
 
-        You can save the source and change other parts of it while the value
-        is open. Several values can be open at once.
+While an inline edit has unsaved changes, `:wqa` and `:xa` are refused.
+Use `:write` in the split first, then `:wqa`. For an unnamed source use
+`:write {file}` there.
 
-        Write-back is refused if the ciphertext of the value itself was
-        changed, deleted or replaced. `:edit!` in the source and formatters
-        that replace the whole buffer do that even if the text stays the
-        same. Closing the source buffer also blocks write-back.
-        `:write!` cannot override these conflicts. Recovery steps are at
-        |ansible-vault-troubleshooting|.
+The buffer is unlisted. Closing its last window without unsaved changes
+discards it. To find a modified buffer, use `:ls!` and `:buffer {number}`
+or return with CTRL-^. Look for `ansible-vault://{file}`. Inline names add
+`#{key}` or `#value` and may have a number to distinguish duplicates.
 
-        If another program changed the source FILE while the value was open,
-        only `:write!` writes back; this still does not write the source
-        file. When you then save the source buffer, Neovim makes its ordinary
-        check: it asks before it overwrites a file whose modification time
-        changed.
+You can also run the command again on the same target. Edit resumes with
+its original arguments and settings. Create keeps your text but takes the
+new command's arguments and current settings.
 
-    The target is fixed. `:write {other-file}` and `:saveas` cannot redirect
-    the output. `:wq` and `:x` wait for saving to finish; CTRL-C cancels it.
-    Failed and cancelled saves keep the buffer open and retain unsaved edits.
+                                                            *:VaultEncrypt*
+:[range]VaultEncrypt [args]
+    Replace the buffer or one YAML scalar with ciphertext. Encryption
+    runs in the background. Wait for "Buffer encrypted successfully" or
+    "Value encrypted successfully", then use `:write`. In an ordinary file
+    the buffer is marked modified and writes are blocked throughout,
+    including during prompts.
+    After cancellation or failure a write can save plaintext again.
+    Whole-buffer encryption restores ordinary writes. Range encryption
+    keeps the existing write behaviour, including after Decrypt.
 
-    Decrypting an inline value inside a whole-file Edit buffer does not
-    change its save behaviour: `:write` still encrypts the whole file.
+    Check |ansible-vault-backup| before saving an encrypted file over
+    plaintext. For undo and encodings see |ansible-vault-undo| and
+    |ansible-vault-encoding|.
 
-    An inline value can also be edited inside a whole-file Edit buffer. Save
-    the value first, then the whole file: saving the file closes the buffer
-    that the value has to go back into. If that already happened, run
-    |:VaultEdit| on the file, then on the value; this returns to your edit.
+                                                            *:VaultDecrypt*
+:[range]VaultDecrypt [args]
+    Replace ciphertext in place. `:write` saves the buffer as shown,
+    including decrypted values, without asking for a password again.
+    Watch for |ansible-vault-autowrite| and |ansible-vault-permissions|.
+    Inside Create or Edit, decrypting a value leaves its enclosing
+    buffer's encrypted save in effect.
 
-                                                 *:VaultRekey*
+    In a named file `:write {other-file}` makes a plaintext copy without
+    marking the original saved. An unnamed buffer takes the filename.
+    Use `:saveas` to switch files, or `:file` to rename the buffer.
+    `:edit!` discards changes and reloads the file currently on disk,
+    which may already be plaintext.
+
+    To restore ciphertext, run |:VaultEncrypt| and save. For just one
+    value select its complete scalar again. See |ansible-vault-value-label|.
+
+                                                              *:VaultRekey*
 :[range]VaultRekey[!] [args]
-    Rotate the password using exactly one new-credential argument:
-    `--new-vault-password-file {path}` or `--new-vault-id {label@source}`.
-    To type the new password, use `--new-vault-id {label}@prompt`. It is asked
-    for twice, after the old password if that one is typed too, and each
-    question says whether it means the current or the new password.
-    Cancelling any of them changes nothing.
-    Old credentials come from the normal sources or command overrides. If
-    those cannot open the vault, the project's own credentials are tried,
-    except with `--ask-vault-password`.
+    Change the password. Supply exactly one new credential with
+    `--new-vault-password-file` or `--new-vault-id`. This example asks
+    for a new password and sets the label to prod. >vim
+        :VaultRekey --new-vault-id prod@prompt
+<
+    Whole file   Start with no unsaved changes. Reload with `:edit` first
+                 if the file may have changed. Rekey reads and replaces
+                 the file on disk immediately, then refreshes the buffer.
+                 Use `:VaultRekey!` to overwrite a read-only file.
+    Inline       Rekey replaces only the selected ciphertext in the source
+                 buffer. Plaintext never appears there. Save the YAML
+                 yourself. The bang does not save the source file.
 
-    Whole file:
-        Requires an encrypted, file-backed buffer with no unsaved changes.
-        Accepts extra empty lines at the end of the file. Saves new
-        ciphertext directly to the original file and updates the buffer.
-        A failure or intervening file change leaves the original file
-        untouched. A read-only file, or a buffer with 'readonly' set,
-        requires `:VaultRekey!`.
+    See |ansible-vault-vault-id-label| for the new label and
+    |ansible-vault-file-changes| for changes on disk.
 
-    Inline value:
-        Replaces only that ciphertext block in the source buffer; save
-        the source YAML yourself. Intermediate plaintext is not inserted
-        into the source buffer. Keyless blocks and list items work too.
+COMMAND ARGUMENTS                                 *ansible-vault-command-args*
 
-    A new password file preserves the existing 1.2 label by default.
-    `--new-vault-id` can choose a new label. `--encrypt-vault-id` is NOT
-    accepted by Rekey. See |ansible-vault-vault-id-label|.
-
-                                                *ansible-vault-command-args*
-COMMAND ARGUMENTS
-
-Six argument types are supported. Use a space between a flag and its value.
+Separate each flag from its value with a space. Choose at most one of
+these three forms on any command. Only the first two can be repeated.
+Only Create takes a positional argument. Flags and paths are visible
+in command history. Never put the password itself on the command line.
 
     --vault-password-file {path}
-        All commands. Password file or executable password script.
-        Repeatable; replaces the plugin's configured credential selection.
-
-    --vault-id {label@source}
-        All commands. Vault identity; repeatable. Replaces the plugin's
-        configured credential selection. The source is a password file, an
-        executable password script, or `prompt` to be asked. `label@` can be
-        left out; the source then belongs to Ansible's default identity.
-        Cannot be combined with --vault-password-file; to use several
-        sources, repeat --vault-id.
-
+        Read a password file or run an executable password script.
+    --vault-id [label@]{source}
+        Use a file, executable script, `prompt` or `prompt_ask_vault_pass`.
+        Omit `label@` for Ansible's default identity. To mix labelled and
+        unlabelled sources, repeat this flag.
     --ask-vault-password
-        All commands. Request interactive input for this operation, and use
-        only the typed password: if it is wrong, the operation fails even
-        when the project has a password that works. Cannot be combined with
-        --vault-password-file or --vault-id. On Rekey this requests the
-        OLD password; a new-credential argument is still required.
+        Prompt without falling back to stored passwords. On Rekey this
+        applies to the current password only.
+
+These replace the credential selection in `setup()` for one operation.
+Ansible settings can still apply. See |ansible-vault-passwords|.
+
+Encryption identity for Encrypt, Create and Edit ~
 
     --encrypt-vault-id {label}
-        Encrypt, Create and Edit only. Select the identity for encryption;
-        see |ansible-vault-vault-id-label|.
-        Not accepted by Decrypt, View or Rekey.
+        Choose the identity to encrypt with.
+
+New credential for Rekey (exactly one required) ~
 
     --new-vault-password-file {path}
-        Rekey only. New password file; cannot be combined with
-        --new-vault-id.
+        Use a new password file or script.
+    --new-vault-id [label@]{source}
+        Use a new identity. The source forms are the same as for --vault-id.
 
-    --new-vault-id {label@source}
-        Rekey only. New identity, with the same sources as --vault-id. Without
-        `label@` it gets Ansible's default label, not the vault's own. Cannot
-        be combined with --new-vault-password-file.
+Use matching quotes or backslash escapes for spaces and literal quotes.
+Use `./-name` for a filename starting with a dash. In a vault ID,
+`dev@./prompt` names a file and `dev@prompt` requests input.
 
-Only --vault-password-file and --vault-id may be repeated. Each builds a list
-for this operation and replaces the corresponding setup list. Command
-overrides do not change `setup()`. See |ansible-vault-passwords| for Ansible
-settings and the prompting exception.
-
-Prompting and new rekey credentials are command arguments, not `setup()` keys.
-Unknown or unsupported flags, missing or empty values, unmatched quotes and
-stray arguments are errors. Create takes exactly one filename. The other
-commands take none.
-
-Use matching quotes or backslash escapes for spaces and literal quotes. For
-example, `bob\'s.yml` and `"bob's.yml"` name the same file. >vim
-    :VaultView --vault-password-file '/path with spaces/pass'
-    :VaultEdit --vault-password-file /path\ with\ spaces/pass
-    :VaultEncrypt --vault-id dev@~/.dev-pass --encrypt-vault-id dev
+Run each example separately on the appropriate file. >vim
+    :VaultView --vault-password-file '~/path with spaces/pass'
+    :VaultEdit --vault-password-file ~/path\ with\ spaces/pass
+    :VaultEncrypt --vault-id dev@~/.ansible/dev-pass --encrypt-vault-id dev
     :VaultDecrypt --ask-vault-password
     :VaultCreate 'group_vars/prod/private vault.yml'
-    :VaultRekey --new-vault-id prod@~/.ansible/new-pass
+    :VaultRekey --new-vault-password-file ~/.ansible/new-pass
 <
-                                             *ansible-vault-completion*
-Completion follows the argument in front of the cursor:
+COMPLETION                                          *ansible-vault-completion*
 
-    flag position       the flags this command accepts, minus the ones
-                        already given and the ones those rule out
-    --vault-password-file, --new-vault-password-file
-                        file names
-    --vault-id, --new-vault-id
-                        a known label with `@` attached; after the `@`,
-                        a file name or a prompt source
-    --encrypt-vault-id  a known label
-    Create's filename   file names, until the one it takes has been given
+Press <Tab> at the end of an argument or just before its closing quote.
+Following arguments stay in place. Move to the end of a partly typed
+filename before completing it.
 
-Completion offers the label of the selected inline block, the block under the
-cursor or the whole vault first. Next come the labels in `vault_ids` and
-`encrypt_vault_id`, then Ansible's `vault_identity_list` and
-`vault_encrypt_identity`. You can also type a new label.
+- Flags depend on the command and preceding arguments. A flag that takes
+  a value completes that value next.
+- Create's filename and password files complete by literal path prefix.
+  A leading `~`, `$VAR` or `%:h/` in a Create path is kept.
+- Vault IDs complete labels followed by `@`, then filenames or prompt
+  sources. `--encrypt-vault-id` completes just the label.
+- Suggestions include the current vault or inline block, remembered
+  whole-file label, `setup()` and Ansible settings. You can type a new
+  label even if it is absent from the suggestions.
 
-File names are matched by prefix without expanding wildcards. Completion
-keeps a leading `~`, `$VAR` or Create's `%:h/` and handles quoted or escaped
-spaces. Press <Tab> at the end of the argument or just before its closing
-quote. Following arguments stay unchanged. If part of the file name is
-still to the right of the cursor, move to the end of the name and try
-again.
-Use `./-name` for a file starting with a dash. In a vault ID,
-`dev@./prompt` names a file and `dev@prompt` asks for a password.
+KEYMAPS                                                *ansible-vault-keymaps*
 
-                                                *ansible-vault-keymaps*
-KEYMAPS
-
-The plugin sets no mappings. Examples: >lua
+No global mappings are installed. In Visual mode use `:` to pass the range.
+These Create and Rekey mappings leave space for the required argument. >lua
     vim.keymap.set("n", "<leader>vc", ":VaultCreate ")
     vim.keymap.set("n", "<leader>ve", "<cmd>VaultEncrypt<cr>")
     vim.keymap.set("n", "<leader>vd", "<cmd>VaultDecrypt<cr>")
@@ -491,66 +294,80 @@ The plugin sets no mappings. Examples: >lua
     vim.keymap.set("n", "<leader>vE", "<cmd>VaultEdit<cr>")
     vim.keymap.set("n", "<leader>vr", ":VaultRekey ")
 
-    vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", {silent=true})
-    vim.keymap.set("x", "<leader>vd", ":VaultDecrypt<cr>", {silent=true})
-    vim.keymap.set("x", "<leader>vv", ":VaultView<cr>", {silent=true})
-    vim.keymap.set("x", "<leader>vE", ":VaultEdit<cr>", {silent=true})
+    vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
+    vim.keymap.set("x", "<leader>vd", ":VaultDecrypt<cr>", { silent = true })
+    vim.keymap.set("x", "<leader>vv", ":VaultView<cr>", { silent = true })
+    vim.keymap.set("x", "<leader>vE", ":VaultEdit<cr>", { silent = true })
     vim.keymap.set("x", "<leader>vr", ":VaultRekey ")
 <
-Use `:` rather than `<cmd>` in visual mappings so the range is passed.
-Create and Rekey mappings leave the command line open for a filename or new
-credential. Normal-mode Encrypt always means the whole buffer; the other
-range-capable commands follow |ansible-vault-scope|.
+==============================================================================
+3. INLINE YAML                                            *ansible-vault-yaml*
+
+Use `:.VaultEncrypt` on a line such as `password: secret`. For several
+lines select one complete scalar and run `:'<,'>VaultEncrypt`. Select only
+the last three lines of this example. >yaml
+    service:
+      "private key": |-
+        first line
+        second line
+<
+- Include the key or list dash on the scalar's line. If the value starts
+  below `key:`, start there. An anchor after `key:` can stay. Remove tags
+  such as `!!str` from the parent before encrypting.
+- Use a literal `|` block for multiline text. Include the indicator and
+  the entire body, including final blank lines for `|+`. A digit in `|2-`
+  counts spaces from the parent key or list dash, even for a separate
+  indicator line. For a body of blank lines only, specify the indentation
+  or use double quotes, for example `"\n\n"`.
+- Keep document markers (`---` and `...`) on separate lines outside the
+  range. Rewrite flow collections (`{...}` and `[...]`) and explicit keys
+  (`? key` and `: value`) as ordinary block entries first.
+- Inline values are strings. Use `key: ""` for an empty string. A bare
+  `key:` has no scalar to encrypt. Unquoted `yes`, `012` and `null` encrypt
+  as literal text and decrypt with quotes. Encrypt the whole file to
+  preserve YAML types.
+
+Encrypt keeps the key spelling, indentation, list prefix and value bytes,
+including significant spaces, line breaks and escaped NUL bytes. A trailing
+comment stays on the `!vault |` line through Edit and Rekey. Decrypt puts
+it after the value or the literal block indicator.
+
+Decrypt quotes ambiguous strings. Multiline text normally becomes a
+literal block. Before a blank line, `|2-` keeps no final newline and `|2`
+keeps one on nonempty text. When a block would change the value, Decrypt
+uses double quotes, including for multiple final newlines before a blank
+line or control characters that need escaping.
+
+Decrypt, View, Edit and Rekey also work with keyless blocks and list items.
+For hand-written vaults use `!vault |` and indent all ciphertext lines
+equally. The plugin can open folded `!vault >` blocks or ones with a wrong
+indentation digit that Ansible cannot read. Change the indicator to `|`.
+
+For selection errors see |ansible-vault-selection|.
 
 ==============================================================================
-4. CONFIGURATION                                 *ansible-vault-config*
-
-                                     *ansible-vault.setup()*
-setup(opts) ~
-    Optional. The six commands work without it. Calling `setup()` again
-    replaces configuration. Create and Edit buffers that are already open
-    keep the settings they were opened with, also when they are saved. That
-    includes what `ansible.cfg` and the ANSIBLE_* variables said then.
-    Running |:VaultCreate| again for an unsaved buffer applies the new ones.
-    All four settings default to nil: >lua
-
-    require("ansible-vault").setup({
-      ansible_vault_path = nil,
-      password_files = nil,
-      vault_ids = nil,
-      encrypt_vault_id = nil,
-    })
-<
-    An argument that is not a table is an error and changes nothing.
-    Unknown keys and wrong value types are errors and leave the current
-    configuration unchanged. So are empty strings in `password_files` and
-    `vault_ids`, and lists of them that are not numbered 1, 2, 3 and so on.
+4. CONFIGURATION                                       *ansible-vault-config*
+                                                       *ansible-vault.setup()*
+setup([opts]) ~
+    Each call replaces your settings. Call with no arguments to reset.
+    All four options default to nil.
 
                                     *ansible-vault-config-ansible_vault_path*
 ansible_vault_path ~
-    String: path to the `ansible-vault` executable. nil uses PATH. For
-    Conda or another environment, use `<env>/bin/ansible-vault`. A name
-    without `/` is looked up on PATH; see |ansible-vault-paths| for others.
+    String. Executable path or name. By default look up `ansible-vault`
+    on PATH. Names without a slash also use PATH.
 
-                                         *ansible-vault-config-password_files*
+                                        *ansible-vault-config-password_files*
 password_files ~
-    String or list of strings: password files or executable password
-    scripts. Takes precedence over `vault_ids` when both are configured.
-    See |ansible-vault-paths| for how paths are read. Example: >lua
+    String or list of strings. Password files or executable scripts. >lua
         require("ansible-vault").setup({
           password_files = "~/.ansible/vault-pass",
         })
 <
-                                              *ansible-vault-config-vault_ids*
+                                             *ansible-vault-config-vault_ids*
 vault_ids ~
-    String or list of strings: vault identities such as
-    `"prod@~/.ansible/prod-pass"`. Source paths follow |ansible-vault-paths|.
-    An identity whose source is `prompt` or `prompt_ask_vault_pass` is asked
-    for in Neovim, separately for each identity; the password is never
-    cached. This also applies to such an identity inherited from
-    `vault_identity_list` in your Ansible configuration. Encryption asks only
-    for the identity it encrypts with. See |ansible-vault-typed-passwords|.
-    Example with multiple identities: >lua
+    String or list of strings. Use the same identities as `--vault-id`.
+    This example selects prod for encryption. >lua
         require("ansible-vault").setup({
           vault_ids = {
             "dev@~/.ansible/dev-pass",
@@ -561,460 +378,249 @@ vault_ids ~
 <
                                       *ansible-vault-config-encrypt_vault_id*
 encrypt_vault_id ~
-    String: identity label for Encrypt and Create, and for Rekey with
-    `--new-vault-password-file`. Use it to choose among multiple labels.
-    |:VaultEdit| ignores it and keeps the vault's own label. For the choice
-    made with nil, see |ansible-vault-vault-id-label|.
+    String. Encryption label for Encrypt, Create and Rekey with a new
+    password file. Edit ignores it. For the default selection see
+    |ansible-vault-vault-id-label|.
+
+Pass a table or omit it. Unknown keys, wrong types and empty strings in
+`password_files` or `vault_ids` are errors. List indices must start at 1
+and have no gaps. Invalid options leave the previous configuration in
+effect. See |ansible-vault-paths| for relative paths.
+
+Open Create and Edit buffers keep the executable, credential paths and
+Ansible credential settings resolved on opening. Changing directory or
+calling `setup()` again does not update them. To resume an edit or change
+Create settings see |ansible-vault-session-buffers|.
 
 ==============================================================================
-5. CREDENTIALS                                  *ansible-vault-passwords*
+5. CREDENTIALS                                      *ansible-vault-passwords*
 
-Use interactive input, existing files/IDs in `setup()`, or your existing
-Ansible configuration. Passwords are obtained for each operation and are not
-cached. Opening an Edit session and each attempted Edit/Create write can prompt
-separately; a successful Create/Edit write ends that session. A write after
-Decrypt saves plaintext and needs no password.
+Opening a vault ~
+    The first applicable source takes priority, including for the
+    current password on Rekey.
 
-Normal credential selection, highest priority first:
+    1. `--ask-vault-password`. Use only the typed password.
+    2. Ansible's `ask_vault_pass` if true. Prompt even with file or ID
+       arguments. To turn this off set ANSIBLE_ASK_VAULT_PASS to false.
+    3. `--vault-password-file` or `--vault-id` arguments.
+    4. `password_files` in `setup()`.
+    5. `vault_ids` in `setup()`.
+    6. Project sources (`vault_identity_list` then `vault_password_file`).
+    7. Prompt if no source is configured.
 
-1. Per-command credential arguments          |ansible-vault-command-args|
-2. setup(): password_files           |ansible-vault-config-password_files|
-3. setup(): vault_ids                     |ansible-vault-config-vault_ids|
-4. Ansible environment/configuration; environment variables override the
-   corresponding config settings             |ansible-vault-ansible-cfg|
-5. Interactive input when no credential source is available
+    Decrypt, View and Rekey also load project sources after steps 2–5.
+    Edit tries them after steps 3–5 and stops loading sources on the first
+    successful decryption. A failed source can produce a warning even if
+    another one works. Ansible can prefer a matching label or require one
+    with strict ID matching. See |ansible-vault-trust| before using scripts.
 
-PROMPTING EXCEPTION
+    For a write, only the chosen credential can encrypt the result. If
+    it fails, nothing is written. See |ansible-vault-vault-id-label|.
 
-`--ask-vault-password` requests interactive input. An effective
-`ask_vault_pass = true` also selects interactive input ahead of password
-files and vault IDs, INCLUDING command-line credentials. The environment
-variable `ANSIBLE_ASK_VAULT_PASS` overrides that config setting: a true
-value requests input; false or an empty value disables the config's request.
-With this setting, encryption still does not ask when an identity has the
-chosen label; see |ansible-vault-vault-id-label|.
+TYPED PASSWORDS                               *ansible-vault-typed-passwords*
 
-                                         *ansible-vault-typed-passwords*
-TYPED PASSWORDS
+The plugin does not cache passwords. Surrounding whitespace is stripped.
+An empty answer cancels the operation. Both `prompt` and
+`prompt_ask_vault_pass` request input in Neovim.
 
-Spaces and other whitespace before and after a typed password are ignored, as
-at Ansible's own prompt. If nothing is left, the operation is cancelled.
+- Opening a vault asks once per distinct prompting identity. You may be
+  asked for several passwords before Edit tries the first one.
+- On a normal Edit save, re-enter the password that opened the vault.
+  A wrong answer leaves the edit open for retry.
+- Encrypt and Create ask twice for a new password, only for the selected
+  identity. Create asks on save. Edit with `--encrypt-vault-id` asks twice
+  for a different labelled prompt identity. A plain interactive password
+  must still open the original vault.
+- Rekey asks for current passwords first, then the new one twice if its
+  source is a prompt. The questions say "Current" or "New".
+- Saving after Encrypt or Decrypt in an ordinary file needs no password.
 
-Encrypt asks for a typed password twice, and so does every save of a Create
-buffer. If the two do not match, nothing is encrypted; try again.
+VAULT ID LABELS                               *ansible-vault-vault-id-label*
 
-Opening a vault asks once for each identity that prompts. If a typed password
-opened it for Edit, each save asks once more, only for that password. The save
-first checks that it opens the original vault. If it does not, nothing is
-written and your changes stay in the buffer, so you can save again. When
-`--encrypt-vault-id` selects a different identity that prompts, the save asks
-for its new password twice instead, without that check.
+A format 1.2 header ends with a label, as in `$ANSIBLE_VAULT;1.2;AES256;prod`.
+Format 1.1 has none. Use ASCII labels without `@`, commas, semicolons or
+control characters. Do not start with a hyphen. Non-ASCII identities can
+be used for reading. See |ansible-vault-label-errors| for recovery.
 
-READING AND WRITING
+Encrypt and Create ~
+    The plugin tries the following labels in order. Create has no
+    remembered label, even when replacing a file.
 
-Command credentials replace the plugin's setup selection, not your Ansible
-configuration. For decryption, and for the old password of a rekey, the
-selected credentials are tried first and the project's own identities can
-still open the vault. A source that cannot be read is then skipped with a
-warning that names it. `--ask-vault-password` never falls back like this. A
-prompt that `ask_vault_pass` requests does, except in Edit.
+    1. `--encrypt-vault-id`
+    2. `encrypt_vault_id` in `setup()`
+    3. The remembered label after Decrypt (value first, then file)
+    4. `vault_encrypt_identity` from Ansible
 
-Encryption uses only the credential selected by its label, see
-|ansible-vault-vault-id-label|; a rekey uses only the new one, and a
-save from Edit the one that opened the vault. If that source cannot be read,
-the operation stops, names it, and writes nothing.
+    For each label, look for the first matching source. A file or ID on
+    the command line limits the search to those sources. Otherwise search
+    `password_files`, `vault_ids`, then project sources. Password files
+    count under the default identity (`vault_identity`, normally `default`).
+    A matching source wins even with `ask_vault_pass` enabled.
+    `--ask-vault-password` skips this search and always uses typed input.
 
-                                        *ansible-vault-password-scripts*
-PASSWORD SCRIPTS
+    When no source matches ~
 
-An executable password file is run, and its output is the password. It runs in
-the directory of the discovered `ansible.cfg` or, without one, in the
-directory of the edited file. $ANSIBLE_CONFIG names the discovered file.
+    - A prompt requested by an ask setting or the absence of credentials
+      can supply the password. For steps 1–3 a plugin or command password
+      file can also take the label.
+    - An explicit label (steps 1–2) must be usable. Otherwise Encrypt
+      fails and Create refuses to open.
+    - Skip an unavailable remembered label if you supplied vault IDs or
+      Ansible names an encryption label. Otherwise it is an error.
+    - An unavailable Ansible encryption label is an error unless you
+      supplied command sources. With those it only selects a match.
 
-A script runs at most once in each operation, or twice in a Rekey that names
-it for both passwords. Decrypt, View and Rekey run the scripts of all
-identities that might open the vault. Edit stops at the first that opens it,
-and encryption runs only what it needs.
+    With no label selected, use the default identity for a prompt or the
+    first password file. Otherwise use the single label in your vault IDs,
+    or in the project if you supplied none. For several distinct labels,
+    choose explicitly. Check the Encrypt message for a changed label.
 
-A script whose name ends in `-client`, with or without an extension, is given
-`--vault-id {label}`, as in Ansible. For a script from `password_files` or
-`--vault-password-file` that is the label the vault has or will get, not
-Ansible's default label. If the script needs a fixed label, name it with a
-vault ID, for example `default@~/bin/pass-client`.
+Edit ~
+    Keep the source that opened the vault and its original header label,
+    even if the defaults change. Only an explicit `--encrypt-vault-id`
+    selects a save identity using the rules above. This can change the
+    password. To rotate credentials directly, use |:VaultRekey|.
 
-Standard input is empty, so a script cannot ask you anything. It does not see
-passwords you type for other identities. See also |ansible-vault-trust|.
+Rekey ~
+    `--new-vault-id` uses its own label or the default identity if omitted.
+    `--new-vault-password-file` uses `encrypt_vault_id` from `setup()`,
+    then the original label, then the default identity. A literal
+    `default` here also selects the default identity. Rekey does not take
+    `--encrypt-vault-id`.
 
-What a script writes to standard error is not shown. If a password cannot be
-loaded, run the script in a terminal to see why.
+Encrypted password files ~
+    For the current password, Decrypt, View and Rekey pass ordinary
+    sources to Ansible before encrypted files. For Encrypt and Create put
+    the unlocking source earlier in the same list. Earlier prompts for
+    other labels are skipped. Edit needs the unlocking source first too.
+    Inline Rekey cannot use an encrypted file for the new password.
 
-A script has 30 seconds to finish, and so has each run of `ansible-vault`. A
-process that the script leaves running, such as an agent, counts too as long
-as it keeps the script's standard output open. Start it with standard output
-redirected, for example `my-agent >/dev/null &`.
+LABELS OF INLINE VALUES                           *ansible-vault-value-label*
 
-A named pipe can be a password source too. It is read once when a vault is
-opened and once for each save, so whatever writes to it has to supply the
-password each time. The password in it cannot be encrypted.
+After Decrypt the buffer remembers the value's label for range encryption.
+You can edit the key or value, move the line and insert lines around it.
+Use `o` or `O` to add lines. <Enter> at the end counts as splitting a line.
 
-                                            *ansible-vault-paths*
-PATHS
-
-In command arguments, `setup()`, ANSIBLE_* variables and `ansible.cfg`, a path
-can use `~`, `$VAR` and `${VAR}`. A variable that is not set is left as it is
-written. Everything else is literal, including wildcards and backticks.
-
-A relative path in `ansible.cfg` starts at the directory of that file.
-Anywhere else it starts at Neovim's working directory, not at the edited file
-or the project. For a Create or Edit buffer all paths are fixed when it opens,
-so a later `:cd` does not affect saving.
-
-A path in a vault ID cannot contain `;`, which Ansible does not accept there.
-This includes sources in `vault_identity_list`. Rename the file or directory.
-
-Ansible always expands variables in the path of a password file. So a file
-below a directory that is itself named like a variable that is set, such as
-`$HOME`, is refused. Rename the directory or move the file.
-
-                                            *ansible-vault-ansible-cfg*
-ANSIBLE.CFG DISCOVERY
-
-The first discovered configuration is used, in this order:
-
-1. $ANSIBLE_CONFIG: an existing file, or a directory containing
-   `ansible.cfg` or `.ansible.cfg`.
-2. `ansible.cfg` or `.ansible.cfg`, walking upward from the current file.
-   If its directory is unavailable, start at Neovim's working directory.
-   A file in a directory that every user can write to is skipped with a
-   warning. Set $ANSIBLE_CONFIG to the file to use it anyway.
-3. `~/.ansible.cfg`.
-4. `/etc/ansible/ansible.cfg`.
-
-A file you have no permission to read is skipped with a warning. Ansible skips
-it too, without a message. A file that Ansible would reject, for example
-because an option is in it twice, stops the operation; the message names the
-line to correct.
-
-The search starts at the target file even when Neovim's working directory is
-in another project. A missing $ANSIBLE_CONFIG target does not stop the
-remaining search.
-
-Supported [defaults] settings and corresponding environment variables:
-
-    vault_password_file    ANSIBLE_VAULT_PASSWORD_FILE
-    vault_identity_list    ANSIBLE_VAULT_IDENTITY_LIST
-    vault_identity         ANSIBLE_VAULT_IDENTITY
-    vault_encrypt_identity ANSIBLE_VAULT_ENCRYPT_IDENTITY
-    ask_vault_pass         ANSIBLE_ASK_VAULT_PASS
-
-Identity lists are comma-separated. A variable that is set but empty overrides
-the config setting, and so switches it off. Run `:checkhealth ansible-vault`
-to see which config and credential source are selected.
-
-                                                     *ansible-vault-trust*
-PROJECTS YOU DO NOT TRUST
-
-Using the plugin in a project means trusting its `ansible.cfg` and the
-password scripts named there, just as if you ran Ansible there. The
-configuration is found from the edited file, also in parent directories, and
-its scripts run with your permissions. Decrypt, View and Rekey run them even
-if you name a password file of your own, because the project's identities can
-still open the vault.
-
-To see which configuration is used, `:cd` to the directory of the file and run
-`:checkhealth ansible-vault`. Then look for `vault_identity_list` and
-`vault_password_file` in that file.
-
-If you do not trust the project, use a configuration of your own, for example
-an empty file. Set this before you run a command: >vim
-    :let $ANSIBLE_CONFIG = expand('~/empty-ansible.cfg')
+"A value decrypted in this buffer had vault ID" ~
+    Check the label before saving. Deleting, splitting, joining or
+    replacing whole lines can break tracking, even if you put them back.
+    Reusing another decrypted key can also make the match ambiguous.
+    If necessary, undo the encryption, select the value and specify its
+    label. This example encrypts the current line for prod. >vim
+        :.VaultEncrypt --encrypt-vault-id prod
 <
-For a single command, `--ask-vault-password` is enough: it uses only what you
-type and runs no script.
+    Swapping just the text of two values with the same key or no key can
+    go unnoticed. Check their labels yourself. Reloading or unloading the
+    buffer clears the inline labels.
 
-                                            *ansible-vault-vault-id-label*
-VAULT ID LABELS
+PASSWORD SCRIPTS                              *ansible-vault-password-scripts*
 
-A format 1.2 vault records its identity label in the header:
+An executable password file runs with your permissions. Its standard
+output supplies the password. Standard input is empty. Standard error is
+hidden. The script does not receive passwords typed for other identities.
+See |ansible-vault-trust|.
 
-    $ANSIBLE_VAULT;1.2;AES256;prod
+Scripts run from the selected config's directory with $ANSIBLE_CONFIG
+pointing to that file. Without a config they run from the target file's
+directory or the working directory. A script normally runs once per
+operation. Rekey can run it separately for old and new credentials.
 
-A label cannot contain `@`, commas, semicolons or control characters, or start
-with `-`. Encrypting with a non-ASCII label is refused, because Ansible cannot
-decrypt the result. An identity that is only used to decrypt can have one. To
-recover a vault that already has such a label, see
-|ansible-vault-troubleshooting|.
+A script named with a `-client` suffix, optionally before an extension,
+can run once per identity. With a nonempty label it receives
+`--vault-id {label}`. For `password_files` and `--vault-password-file`
+the label can depend on the encryption setting or header. Use an explicit
+ID such as `default@~/bin/pass-client` for a fixed label.
 
-Encrypt and Create take the label from the first of these that names one:
+A named pipe must supply an unencrypted password each time the vault
+opens or is saved. The health check reports non-regular files as
+unreadable. See |ansible-vault-password-errors| for timeouts.
 
-1. `--encrypt-vault-id`
-2. `encrypt_vault_id` in `setup()`
-3. the header the file or inline value had before Decrypt
-4. Ansible's `vault_encrypt_identity` / `ANSIBLE_VAULT_ENCRYPT_IDENTITY`
+PATHS                                                    *ansible-vault-paths*
 
-A vault that had no label, with a format 1.1 header, goes on to number 4. When
-the new label is not the one it had, the message after Encrypt names it. For
-inline values, see also |ansible-vault-value-label|.
+Paths expand `~`, `$VAR` and `${VAR}`. Unset variables, wildcards and
+backticks stay literal. Relative paths in `ansible.cfg` start at its
+directory. In command arguments, `setup()` and credential environment
+variables they start at Neovim's working directory. In path settings
+such as `vault_password_file`, `{{CWD}}` stands for that base directory.
+This placeholder does not apply inside a vault ID.
 
-The password is then that of the identity with this label, first in `setup()`,
-then in your Ansible configuration. This also holds when `setup()` has
-`password_files` or when `ask_vault_pass` is set. If no identity has the
-label:
+Avoid semicolons in vault ID paths. A password file is refused if its
+expanded path still contains a variable that would expand again. Move
+the file or rename the directory.
 
-- A password file from `password_files`, or a password you type, gets it. For
-  a typed password, the question names the label.
-- A label from `vault_encrypt_identity` is an error instead, unless you type
-  the password. Configure a password for that label, or choose another one
-  with `--encrypt-vault-id` or `encrypt_vault_id`.
-- A label from the old header is dropped if `vault_encrypt_identity` names
-  another one, or if `setup()` has `vault_ids`.
-- Otherwise it is an error.
+For |:VaultCreate| a leading `%` expands to the current filename. Use
+up to one `:p` followed by any `:.` or `:~` modifiers, any `:h`, at most
+one `:t`, then any `:e` or `:r`. Remaining text is literal. For
+example `%:r:test.yml` appends `:test.yml` to the stem. Use `./%name.yml`
+for a literal leading percent. `#`, `#3` and `<cfile>` with modifiers
+must occupy the whole argument.
 
-If nothing names a label, a password file or typed password gets the default
-one, and a single available identity needs no choice. Several labels with none
-selected are an error.
+ANSIBLE CONFIGURATION                              *ansible-vault-ansible-cfg*
 
-A source given in the same command, with `--vault-id` or
-`--vault-password-file`, is always the one that is used. Then
-`vault_encrypt_identity` only chooses between several such sources.
+The search stops at the first usable file.
 
-If several sources share the selected label, only the first is used. If it is
-a password file that is itself encrypted, the sources listed before it that do
-not prompt are used to open it. Encrypt, Create and Edit cannot use such a
-file from `setup()` or the command if only an identity of the project opens
-it. An inline Rekey cannot use an encrypted file for the new password at all.
+1. $ANSIBLE_CONFIG, a file or a directory containing `ansible.cfg` or
+   `.ansible.cfg`.
+2. `ansible.cfg` then `.ansible.cfg` at each level, walking up from the
+   target file's directory. If unavailable, start at Neovim's working
+   directory. This step skips files in world-writable directories.
+3. `~/.ansible.cfg`
+4. `/etc/ansible/ansible.cfg`
 
-Edit does not make this choice. It keeps the existing label, or none if the
-vault has none, unless the command names one with `--encrypt-vault-id`.
+An unreadable file is skipped. An "Ignoring" warning names the first
+skipped candidate. To use a trusted config in a world-writable directory,
+set $ANSIBLE_CONFIG explicitly. A malformed line or a duplicate option
+stops the operation. Correct the reported line and retry.
 
-Decrypt saves plaintext and therefore has no output header. A subsequent
-Encrypt in the same buffer can reuse the previous label; this is not
-historical tracking of files reopened later.
+The plugin reads these [defaults] settings. Environment variables take
+precedence. For the first five, even an empty variable overrides the file.
 
-For Rekey, `--new-vault-id` explicitly selects the new identity and label.
-A new password file keeps the existing label unless another encryption label
-is configured. Rekey does not accept `--encrypt-vault-id`; use the new-ID
-argument when changing its label.
+    vault_password_file     ANSIBLE_VAULT_PASSWORD_FILE
+    vault_identity_list     ANSIBLE_VAULT_IDENTITY_LIST
+    vault_identity          ANSIBLE_VAULT_IDENTITY
+    vault_encrypt_identity  ANSIBLE_VAULT_ENCRYPT_IDENTITY
+    ask_vault_pass          ANSIBLE_ASK_VAULT_PASS
 
-                                                *ansible-vault-value-label*
-LABELS OF INLINE VALUES
+    home                    ANSIBLE_HOME
+    local_tmp               ANSIBLE_LOCAL_TEMP
+    vault_id_match          ANSIBLE_VAULT_ID_MATCH
+    vault_encrypt_salt      ANSIBLE_VAULT_ENCRYPT_SALT
 
-After |:VaultDecrypt|, the buffer remembers the label of an inline value for
-the next range Encrypt. You can change the value or its key, move the line,
-and add or delete lines around it. Add lines with `o` or `O`: pressing <Enter>
-at the end of the value counts as splitting it.
-
-If the value was deleted, split or joined with another line since, also when
-you put it back elsewhere, Encrypt does not reuse the label. It does not do so
-either if the key is now the one another decrypted value had. A message then
-names the label. If this is the value that had it, add it yourself: >vim
-    :.VaultEncrypt --encrypt-vault-id prod
-<
-A command that replaces whole lines, as some formatters do, counts as deleting
-them. A command that swaps the text of two values without moving their lines
-goes unnoticed if they have no key, like list items, or the same key. Check
-the labels after that. The labels are gone after `:edit!` and when you close the buffer.
+Separate identities with commas. The last four settings pass through to
+`ansible-vault`. The executable receives an empty config and explicit
+credentials. Project password scripts can read the selected config.
 
 ==============================================================================
-6. PROTECTION AND LIMITS                         *ansible-vault-security*
+6. PROTECTION AND LIMITS                              *ansible-vault-security*
 
-The plugin prevents UNINTENDED plaintext copies. It does not block an
-intentional plaintext save: |:VaultDecrypt| followed by `:write` writes
-plaintext by design.
+Check these settings and risks before working with secrets.
 
-PROTECTED BUFFERS
+    Executable project scripts ............ |ansible-vault-trust|
+    Registers, macros and history ......... |ansible-vault-shada|
+    Plaintext saved without :write ........ |ansible-vault-autowrite|
+    Copies left after Encrypt ............. |ansible-vault-backup|
+    Undo and swap files ................... |ansible-vault-undo|
+    Permissions and symbolic links ........ |ansible-vault-permissions|
+    Writes that bypass protection ......... |ansible-vault-write-restrictions|
+    Files left after a crash .............. |ansible-vault-temporary-files|
+    Write hooks ........................... |ansible-vault-write-events|
+    Restored sessions and views ........... |ansible-vault-mksession|
 
-- Managed plaintext buffers have 'swapfile' and 'undofile' disabled before
-  decrypted content arrives. If a setting, a plugin or `:setlocal` turns them
-  on there, the plugin turns them off again. Saves of these buffers do not
-  create Neovim backup copies.
-- View/Edit/Create do not create plaintext editing files. Whole-file
-  Edit/Create saves contain ciphertext; inline Edit saves ciphertext into
-  the source buffer only. View refuses all writes. `:noautocmd` gets around
-  this; see |ansible-vault-write-restrictions|.
-- The plugin does not write interactive passwords to files or cache them
-  between operations. A macro you are recording does keep them; see
-  |ansible-vault-shada|.
-- Error messages can contain the path of a password file or script, and the
-  line in which `ansible-vault` states its error. That line is left out if it
-  contains a password you typed or a script supplied. Decrypted output is
-  never shown.
-- Failed encryption and conflicting saves do not overwrite the source or
-  discard unsaved edits.
-- A Decrypt save intentionally produces plaintext, including temporary output
-  used during that save; see |ansible-vault-temporary-files|. The current
-  buffer remains protected afterwards.
-  Encrypting only a range does not remove its protection. Successful
-  whole-buffer encryption restores ordinary writing; the swap file comes
-  back when the file is next read, for example with `:edit`.
+Create, Edit and View use no plaintext editing file. The plugin disables
+swap and persistent undo before inserting decrypted text. Managed saves
+use no Neovim backups. Global options stay unchanged. After a plaintext
+save the current buffer remains protected. Opening the saved plaintext
+file afresh gives you an ordinary file.
 
-LINKS AND PERMISSIONS                        *ansible-vault-permissions*
+The plugin never saves typed passwords to files. The Ansible process can
+read them in its environment. Diagnostics can show paths, labels, YAML
+keys and one line from Ansible's standard error. The plugin suppresses
+that line if it contains a password it passed through the environment.
 
-These rules apply to Create, whole-file Edit and Rekey, and saves after
-|:VaultDecrypt|.
-
-A symbolic link stays a link: the file it points to is updated. A link whose
-target is missing is refused, even with `!`. Fix the link first.
-
-An existing file keeps its read, write and execute permissions, and its owner
-and group where possible. If the group cannot be restored, group access is
-removed. An ACL is not kept, and its mask becomes the group permissions, which
-can give the owning group access it did not have before. Check the
-permissions after saving a file that had an ACL.
-
-New files are created with mode 0600. A filesystem with fixed permissions can
-ignore that and let other users read them, so check the mount before saving
-plaintext there.
-
-Saving after |:VaultDecrypt| gives the plaintext the permissions the encrypted
-file had. A vault with mode 0644, which is common in a Git checkout, becomes
-plaintext that other users of the machine can read if they can reach its
-directory. The `ansible-vault decrypt` command would leave it with mode 0600.
-To get the same result, restrict the file before you decrypt it: >vim
-    :!chmod 600 %:S
-<
-WRITE RESTRICTIONS                       *ansible-vault-write-restrictions*
-
-Partial writes, such as `:1write {file}`, and append writes, such as
-`:write >> {file}`, are refused in managed buffers and View windows.
-Create/Edit cannot redirect their fixed write target; View cannot save at all.
-
-Of the |++opt| arguments only `++p` works. Others, such as `++ff=dos` and
-`++enc=latin1`, are refused. After |:VaultDecrypt|, set 'fileformat' or
-'fileencoding' in the buffer and use a plain `:write`. Create and Edit follow
-'fileformat' only.
-
-All of this needs autocommands. With |:noautocmd|, or with 'eventignore' set,
-Neovim writes the buffer itself when you name another file or a range, for
-example `:noautocmd write {file}`. That saves the decrypted text, from Create,
-Edit and View as well, with the permissions of any new file, often 0644.
-Without a file name the write fails. Check mappings that save without running
-formatters: do not use them in these buffers.
-
-TEMPORARY FILES                              *ansible-vault-temporary-files*
-
-A save writes a temporary file first and then renames it. It is in the
-directory of the file that is saved, or that a symbolic link leads to, and is
-named `.ansible-vault.nvim.{pid}.{number}`.
-
-If Neovim is killed or the machine stops during a save, the original file is
-still complete, but the temporary file can stay behind. After |:VaultDecrypt|
-it holds plaintext, with the permissions of the original file, or 0600 if the
-file is new. After a crash, look for such files in your project, and delete
-them once no Neovim is saving there: >vim
-    :!find . -name '.ansible-vault.nvim.*'
-<
-AUTOMATIC SAVES                                *ansible-vault-autowrite*
-
-With 'autowrite' or 'autowriteall' on, Neovim can save a buffer you did not
-`:write`. After |:VaultDecrypt|, that replaces the encrypted file with
-plaintext. Both options do this before commands such as `:make` and `:!cmd`;
-'autowriteall' also does it when you quit. Auto-save plugins have the same
-effect.
-
-To keep the file encrypted, use |:VaultEdit| or |:VaultView| instead, or turn
-both options off before decrypting: >vim
-    :set noautowrite noautowriteall
-<
-BACKUP FILES                                       *ansible-vault-backup*
-
-The write after |:VaultEncrypt| is an ordinary one. With 'backup' on, Neovim
-keeps the file it replaces, which can be the plaintext you just encrypted.
-With 'patchmode' set, it does so if there is no such copy yet. That includes
-a file you decrypted, saved, and encrypted again. Encrypt warns about this
-unless the file on disk is a vault already. Turn the options off before you
-write: >vim
-    :set nobackup patchmode=
-<
-If you have written the file already, look for the copy in 'backupdir', and
-next to the file, and delete it.
-
-WRITE EVENTS
-
-Managed buffers write through a `BufWriteCmd`, for which Neovim fires none of
-its ordinary write events. A save of the buffer's own file after
-|:VaultDecrypt| therefore fires `BufWritePre` and `BufWritePost` itself, so
-statuslines and save hooks see it as the write it is. If a `BufWritePre`
-autocommand fails, nothing is written; fix or disable it, then save again.
-If the file on disk changes while these autocommands run, `:write` is refused.
-
-Create and Edit saves deliberately do not. They write ciphertext to another
-path, under a `ansible-vault://` buffer name nothing ever writes, and those
-events would offer the decrypted buffer to every formatter and linter
-listening for them. A `:write {other-file}` plaintext copy does not announce
-itself either, because it does not save the buffer.
-
-SESSION BUFFERS                          *ansible-vault-session-buffers*
-
-|:VaultCreate| and |:VaultEdit| open an unlisted buffer named
-`ansible-vault://{file}`, or `ansible-vault://{file}#{value}` for one inline
-value. Unlisted because that name ends in the file name it came from: listed,
-it would sit beside that file under the same name in anything showing only the
-last path component.
-
-The buffer exists for one edit. It is disposed by the save that ends the
-session, or when its last window is closed without unsaved changes. Opening
-the target again then decrypts it again.
-
-A buffer with unsaved changes is kept. Run the same command on the same target
-to return to it. An Edit buffer keeps the arguments it was first opened with;
-a Create buffer takes the new ones. `<C-^>` also returns to it from the window
-that left it, `:ls!` lists it, and `:buffer {full-name}` selects it. `:buffer`
-completion does not offer unlisted names.
-
-`{value}` is the key, or `value` for a block without one. If that name is
-taken, for example by another value with the same key, a number is added:
-`ansible-vault://{file}#{value}-2`.
-
-SESSION AND VIEW FILES                         *ansible-vault-mksession*
-
-|:mksession| records an open Create or Edit window by its name, without its
-text. Loading that session opens an empty buffer with the same
-`ansible-vault://` name. The plugin does not manage that buffer: 'swapfile'
-and 'undofile' follow your settings, and `:write` fails with |E212|. Do not
-type secrets into it. Go to the vault file and run |:VaultEdit|, or run
-|:VaultCreate| again; that replaces the empty buffer.
-
-To avoid this, close Create and Edit windows before the session is saved,
-which a session plugin may do each time you quit. Or leave such windows out of
-session files, together with empty windows: >vim
-    :set sessionoptions-=blank
-<
-A window with a buffer opened by |:VaultDecrypt| comes back empty as well, but
-under the name of the file. Run `:edit` to read the file. Do not use `:write!`
-there: it would replace the file with the empty buffer.
-
-If 'viewoptions' contains "options" or 'sessionoptions' contains
-"localoptions", the protection of a decrypted buffer is saved as well. After
-|:loadview| or loading the session, `:write` then fails with |E676|. Give the
-buffer its normal options back, then read the file: >vim
-    :setlocal buftype< swapfile< undofile<
-    :edit
-<
-A view file does this each time it is loaded, until you run |:mkview| again in
-the repaired buffer. The other way round, loading a view that was saved before
-the decryption resets the 'buftype' of a decrypted buffer. Neither happens
-without these options, which are not on by default: >vim
-    :set viewoptions-=options sessionoptions-=localoptions
-<
-PERSISTENT UNDO
-
-Persistent undo is disabled in protected plaintext buffers.
-
-After range encryption, ordinary `:undo` can still recover the value in
-memory. Persistent undo and the swap file are off for that buffer, so changes
-you have not saved are lost if Neovim crashes. To get both back, save the file
-and read it again with `:edit`. This clears the undo history.
-
-Whole-buffer encryption clears the undo history, so `:undo` cannot bring the
-plaintext back, and returns 'undofile' to your setting.
-
-Reading a buffer again after |:VaultDecrypt| also restores both options and
-clears its undo history.
-
-An undo file from before the encryption can hold the plaintext as well. Saving
-the encrypted file in the same buffer replaces or removes it, if it is where
-'undodir' puts it now. Copies in other directories stay.
+Other plugins, language servers and AI completion can read plaintext.
+Disable any you do not trust. Check 'clipboard' before yanking or deleting.
+Shell commands, filters, terminal recording, process memory, OS swap,
+core dumps and access by other processes are outside this protection.
 
 REGISTERS AND SHADA                                *ansible-vault-shada*
 
@@ -1029,156 +635,349 @@ you run a command that asks for a password. If it has already happened, clear
 the register before you quit, for example `:let @a = ''`.
 
 To keep a session's registers and history out of the ShaDa file, start Neovim
-with `nvim -i NONE`, or run this before you work with secrets: >vim
+with `nvim -i NONE` or disable ShaDa before handling secrets. >vim
     :set shada=
 <
 Neovim then saves no history, marks or registers from that session. What an
-earlier session wrote stays in the file; to remove it, quit Neovim and delete
-the file, see |shada-file-name|. To delete one piece of text without keeping
-it in a register, use the black hole register, for example `"_dd` or `"_ciw`.
+earlier session wrote stays in the file. To remove it, quit Neovim and
+delete the file. See |shada-file-name|. For individual deletions use the
+black hole register, for example `"_dd` or `"_ciw`.
 
-OUTSIDE THIS PROTECTION
+AUTOMATIC SAVES                                *ansible-vault-autowrite*
 
-- A deliberately saved plaintext file opened fresh later is an ordinary
-  file. It is not automatically recognised or protected as a former vault.
-- Registers and the ShaDa file can keep secrets you yank, delete, change or
-  type; see |ansible-vault-shada|. The plugin does not change global 'shada'.
-  With 'clipboard' set, the same text also reaches the system clipboard.
-- Global 'backup', 'patchmode' and 'writebackup' remain unchanged and still
-  apply outside managed writes. See |ansible-vault-backup|, and
-  |ansible-vault-health| for backup diagnostics.
-- Other plugins, including language servers and AI completion, can read
-  decrypted text. A language server already attached to a buffer receives
-  what |:VaultDecrypt| puts in it.
-- Shell commands (including write-to-shell and filter commands), external
-  processes and terminal/session recording are not controlled by this plugin.
-- Plaintext and passwords exist in process memory while used. Memory
-  erasure, OS swap, core dumps and access by other processes are not covered.
+With 'autowrite' or 'autowriteall' on, Neovim can save a buffer you did not
+`:write`. After |:VaultDecrypt|, that can replace the encrypted file with
+plaintext. Both options do this before commands such as `:make` and `:!cmd`.
+With 'autowriteall' quitting can save it too. Auto-save plugins have the same
+effect.
 
-==============================================================================
-7. HEALTH CHECK AND TROUBLESHOOTING               *ansible-vault-health*
-
-Run: >vim
-    :checkhealth ansible-vault
+To keep the file encrypted, use |:VaultEdit| or |:VaultView| instead, or turn
+both options off before decrypting. >vim
+    :set noautowrite noautowriteall
 <
-Run the check from the file you want to diagnose. The report names that file
-or the working directory used when no file directory is available. It checks
-Neovim, the executable, the selected config and the default credentials for
-that file. Command arguments are excluded.
+BACKUP FILES                                       *ansible-vault-backup*
 
-The report names the label that encryption uses, and lists the credentials of
-your Ansible configuration after those of `setup()`. It checks password files and vault ID sources from
-setup, the environment and Ansible configuration for readability, file type
-and permissions. It does not run password scripts, prompt or verify passwords.
+For ordinary writes after |:VaultEncrypt|, Neovim with 'backup' on
+keeps the file it replaces, which can be the plaintext you just encrypted.
+With 'patchmode' set, it does so if there is no such copy yet. That includes
+a file you decrypted, saved and encrypted again. Encrypt warns when the
+existing file is readable and does not contain a whole-file vault. Turn
+the options off before writing. >vim
+    :set nobackup patchmode=
+<
+If you have written the file already, look for the copy in 'backupdir', and
+next to the file, and delete it.
 
-The global options checked are 'shada', 'backup', 'patchmode', 'writebackup',
-'autowrite' and 'autowriteall'. The report warns when 'backup' is on, when
-'patchmode' is set, or when
-'writebackup' is on with 'backupcopy' set to "yes". With other 'backupcopy'
-settings, including the default "auto", enabled 'writebackup' produces an
-informational message about temporary plaintext backups.
-See |ansible-vault-security|.
+UNDO AND SWAP FILES                                       *ansible-vault-undo*
 
-                                            *ansible-vault-troubleshooting*
-Command not found ~
-    Check that the plugin manager has loaded ansible-vault.nvim. No
-    `setup()` call is required. Use Neovim 0.12.
+After range encryption, `:undo` can recover plaintext in memory. Persistent
+undo and swap stay off. A crash can lose unsaved changes. After whole-buffer
+encryption, the undo history is cleared immediately and 'undofile' returns
+to its earlier setting. The swap file stays off.
 
-Executable not found ~
-    Install Ansible using the link in |ansible-vault-requirements|, or set
-    |ansible-vault-config-ansible_vault_path| to its executable. Check the
-    executable and selected credential source with the health report.
+Save and reload with `:edit` to restore both settings and clear undo history.
+Reloading after |:VaultDecrypt| also clears the history. Check what is on
+disk before reloading.
 
-Wrong password source or unexpected prompt ~
-    Check the health report, $ANSIBLE_CONFIG and ANSIBLE_* variables.
-    A warning says when an `ansible.cfg` was skipped.
-    `ask_vault_pass` / `ANSIBLE_ASK_VAULT_PASS` can force a prompt even with
-    a command-line password file. Disable the effective ask setting to use
-    file/ID credentials. Use `--ask-vault-password` when you want input.
+Saving the encrypted file in the same buffer can replace or remove a stale
+undo file at the current 'undodir' location. Check other directories for
+older copies that may contain plaintext.
 
-    If secure interactive input is unavailable, check that Neovim's runtime
-    directory is writable and owned by you, or use an existing trusted
-    password file/script. Do not put a password in a command argument.
+LINKS AND PERMISSIONS                        *ansible-vault-permissions*
 
-Multiple encryption identities ~
-    For Encrypt and Create, select the intended label with
-    `--encrypt-vault-id` or `encrypt_vault_id`, then run the command again.
-    Edit keeps the vault's own label and needs no choice. For Rekey, provide
-    `--new-vault-id` instead. Check for unintended Ansible configuration.
+These rules apply to Create, whole-file Edit and Rekey, and saves after
+|:VaultDecrypt|.
 
-Vault with a non-ASCII label cannot be decrypted ~
-    Ansible can write such a vault but not read it. The content is intact.
-    Replace the header line, `$ANSIBLE_VAULT;1.2;AES256;{label}`, with
-    `$ANSIBLE_VAULT;1.1;AES256`. For an inline value, keep its indentation.
-    Save the file, then open it with the original password.
+Saving through a symbolic link updates its target and keeps the link.
+If the target is missing, repair the link first. Even `!` cannot override
+"cannot resolve symlink".
 
-Invalid inline selection or no block under cursor ~
-    Select one complete scalar/block, including its key and content lines,
-    or move the cursor into the `!vault` block. Do not include neighbours.
-    To encrypt only the current line, use `:.VaultEncrypt`.
+An existing file keeps its read, write and execute permissions, and its owner
+and group where possible. If the group cannot be restored, group access is
+removed. An ACL is not kept, and its mask becomes the group permissions, which
+can give the owning group access it did not have before. Check the
+permissions after saving a file that had an ACL.
 
-Create or whole-file Edit/Rekey refused ~
-    Create needs an existing parent directory and a path not open in another
-    buffer; close that buffer with `:bdelete` if you no longer need it. Use
-    `:VaultCreate!` only when replacement is intended.
-    Whole-file Edit/Rekey need an encrypted file with no unsaved buffer
-    changes. Save the intended ciphertext changes before retrying; do not
-    save plaintext unless that is what you want on disk.
+New files are created with mode 0600. A filesystem with fixed permissions can
+ignore that and let other users read them, so check the mount before saving
+plaintext there.
 
-Write refused ~
-    Check which buffer you are in: View never writes, Edit/Create have
-    fixed targets, and protected buffers refuse partial/append writes.
-    Use a plain `:write` for Edit/Create. A successful inline Edit closes
-    its protected buffer and returns to the changed source buffer; only then
-    use a second ordinary `:write` there to save the YAML file.
+Saving after |:VaultDecrypt| gives the plaintext the permissions the encrypted
+file had. A vault with mode 0644, which is common in a Git checkout, becomes
+plaintext that other users of the machine can read if they can reach its
+directory. Restrict access before decrypting. >vim
+    :!chmod 600 %:S
+<
+WRITE RESTRICTIONS                       *ansible-vault-write-restrictions*
 
-    If Edit cannot verify the original password, use the password that
-    opened the vault, or restore its password file or script, then save
-    again. To change the password, use |:VaultRekey|.
+Partial writes, such as `:1write {file}`, and append writes, such as
+`:write >> {file}`, are refused in managed buffers and View windows.
+Create/Edit cannot redirect their fixed write target. View cannot save at all.
 
-    If the target FILE changed, keep the editing buffer open and inspect
-    the new file contents separately, using View/Edit for encrypted content.
-    Only use `:write!` when you intentionally want to overwrite those file
-    changes. Force does not fix a changed source buffer.
+Of the |++opt| arguments only `++p` works. Others, such as `++ff=dos` and
+`++enc=latin1`, are refused. After |:VaultDecrypt|, set 'fileformat' or
+'fileencoding' in the buffer and use a plain `:write`. Create and Edit use
+'fileformat' and 'endofline' without converting the encoding.
 
-Edit source changed, renamed or closed ~
-    The old editing buffer retains your changes, but cannot write them back.
+All of this needs autocommands. With |:noautocmd| or write events ignored,
+Neovim can write plaintext when you name another file or a range, for
+example `:noautocmd write {file}`. That saves the decrypted text, from Create,
+Edit and View as well, with the permissions of any new file, often 0644.
+Without a filename the write fails. Avoid mappings that skip autocommands
+to bypass formatters. Check 'eventignore' as well.
 
-    If the ciphertext is still what you opened, for example because the
-    source was only closed or read again, open the file in another window. For
-    an inline value, move to its block. Run |:VaultEdit|: it returns to the
-    old editing buffer, and `:write` works again. If you changed the
-    ciphertext by accident, undo that in the source, then save the edit.
+TEMPORARY FILES                              *ansible-vault-temporary-files*
 
-    Otherwise, move your changes to a new edit:
+Create, whole-file Edit and Rekey and writes after Decrypt use a temporary
+file named `.ansible-vault.nvim.{pid}.{number}`. It is created beside the
+destination file, following symbolic links, then renamed into place.
 
-    1. Keep the old editing buffer open. For a whole file, give it an unused
-       buffer name, for example `:file ansible-vault://recovery`. This does
-       not save or export its text; do not try to save from this renamed
-       buffer.
-    2. Use `:ls` and `:sbuffer {number}` to open the current source buffer
-       in another window, or `:split {file}` if it was closed. For an inline
-       value, move to the intended block. Run `:VaultEdit`.
-    3. Reapply the wanted changes in the new protected editing buffer,
-       referring to the old one.
-    4. Save the new editing buffer and, for an inline value, the source YAML.
-       Only after that succeeds, close the old editing buffer with
-       `:bwipeout! {number}`.
+If Neovim is killed or the machine stops during a save, the original file is
+still complete, but the temporary file can stay behind. After |:VaultDecrypt|
+it holds plaintext, with the permissions of the original file, or 0600 if the
+file is new. After a crash, look for such files in your project, and delete
+them once no Neovim is saving there. Search from the project root. >vim
+    :!find . -name '.ansible-vault.nvim.*'
+<
+WRITE EVENTS                                     *ansible-vault-write-events*
 
-    A buffer without a file name cannot be opened again once it is closed.
-    Copy the value from the editing buffer.
+After Decrypt, saving the buffer's own file runs BufWritePre and
+BufWritePost. Check what your hooks do with plaintext. If a BufWritePre
+hook fails, nothing is written. Fix or disable the hook and try again.
+Create and Edit saves and `:write {other-file}` copies after Decrypt do
+not trigger these events.
 
-    If you do not need the old edits, discard that editing buffer first,
-    then reopen Edit on the current source. Do not export secrets or disable
-    protection to work around the conflict.
+SESSION AND VIEW FILES                         *ansible-vault-mksession*
 
-Write reports E676 ~
-    After |:loadview| or loading a session, see |ansible-vault-mksession|.
+|:mksession| records an open Create or Edit window by its name, without its
+text. Loading that session opens an empty buffer with the same
+`ansible-vault://` name. That buffer is unprotected. 'swapfile' and
+'undofile' follow your settings, and `:write` fails with |E212|. Do not
+type secrets into it. Go to the vault file and run |:VaultEdit|, or run
+|:VaultCreate| again to replace the empty buffer.
 
-    After a reload that failed, fix the file path or permissions and reload
-    successfully, or use `:bdelete` to close the failed buffer and reopen the
-    file. Do not change buffer options to force a write. As with ordinary
-    `:edit!`, a forced reload discards unsaved changes.
+To avoid this, close Create and Edit windows before the session is saved,
+which a session plugin may do each time you quit. Or leave such windows out of
+session files, together with empty windows. >vim
+    :set sessionoptions-=blank
+<
+A window saved after |:VaultDecrypt| can come back empty under the name
+of the file. Run `:edit` to read the file. Avoid `:write!` there. It can
+replace the file with the empty buffer.
+
+If 'viewoptions' contains "options" or 'sessionoptions' contains
+"localoptions", the protection of a decrypted buffer is saved as well. After
+|:loadview| or loading the session, `:write` then fails with |E676|. Give the
+buffer its normal options back, then read the file. >vim
+    :setlocal buftype< swapfile< undofile<
+    :edit
+<
+Run |:mkview| again in the repaired buffer. Loading a view saved before
+decryption can reset the decrypted buffer's 'buftype'. Omit these options
+when saving views and sessions. >vim
+    :set viewoptions-=options sessionoptions-=localoptions
+<
+==============================================================================
+7. HEALTH CHECK AND TROUBLESHOOTING                     *ansible-vault-health*
+
+Run `:checkhealth ansible-vault` from the file you want to diagnose. Check
+"Checking file" or "Checking directory" to confirm the starting point.
+
+The report checks Neovim, the executable, Ansible configuration and default
+credential sources. It checks file types, readability and permissions and
+shows the encryption label or a selection error. It ignores command flags
+and individual inline labels. It does not prompt, run password scripts or
+verify passwords.
+
+Review warnings about 'shada', automatic writes and backups. With
+'writebackup' on, global 'backupcopy' containing "yes" produces a warning.
+Other settings, including "auto", give an informational message.
+
+ERRORS AND RECOVERY                         *ansible-vault-troubleshooting*
+
+Use |:messages| for the last error. Search this file with `/` for a phrase
+or jump to the relevant group below.
+
+    Password or script failed ........... |ansible-vault-password-errors|
+    Missing or invalid identity ......... |ansible-vault-label-errors|
+    Selection refused ................... |ansible-vault-selection|
+    File encoding ....................... |ansible-vault-encoding|
+    Write refused ....................... |ansible-vault-write-errors|
+    File changed on disk ................ |ansible-vault-file-changes|
+    Edit source changed or disappeared .. |ansible-vault-edit-conflicts|
+    Empty restored buffer or E676 ....... |ansible-vault-mksession|
+
+"E492" or "ansible-vault executable not found" ~
+    For a missing command check that the plugin loaded. For a missing
+    executable check PATH or set |ansible-vault-config-ansible_vault_path|.
+    See |ansible-vault-requirements|.
+
+"unknown argument" or "missing value for" ~
+    Use a space before a flag's value. Check the accepted combinations
+    and quoting in |ansible-vault-command-args|.
+
+"File already exists (use :VaultCreate! to overwrite)" ~
+    Choose another name or see |:VaultCreate|. For "Directory does not exist"
+    create the parent directory first.
+
+"Write or discard changes before VaultEdit" ~
+"Write or discard changes before VaultRekey" ~
+    Save intended ciphertext changes first. Check the buffer contents
+    before writing. Both whole-file commands require a named file.
+
+                                              *ansible-vault-password-errors*
+Unexpected password prompt or wrong source ~
+    Check "Credential source" and "Encryption vault ID" in the health
+    report. Review `ask_vault_pass` and its environment override, even if
+    you supplied a file. See |ansible-vault-passwords|.
+
+"Cannot pass the vault password without writing it to disk" ~
+    Check that your Neovim runtime directory is writable and owned by
+    you. Alternatively use a trusted password file. Never put a password
+    in a command argument.
+
+"Could not load a vault password" ~
+    Check the named file's path, permissions and contents. For a trusted
+    script run it separately without displaying or logging its password.
+    Check |ansible-vault-password-scripts| and encrypted password files
+    under |ansible-vault-vault-id-label|.
+
+"it did not finish within 30 seconds" or "timed out after 30000ms" ~
+    Each script and each Ansible invocation has 30 seconds. Check for
+    interactive input or a process left running with the script's
+    standard output open. Redirect that process's output and retry.
+
+"could not verify the original vault password" ~
+    Keep the edit open. Enter the password that opened it or restore the
+    original file or script supplying that password. Then save again.
+
+                                                  *ansible-vault-label-errors*
+"Multiple vault IDs are available" or "No password for vault ID" ~
+    Check the label and configure a source for it. If a project
+    "asks for vault ID" with no password, supply it or choose another
+    one with `--encrypt-vault-id` or `encrypt_vault_id`. See
+    |ansible-vault-vault-id-label|.
+
+"Invalid vault ID label" or "contains non-ASCII characters" ~
+    Choose an ASCII label following |ansible-vault-vault-id-label|.
+    If Ansible cannot read an existing non-ASCII label, keep a copy of
+    the ciphertext. Replace only its `$ANSIBLE_VAULT;1.2;AES256;{label}`
+    header with `$ANSIBLE_VAULT;1.1;AES256`. Keep any YAML indentation.
+    Save and open with the original password.
+
+                                                     *ansible-vault-selection*
+"nothing encrypted here" or "The !vault block spans lines" ~
+    Put the cursor in the block or select the indicated lines, including
+    the `!vault` line. Check the header and indentation.
+
+"the selection starts inside the value" or "select exactly one scalar" ~
+    Start at the indicated line. Leave out the parent and neighbouring
+    entries. For "the selection stops in the middle of this value" include
+    the rest of the scalar. See |ansible-vault-yaml|.
+
+                                                      *ansible-vault-encoding*
+"this text cannot be converted to" ~
+    Whole-buffer Encrypt and writes after Decrypt use 'fileencoding' and
+    'bomb'. UTF-16, UTF-32 and text that cannot round-trip are refused.
+    To save or encrypt as UTF-8 without a BOM, run this first. >vim
+        :setlocal fileencoding=utf-8 nobomb
+<
+    Whole-file Decrypt presents the original bytes, including a BOM or
+    non-UTF-8 text. You may see `<feff>` or `<e9>`. A write without edits
+    keeps those bytes. Some cp932 characters can change between equivalent
+    byte sequences on encryption. Inline Decrypt keeps the source encoding.
+
+"The value is not valid UTF-8" ~
+    Inline Decrypt leaves the block encrypted. Convert the value to UTF-8
+    before using it as YAML.
+
+                                                  *ansible-vault-write-errors*
+"ansible-vault is still encrypting this buffer" ~
+    Wait for success before writing. If you see "the buffer changed" and
+    the result was not applied, check the text and retry before saving.
+
+"this buffer only writes to" or "a partial or appending write" ~
+    Use a plain `:write`. For "the vault view is read-only" close the
+    view and use |:VaultEdit| to make changes. See
+    |ansible-vault-write-restrictions|.
+
+"only updates the buffer it came from" ~
+    Finish the inline write first. See |ansible-vault-session-buffers|.
+
+"This buffer holds decrypted content but could not be secured" ~
+    Do not write it. Turn off automatic saves and close without saving.
+    Check plugins that change buffer options or autocommands before retrying.
+
+"E676" ~
+    After loading a session or view see |ansible-vault-mksession|. After
+    a failed reload fix the path or permissions and reload successfully.
+    If you can discard changes, close with `:bdelete` and reopen the file.
+    Do not force a write by changing the buffer options.
+
+                                                 *ansible-vault-file-changes*
+"changed on disk" or "may have changed" ~
+    Keep unsaved edits open. Inspect the current file separately before
+    overwriting anything. Check which operation reported the change.
+
+    Decrypt ~
+        A change before or after decryption can block `:write`. The plugin
+        can also refuse a write if it cannot confirm the previous content.
+        This can happen with unsaved changes before the plugin loaded,
+        or after a timestamp change on a large file (over 1 MiB), a file
+        in another encoding or one that previously contained no vault.
+        A non-nested autocommand that saves or reloads the file can leave
+        the check out of date, even missing a later change. Use `:write!`
+        only to replace the file with the current plaintext.
+
+    Create or whole-file Edit ~
+        Before opening Edit, reload stale ciphertext with `:edit`. A change
+        while opening can cancel the edit. A file appearing or changing
+        during an edit can block the save. Only use `:write!` if you want
+        to replace it with the encrypted result.
+
+    Inline Edit ~
+        For "use :w! to write the value back anyway", `:write!` updates
+        only the source buffer. Review any changes on disk before saving
+        that buffer. An ordinary Neovim write can ask about a changed
+        modification time. See also |ansible-vault-edit-conflicts|.
+
+    Whole-file Rekey ~
+        "changed on disk during the rekey" leaves the file alone. A change
+        BEFORE the command can go unnoticed. The file on disk can be
+        rekeyed with the old buffer's label. Reload first and check the
+        header. Use `--new-vault-id` to specify the intended label.
+
+                                               *ansible-vault-edit-conflicts*
+"This buffer's text is not lost" ~
+    `:write!` cannot override a source buffer conflict. For a whole file
+    check whether the source was renamed, wiped or changed. For an inline
+    value look for "was changed, replaced or read again".
+    Reloading with `:edit!` or formatting the whole source can break the
+    connection even if the block looks unchanged.
+
+    If the original ciphertext is intact, reopen the source under its
+    original name. For nested edits open the outer edit first. Run
+    |:VaultEdit| on the file or value again. A unique unchanged block can
+    reconnect to your old edit. If you accidentally changed the source,
+    undo that change there and retry.
+
+    If the ciphertext differs or the edit cannot reconnect, move the
+    changes to a fresh edit.
+
+    1. Keep the old editing buffer open. For a whole file give the edit
+       an unused name with `:file ansible-vault://recovery`. Do not save
+       from this renamed buffer.
+    2. Open the current source in another window with `:ls` and
+       `:sbuffer {number}` or use `:split {file}`. For a value move to its
+       block. Run |:VaultEdit| and check that a fresh edit opens.
+    3. Reapply the changes in the new protected buffer. Save it and,
+       for an inline value, save the source YAML too.
+    4. Only after verifying the save, discard the old editing buffer
+       with `:bwipeout! {number}`.
+
+    If the unnamed source was lost, recover the value from the open edit.
+    If you need none of the old edits, discard that buffer and reopen
+    Edit on the current source.
 
 ==============================================================================
  vim:tw=78:ts=8:ft=help:norl:

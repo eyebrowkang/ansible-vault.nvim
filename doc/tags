@@ -16,10 +16,15 @@ ansible-vault-config-encrypt_vault_id	ansible-vault.txt	/*ansible-vault-config-e
 ansible-vault-config-password_files	ansible-vault.txt	/*ansible-vault-config-password_files*
 ansible-vault-config-vault_ids	ansible-vault.txt	/*ansible-vault-config-vault_ids*
 ansible-vault-contents	ansible-vault.txt	/*ansible-vault-contents*
+ansible-vault-edit-conflicts	ansible-vault.txt	/*ansible-vault-edit-conflicts*
+ansible-vault-encoding	ansible-vault.txt	/*ansible-vault-encoding*
+ansible-vault-file-changes	ansible-vault.txt	/*ansible-vault-file-changes*
 ansible-vault-health	ansible-vault.txt	/*ansible-vault-health*
 ansible-vault-intro	ansible-vault.txt	/*ansible-vault-intro*
 ansible-vault-keymaps	ansible-vault.txt	/*ansible-vault-keymaps*
+ansible-vault-label-errors	ansible-vault.txt	/*ansible-vault-label-errors*
 ansible-vault-mksession	ansible-vault.txt	/*ansible-vault-mksession*
+ansible-vault-password-errors	ansible-vault.txt	/*ansible-vault-password-errors*
 ansible-vault-password-scripts	ansible-vault.txt	/*ansible-vault-password-scripts*
 ansible-vault-passwords	ansible-vault.txt	/*ansible-vault-passwords*
 ansible-vault-paths	ansible-vault.txt	/*ansible-vault-paths*
@@ -27,6 +32,7 @@ ansible-vault-permissions	ansible-vault.txt	/*ansible-vault-permissions*
 ansible-vault-requirements	ansible-vault.txt	/*ansible-vault-requirements*
 ansible-vault-scope	ansible-vault.txt	/*ansible-vault-scope*
 ansible-vault-security	ansible-vault.txt	/*ansible-vault-security*
+ansible-vault-selection	ansible-vault.txt	/*ansible-vault-selection*
 ansible-vault-session-buffers	ansible-vault.txt	/*ansible-vault-session-buffers*
 ansible-vault-shada	ansible-vault.txt	/*ansible-vault-shada*
 ansible-vault-stability-policy	ansible-vault.txt	/*ansible-vault-stability-policy*
@@ -34,9 +40,13 @@ ansible-vault-temporary-files	ansible-vault.txt	/*ansible-vault-temporary-files*
 ansible-vault-troubleshooting	ansible-vault.txt	/*ansible-vault-troubleshooting*
 ansible-vault-trust	ansible-vault.txt	/*ansible-vault-trust*
 ansible-vault-typed-passwords	ansible-vault.txt	/*ansible-vault-typed-passwords*
+ansible-vault-undo	ansible-vault.txt	/*ansible-vault-undo*
 ansible-vault-value-label	ansible-vault.txt	/*ansible-vault-value-label*
 ansible-vault-vault-id-label	ansible-vault.txt	/*ansible-vault-vault-id-label*
 ansible-vault-version-policy	ansible-vault.txt	/*ansible-vault-version-policy*
+ansible-vault-write-errors	ansible-vault.txt	/*ansible-vault-write-errors*
+ansible-vault-write-events	ansible-vault.txt	/*ansible-vault-write-events*
 ansible-vault-write-restrictions	ansible-vault.txt	/*ansible-vault-write-restrictions*
+ansible-vault-yaml	ansible-vault.txt	/*ansible-vault-yaml*
 ansible-vault.nvim	ansible-vault.txt	/*ansible-vault.nvim*
 ansible-vault.setup()	ansible-vault.txt	/*ansible-vault.setup()*
