@@ -193,6 +193,16 @@ local function run_write(session, event)
     error("cannot write a vault buffer with no file name", 0)
   end
 
+  -- For `++p` Neovim has already created the directory.
+  local arguments = vim.trim((vim.v.cmdarg:gsub("%+%+p%f[%s%z]", "")))
+  if arguments ~= "" then
+    error(
+      arguments
+        .. " is not supported for decrypted content; use :w without it (for line endings, set 'fileformat' first)",
+      0
+    )
+  end
+
   local win = vim.api.nvim_get_current_win()
   if not vim.api.nvim_win_is_valid(win) or vim.api.nvim_win_get_buf(win) ~= buf then
     win = nil

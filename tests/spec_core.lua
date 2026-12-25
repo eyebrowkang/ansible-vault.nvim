@@ -608,6 +608,33 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     vim.cmd("silent write")
   end
 
+  for _, command in ipairs({ "VaultDecrypt", "VaultEdit" }) do
+    tests["a save after " .. command .. " refuses ++opt arguments it would ignore"] = function()
+      H.reset_config(H.create_fake_vault())
+      local dir = H.temp_dir()
+      local source, path = H.new_file_buffer(dir, "vault.yml", H.envelope("plain: old\n"))
+      local before = H.read_file(path)
+      vim.cmd(command)
+      H.wait_until(function()
+        return H.lines(0)[1] == "plain: old"
+      end)
+      for _, argument in ipairs({ "++ff=dos", "++enc=latin1", "++p ++ff=dos" }) do
+        local message = H.write_fails("silent write " .. argument)
+        yes(message:find(argument:match("%S+$"), 1, true), message)
+        eq(H.read_file(path), before)
+      end
+
+      if command == "VaultDecrypt" then
+        -- Neovim creates the directory itself.
+        vim.cmd("silent write ++p " .. vim.fn.fnameescape(dir .. "/new/copy.yml"))
+        eq(H.read_file(dir .. "/new/copy.yml"), "plain: old\n")
+      end
+      vim.cmd("silent write")
+      no(H.read_file(path) == before)
+      no(vim.bo[source].modified)
+    end
+  end
+
   tests["a relative :saveas after VaultDecrypt adopts the named target"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
