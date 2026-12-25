@@ -22,7 +22,7 @@ local secure = require("ansible-vault.secure")
 function M.open_float(output, title, filetype)
   -- Explicitly hardened rather than relying on the implicit scratch defaults;
   -- this window shows decrypted content.
-  local buf = secure.create_buffer(false, true)
+  local buf, protected = secure.create_buffer(false, true)
 
   -- Every guard goes on before the decrypted lines do, and each one is read back
   -- rather than assumed: a view whose writes are not refused would put the
@@ -32,13 +32,16 @@ function M.open_float(output, title, filetype)
     vim.bo[buf].buftype = "acwrite"
     vim.bo[buf].bufhidden = "wipe"
   end)
-  local guarded = pcall(vim.api.nvim_create_autocmd, "BufWriteCmd", {
-    buffer = buf,
-    desc = "Refuse to write a read-only vault view",
-    callback = function()
-      error(REFUSED, 0)
-    end,
-  }) and pcall(secure.refuse_partial_writes, buf, REFUSED) and vim.bo[buf].buftype == "acwrite"
+  local guarded = protected
+    and pcall(vim.api.nvim_create_autocmd, "BufWriteCmd", {
+      buffer = buf,
+      desc = "Refuse to write a read-only vault view",
+      callback = function()
+        error(REFUSED, 0)
+      end,
+    })
+    and pcall(secure.refuse_partial_writes, buf, REFUSED)
+    and vim.bo[buf].buftype == "acwrite"
 
   if not guarded then
     pcall(vim.api.nvim_buf_delete, buf, { force = true })

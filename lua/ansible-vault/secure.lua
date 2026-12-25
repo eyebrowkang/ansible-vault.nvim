@@ -70,6 +70,36 @@ vim.api.nvim_create_autocmd("DirChanged", {
   end,
 })
 
+---Keep the options of every protected buffer off that a setting, a plugin or a view
+---turned on again.
+---
+---`OptionSet` does not report most of those, as autocommands do not nest. But a swap
+---file only gets the text of a buffer while Neovim waits for input, or during a write,
+---like the undo file. `SafeState` comes just before Neovim waits for the next command,
+---whatever turned the options on. It does not come before a prompt, such as hit-enter,
+---so the events that settings commonly use are watched as well. Each `protect` puts
+---this behind the autocommands that exist by then.
+local function watch_options()
+  local events = { "SafeState", "BufWritePre", "BufEnter", "BufWinEnter", "WinEnter", "FileType" }
+  vim.api.nvim_create_autocmd(events, {
+    group = vim.api.nvim_create_augroup("ansible_vault_options", { clear = true }),
+    desc = "Keep decrypted buffers out of swap and undo files",
+    callback = function()
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        local saved = vim.b[buf][SAVED_OPTS]
+        if saved then
+          if vim.bo[buf].swapfile then
+            vim.bo[buf].swapfile = false
+          end
+          if saved.plaintext and vim.bo[buf].undofile then
+            vim.bo[buf].undofile = false
+          end
+        end
+      end
+    end,
+  })
+end
+
 ---Disable every buffer-local option that can persist buffer contents to disk.
 ---
 ---Must be called before decrypted content is written into the buffer. Safe to
@@ -86,13 +116,15 @@ function M.protect(buf)
     return false
   end
 
-  if vim.b[buf][SAVED_OPTS] == nil then
-    vim.b[buf][SAVED_OPTS] = {
+  local saved = vim.b[buf][SAVED_OPTS]
+    or {
       swapfile = vim.bo[buf].swapfile,
       undofile = vim.bo[buf].undofile,
       buftype = vim.bo[buf].buftype,
     }
-  end
+  saved.plaintext = true
+  vim.b[buf][SAVED_OPTS] = saved
+  watch_options()
 
   -- Resetting 'swapfile' deletes any swap file that already exists.
   pcall(function()
@@ -156,6 +188,8 @@ function M.restore_writes(buf)
     vim.bo[buf].buftype = saved.buftype or ""
     vim.bo[buf].undofile = saved.undofile
   end)
+  saved.plaintext = false
+  vim.b[buf][SAVED_OPTS] = saved
   M.refresh_name(buf)
 end
 
@@ -168,7 +202,7 @@ end
 ---@param buf integer
 ---@return fun()|nil unprotect Nil when the buffer could not be protected
 function M.protect_temporarily(buf)
-  local was_ordinary = vim.b[buf][SAVED_OPTS] == nil
+  local saved = vim.b[buf][SAVED_OPTS]
   local swapfile, undofile = vim.bo[buf].swapfile, vim.bo[buf].undofile
 
   local function unprotect()
@@ -177,9 +211,7 @@ function M.protect_temporarily(buf)
       vim.bo[buf].swapfile = vim.bo[buf].swapfile or swapfile
       vim.bo[buf].undofile = vim.bo[buf].undofile or undofile
     end)
-    if was_ordinary then
-      vim.b[buf][SAVED_OPTS] = nil
-    end
+    vim.b[buf][SAVED_OPTS] = vim.b[buf][SAVED_OPTS] and saved
   end
 
   if not M.protect(buf) then
@@ -189,19 +221,21 @@ function M.protect_temporarily(buf)
   return unprotect
 end
 
----Replace plaintext with ciphertext, protecting the buffer first.
+---Put plaintext in a buffer or take it out, protecting the buffer first.
+---
+---Checked before the change, not after: by then the secret can be in a swap file.
 ---@param buf integer
----@param replace fun(): boolean, any
+---@param change fun(): boolean, any
 ---@return boolean ok
 ---@return any err
-function M.replace_plaintext(buf, replace)
+function M.change_protected(buf, change)
   local unprotect = M.protect_temporarily(buf)
   if not unprotect then
     return false, M.UNPROTECTED
   end
 
   local tick = vim.b[buf].changedtick
-  local ok, err = replace()
+  local ok, err = change()
   if not ok and vim.b[buf].changedtick == tick then
     unprotect()
   end
@@ -321,27 +355,24 @@ function M.set_plaintext_lines(buf, lines, start_row, end_row)
     return false, "buffer no longer exists"
   end
 
-  -- Checked before the plaintext goes in, not after. A buffer that could not be
-  -- hardened keeps its ciphertext: putting the secret in first and discovering
-  -- the problem afterwards means it is already in a swap file.
-  if not M.protect(buf) then
-    return false, M.UNPROTECTED
-  end
-
-  return M.with_cleared_undo(buf, function()
-    vim.api.nvim_buf_set_lines(buf, start_row or 0, end_row or -1, false, lines)
+  return M.change_protected(buf, function()
+    return M.with_cleared_undo(buf, function()
+      vim.api.nvim_buf_set_lines(buf, start_row or 0, end_row or -1, false, lines)
+    end)
   end)
 end
 
 ---Create a buffer that is safe to hold plaintext from the moment it exists.
 ---@param listed boolean
 ---@param scratch boolean
----@return integer
+---@return integer buf
+---@return boolean protected
 function M.create_buffer(listed, scratch)
   local buf = vim.api.nvim_create_buf(listed, scratch)
+  -- Before `protect` records them, so that they also stay off in what `:edit!` leaves.
   vim.bo[buf].swapfile = false
   vim.bo[buf].undofile = false
-  return buf
+  return buf, M.protect(buf)
 end
 
 ---The option that lets Neovim save a modified buffer without being told to.

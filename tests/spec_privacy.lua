@@ -524,29 +524,31 @@ return function(H, tests)
   ---'nomodifiable' — because the failures they stand in for (a hostile autocmd,
   ---a plugin fighting over buffer options) look exactly like this from inside.
 
-  tests["a View whose guards cannot be installed shows nothing at all"] = function()
-    local fake = H.create_fake_vault()
-    H.reset_config(fake)
-    local source = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
-    local windows = #vim.api.nvim_list_wins()
+  for option, value in pairs({ buftype = "nofile", swapfile = true }) do
+    tests["a View whose guards cannot be installed shows nothing at all (" .. option .. ")"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local source = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("api_key: " .. SECRET .. "\n"))
+      local windows = #vim.api.nvim_list_wins()
 
-    H.sabotage("OptionSet", {
-      pattern = "buftype",
-      callback = function()
-        pcall(function()
-          vim.bo.buftype = "nofile"
-        end)
-      end,
-    })
-    H.command_fails("VaultView")
+      H.sabotage("OptionSet", {
+        pattern = option,
+        callback = function()
+          pcall(function()
+            vim.bo[option] = value
+          end)
+        end,
+      })
+      H.command_fails("VaultView")
 
-    eq(#vim.api.nvim_list_wins(), windows, "no window may be opened for an unguarded view")
-    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-      if buf ~= source and vim.api.nvim_buf_is_loaded(buf) then
-        no(H.text(buf):find(SECRET, 1, true) ~= nil, "no buffer may be left holding the viewed plaintext")
+      eq(#vim.api.nvim_list_wins(), windows, "no window may be opened for an unguarded view")
+      for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        if buf ~= source and vim.api.nvim_buf_is_loaded(buf) then
+          no(H.text(buf):find(SECRET, 1, true) ~= nil, "no buffer may be left holding the viewed plaintext")
+        end
       end
+      yes(H.encrypted(source), "the source must be untouched")
     end
-    yes(H.encrypted(source), "the source must be untouched")
   end
 
   ---A buffer whose hardening will not take must not be given the plaintext at
@@ -579,6 +581,8 @@ return function(H, tests)
     eq(H.read_file(path), before)
     vim.cmd("silent! preserve")
     assert_no_persisted_copy(dirs)
+    vim.cmd("doautocmd SafeState")
+    yes(vim.fn.swapname(buf) ~= "", "crash recovery must still work for the ciphertext")
   end
 
   tests["inline Decrypt does not insert plaintext when protection fails"] = function()
@@ -741,6 +745,98 @@ return function(H, tests)
         no(vim.api.nvim_buf_get_name(buf):find("ansible-vault://", 1, true) ~= nil, "nothing may be left open")
       end
       assert_no_persisted_copy(dirs)
+    end
+  end
+
+  ---Settings that run each time a buffer is shown turn these options on again long
+  ---after they were checked. In another Neovim, because one that runs a script
+  ---never waits for input, which is when it writes swap files. It can wait at a prompt
+  ---as well, right after the command that showed the buffer.
+  for name, case in pairs({
+    ["a decrypted file"] = { open = "VaultDecrypt" },
+    ["a View"] = { open = "VaultView", scratch = true },
+    ["an Edit"] = { open = "VaultEdit", scratch = true },
+    ["a Create"] = { open = "VaultCreate new.yml", scratch = true, input = { "ordinary: file" } },
+    ["a file with a value encrypted"] = { open = "1VaultEncrypt", input = { "api_key: " .. SECRET }, write = true },
+  }) do
+    tests[name .. " stays out of swap and undo files when settings turn them on"] = function()
+      local fake = H.create_fake_vault()
+      local config = H.reset_config(fake)
+      local dirs = persistence_dirs()
+      local text = "api_key: " .. SECRET
+      local path = dirs.base .. "/vault.yml"
+      H.write_file(path, table.concat(case.input or H.envelope(text .. "\n"), "\n") .. "\n")
+
+      local job = vim.fn.jobstart(
+        { vim.v.progpath, "--embed", "--headless", "-u", "NONE", "-i", "NONE" },
+        { rpc = true }
+      )
+      local ok, err = pcall(
+        vim.rpcrequest,
+        job,
+        "nvim_exec_lua",
+        [[
+          local root, config, dirs, path, case, text = ...
+          vim.opt.runtimepath:prepend(root)
+          vim.cmd("runtime plugin/ansible-vault.lua")
+          require("ansible-vault").setup(config)
+          vim.cmd.cd(dirs.base)
+          vim.o.hidden, vim.o.updatecount, vim.o.updatetime = true, 200, 50
+          vim.o.directory, vim.o.undodir = dirs.swap .. "//", dirs.undo
+          vim.cmd("autocmd FileType,BufEnter,WinEnter,BufWinEnter * setlocal swapfile undofile")
+
+          vim.cmd("silent edit " .. path)
+          vim.bo.filetype = "yaml"
+          local before = vim.b.changedtick
+          local source = vim.api.nvim_get_current_buf()
+          vim.cmd("silent " .. case.open)
+          assert(vim.wait(5000, function()
+            if case.scratch then
+              return vim.api.nvim_get_current_buf() ~= source
+            end
+            return vim.b.changedtick ~= before
+          end, 10))
+          if case.open:find("Create") then
+            vim.api.nvim_buf_set_lines(0, 0, -1, false, { text })
+          end
+          return vim.api.nvim_get_current_buf()
+        ]],
+        { H.root, config, dirs, path, case, text }
+      )
+      local secret_buf = err
+      -- Neovim writes all swap files at once, so the ordinary one shows that it did.
+      local function assert_only_ordinary(needle)
+        H.wait_until(function()
+          -- A swap file that is removed again can go away while this reads it.
+          local read, files = pcall(H.grep_under, dirs.swap, needle)
+          return read and #files > 0
+        end, "the other Neovim wrote no swap file")
+        assert_no_persisted_copy(dirs)
+      end
+      ok, err = pcall(function()
+        yes(ok, err)
+        local show = "new ordinary.txt | call setline(1, 'at a prompt') | buffer %d | call getchar()"
+        vim.rpcrequest(job, "nvim_input", ":" .. show:format(secret_buf) .. "<CR>")
+        assert_only_ordinary("at a prompt")
+        vim.rpcrequest(job, "nvim_input", "x")
+
+        vim.rpcrequest(
+          job,
+          "nvim_exec_lua",
+          [[
+            vim.cmd("setlocal swapfile undofile")
+            assert(vim.bo.swapfile and vim.bo.undofile, "precondition: the options are on")
+            vim.api.nvim_buf_set_lines(vim.fn.bufnr("ordinary.txt"), 0, -1, false, { "any time" })
+          ]],
+          {}
+        )
+        if case.write then
+          vim.rpcrequest(job, "nvim_command", "silent write")
+        end
+        assert_only_ordinary("any time")
+      end)
+      vim.fn.jobstop(job)
+      yes(ok, err)
     end
   end
 

@@ -308,7 +308,7 @@ function M.encrypt_region(buf, region, opts)
     -- their next `:w`. The undo history itself is kept: `:undo` bringing back
     -- the value you just encrypted is the behaviour people expect, and it
     -- never leaves memory.
-    local ok, err = secure.replace_plaintext(buf, function()
+    local ok, err = secure.change_protected(buf, function()
       return replace_region(buf, region, lines)
     end)
     if not ok then

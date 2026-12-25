@@ -456,7 +456,7 @@ function M.replace_lines(buf, expected_changedtick, output, success_message)
     -- A change made while 'undolevels' is -1 discards the undo tree, so the
     -- plaintext this content replaces is not left sitting in undo history that a
     -- later 'undofile' write could persist.
-    ok, err = secure.replace_plaintext(buf, function()
+    ok, err = secure.change_protected(buf, function()
       return secure.with_cleared_undo(buf, function()
         vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
       end)
