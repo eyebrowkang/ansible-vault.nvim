@@ -161,6 +161,13 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       return "secret"
     end)
     for _, case in ipairs({
+      { 3, { "? key", ": {", "a: secret,", "b: keep", "}" }, "flow" },
+      { 4, { "? key", ":", "  [", "secret", "]" }, "flow" },
+      { 2, { "vars: {", "a: secret,", "b: keep", "}" }, "flow" },
+      { 2, { "items: [", "secret,", "keep", "]" }, "flow" },
+      { 3, { "list:", "  - {", "  a: secret", "  }" }, "flow" },
+      { 3, { "vars: &v [", "  {x: ']', y: [a, b]}, # ]", "secret", "]" }, "flow" },
+      { 2, { "{", "    a: secret,", "  b: keep", "}" }, "flow" },
       { 1, { "---", "k: v" }, "document marker" },
       { 1, { "--- secret" }, "document marker" },
       { 2, { "k: v", "..." }, "document marker" },
@@ -215,6 +222,8 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     H.reset_config(fake)
     for _, case in ipairs({
       { { "vars: # group", "  other: keep", "", "  # note", "  password: secret" }, "  password: !vault |" },
+      { { "vars: [", "  {x: ']', y: [a, b]}, # ]", "  don't", "]", "password: secret" }, "password: !vault |" },
+      { { "note: |", "  {", "password: secret" }, "password: !vault |" },
       { { "? key", ": value", "password: secret" }, "password: !vault |" },
       { { "items:", "  - first", "  - secret" }, "  - !vault |" },
       { { "items: &defaults", "  - - first", "    - secret" }, "    - !vault |" },

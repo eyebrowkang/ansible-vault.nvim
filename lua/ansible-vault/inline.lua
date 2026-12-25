@@ -123,8 +123,11 @@ function M.resolve_scope(buf, opts, want)
     end
     -- Even a complete-looking vault block can be text inside a larger value.
     if want == "plain" then
-      local start
-      start, region.parent_indent = yaml.value_above(buf, region.start_row, region.lines[1])
+      local start, err
+      start, region.parent_indent, err = yaml.value_above(buf, region.start_row, region.lines[1])
+      if err then
+        return nil, "VaultEncrypt: " .. err
+      end
       if start then
         return nil,
           ("VaultEncrypt: the selection starts inside the value that begins on line %d. "):format(start)

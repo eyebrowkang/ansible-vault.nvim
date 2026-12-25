@@ -59,44 +59,55 @@ function M.indent_width(line)
   return #(line:match("^([ \t]*)") or "")
 end
 
----Cut a trailing `#` comment off a scalar, leaving quoted text alone.
----
----A quote only opens a quoted scalar where one may start — the first non-space
----character, the same rule `parse_key_line` applies to a key. Anywhere else it
----is ordinary data: `don't # deployment password` is the plain scalar `don't`
----with a comment after it, and treating the apostrophe as an opening quote
----would encrypt the comment as part of the password.
----@param quote? string Open quote carried over from the previous line
----@return string text, string|nil open_quote
-function M.strip_comment(line, quote)
-  local escaped, started = false, quote ~= nil
+---Find a key separator or comment outside quotes. A quote only opens at
+---the start of a scalar: the apostrophe in `don't # note` is ordinary data.
+---When scanning earlier lines, also track open flow collections. Their
+---entries can continue at column zero, regardless of the parent's indent.
+local function scan(line, open, key)
+  local quote = open and open.quote
+  local depth = open and open.depth or 0
+  local started = open and open.started
   local i = 1
   while i <= #line do
     local c = line:sub(i, i)
     if quote then
-      if quote == '"' and c == "\\" and not escaped then
-        escaped = true
-      else
-        if c == quote and not escaped then
-          if quote == "'" and line:sub(i + 1, i + 1) == "'" then
-            i = i + 1
-          else
-            quote = nil
-          end
-        end
-        escaped = false
+      if (quote == '"' and c == "\\") or (quote == "'" and line:sub(i, i + 1) == "''") then
+        i = i + 1
+      elseif c == quote then
+        quote = nil
       end
     elseif not started and (c == "'" or c == '"') then
       quote = c
-      started = true
-    elseif c == "#" and (i == 1 or line:sub(i - 1, i - 1):match("%s")) then
-      return line:sub(1, i - 1)
+    elseif c == "#" and (not started or i == 1 or line:sub(i - 1, i - 1):match("%s")) then
+      break
+    elseif key and c == ":" and line:match("^:%f[%s%z]", i) then
+      return i
+    elseif open and (c == "[" or c == "{") then
+      depth, started = depth + 1, false
+    elseif depth > 0 and (c == "]" or c == "}") then
+      depth, started = depth - 1, false
+      if depth == 0 then
+        return
+      end
+    elseif depth > 0 and (c == "," or c == "?" or (c == ":" and line:match("^:%f[%s%z]", i))) then
+      started = false
+    elseif depth > 0 and not started and (c == "!" or c == "&") then
+      i = line:match("^%S+()", i) - 1
     elseif c:match("%S") then
       started = true
     end
     i = i + 1
   end
-  return line, quote
+  if open and (quote or depth > 0) then
+    return nil, { quote = quote, depth = depth, started = started }
+  end
+  if not key then
+    return i
+  end
+end
+
+function M.strip_comment(line)
+  return line:sub(1, scan(line) - 1)
 end
 
 local ESCAPES = {
@@ -178,33 +189,7 @@ function M.parse_key_line(line)
   local dash, after = remainder:match("^(%-[ \t]+)(.*)$")
   dash = dash or ""
   remainder = after or remainder
-  local quote, escaped, colon
-  local i = 1
-  while i <= #remainder do
-    local c = remainder:sub(i, i)
-    if quote then
-      if quote == '"' and c == "\\" and not escaped then
-        escaped = true
-      else
-        if c == quote and not escaped then
-          if quote == "'" and remainder:sub(i + 1, i + 1) == "'" then
-            i = i + 1
-          else
-            quote = nil
-          end
-        end
-        escaped = false
-      end
-    elseif i == 1 and (c == "'" or c == '"') then
-      quote = c
-    elseif c == "#" and (i == 1 or remainder:sub(i - 1, i - 1):match("%s")) then
-      return nil
-    elseif c == ":" and (i == #remainder or remainder:sub(i + 1, i + 1):match("[ \t]")) then
-      colon = i
-      break
-    end
-    i = i + 1
-  end
+  local colon = scan(remainder, nil, true)
   if not colon then
     return nil
   end
@@ -291,22 +276,14 @@ end
 ---A value on its own line still belongs to the preceding key or dash, so
 ---its continuation can be indented less than its first line.
 local function value_start(line, col, base)
-  while line:sub(col, col) == "-" do
-    if col == #line then
-      return col - 1, ""
-    end
-    local after = line:match("^%-[ \t]+()", col)
-    if not after then
-      break
-    end
-    base, col = col - 1, after
+  -- Explicit keys are not selectable, but their values can still open
+  -- a quoted scalar or a flow collection that spans the next lines.
+  local explicit = false
+  while line:match("^[-?:]%f[%s%z]", col) do
+    explicit = explicit or line:sub(col, col) ~= "-"
+    base, col = col - 1, line:match("^.[ \t]*()", col)
   end
 
-  -- Neither side of an explicit key is a standalone selection. Its
-  -- indented children belong to it, but the next peer does not.
-  if line:match("^[?:]%f[%s%z]", col) then
-    return col - 1, line:sub(col)
-  end
   if line:find(":", col, true) then
     -- Avoid decoding every simple key in a large mapping.
     local rest = line:match("^[%w_.-]+:[ \t]+(.*)", col)
@@ -320,16 +297,16 @@ local function value_start(line, col, base)
       return col - 1, key.rest
     end
   end
-  return base, line:sub(col)
+  return base, line:sub(col), explicit
 end
 
 function M.is_document_marker(line)
   return line:match("^%-%-%-%f[%s%z]") or line:match("^%.%.%.%f[%s%z]")
 end
 
-local function scan_line(line, row, base, start, quote, tag)
-  if quote then
-    local _, remaining = M.strip_comment(line, quote)
+local function scan_line(line, row, base, start, open, tag)
+  if open then
+    local _, remaining = scan(line, open)
     return base, start, remaining
   end
   local col = line:find("%S")
@@ -341,21 +318,21 @@ local function scan_line(line, row, base, start, quote, tag)
     return base, start, nil, tag
   end
 
-  local rest
-  base, rest = value_start(line, col, base)
+  local rest, explicit
+  base, rest, explicit = value_start(line, col, base)
   local value_col, tagged = skip_properties(rest, 1)
   rest = rest:sub(value_col)
   if rest == "" or rest:sub(1, 1) == "#" then
     -- An anchor on its own line still belongs to the preceding tagged value.
-    if tagged then
+    if tagged or explicit then
       tag = row
     elseif col - 1 <= base then
       tag = nil
     end
     return base, nil, nil, tag
   end
-  if rest:match("^[\"']") then
-    local _, remaining = M.strip_comment(rest)
+  if rest:match("^[\"'%[{]") then
+    local _, remaining = scan(rest, {})
     return base, row, remaining
   end
   return base, row
@@ -366,15 +343,19 @@ end
 ---scalar and read in batches so a long file need not be copied into Lua.
 ---@return integer|nil first line of a value containing the start of the range
 ---@return integer|nil indentation of the key or dash above a standalone value
+---@return string|nil err
 function M.value_above(buf, row, line)
-  local base, start, quote, tag = -1, nil, nil, nil
+  local base, start, open, tag = -1, nil, nil, nil
   for offset = 0, row - 2, 1024 do
     local lines = vim.api.nvim_buf_get_lines(buf, offset, math.min(offset + 1024, row - 1), false)
     for i, previous in ipairs(lines) do
-      base, start, quote, tag = scan_line(previous, offset + i, base, start, quote, tag)
+      base, start, open, tag = scan_line(previous, offset + i, base, start, open, tag)
     end
   end
-  if start and (quote or M.indent_width(line) > base or not line:find("%S")) then
+  if open and open.depth > 0 then
+    return start, nil, "convert the flow collection on line " .. start .. " to block style before encrypting a value"
+  end
+  if start and (open or M.indent_width(line) > base or not line:find("%S")) then
     return start
   end
   -- A standalone scalar would gain a second tag. A child key or list item
