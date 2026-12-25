@@ -287,6 +287,7 @@ line. Disable that setting if you want to use a file instead.
 
 `<Tab>` completes flags, paths and both halves of a vault ID. It offers the
 current vault or inline block's label first, then other project labels.
+Completion keeps any text after the cursor, including closing quotes.
 Quote paths with spaces or escape the spaces with backslashes. Only
 `--vault-password-file` and `--vault-id` can be repeated.
 
@@ -355,8 +356,8 @@ save you request with Decrypt.
 
 Run `:checkhealth ansible-vault` from the file you want to check. The report
 names the file or working directory and shows the active credential sources.
-It checks Neovim, the executable and password file permissions, and lists
-privacy warnings. It does not ask for a password.
+It checks Neovim, the executable and password file permissions, and reports
+privacy settings and warnings. It does not ask for a password.
 
 - Command missing? Check that your plugin manager has loaded the plugin.
 - Executable missing? Install Ansible or set `ansible_vault_path`.

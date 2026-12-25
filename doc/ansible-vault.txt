@@ -248,7 +248,10 @@ and Rekey. Other YAML entries are left unchanged.
     |ansible-vault-permissions|.
 
     A leading `%` in {file} stands for the current file name and accepts
-    the modifiers `:p` `:~` `:.` `:h` `:t` `:r` `:e`. The suffix is literal.
+    modifiers in the same order as |:edit|. Use `:p` once at most, then
+    any number of `:.` or `:~`, then any number of `:h`, then at most one
+    `:t`, then any number of `:e` or `:r`. The remaining suffix is literal.
+    For example, `%:r:test.yml` appends `:test.yml` to the file stem.
     Use `:VaultCreate %:h/new.yml` to create a file in the same directory.
     For a name starting with a literal `%`, use `./%name.yml`.
     `#`, `#3` and `<cfile>` accept the same modifiers as whole arguments
@@ -447,7 +450,10 @@ cursor or the whole vault first. Next come the labels in `vault_ids` and
 
 File names are matched by prefix without expanding wildcards. Completion
 keeps a leading `~`, `$VAR` or Create's `%:h/` and handles quoted or escaped
-spaces. Use `./-name` for a file starting with a dash. In a vault ID,
+spaces. In the middle of an argument, <Tab> preserves the text after the
+cursor, including a closing quote. If no name matches both ends, move to
+the end of the argument and try again.
+Use `./-name` for a file starting with a dash. In a vault ID,
 `dev@./prompt` names a file and `dev@prompt` asks for a password.
 
                                                 *ansible-vault-keymaps*
@@ -850,7 +856,7 @@ OUTSIDE THIS PROTECTION
   type; see |ansible-vault-shada|. The plugin does not change global 'shada'.
   With 'clipboard' set, the same text also reaches the system clipboard.
 - Global 'backup' and 'writebackup' remain unchanged and still apply outside
-  managed writes. The health check reports relevant warnings.
+  managed writes. See |ansible-vault-health| for backup diagnostics.
 - Other plugins, including language servers and AI completion, can read
   decrypted text. A language server already attached to a buffer receives
   what |:VaultDecrypt| puts in it.
@@ -876,8 +882,11 @@ setup, the environment and Ansible configuration for readability, file type
 and permissions. It does not run password scripts, prompt or verify passwords.
 
 The global options checked are 'shada', 'backup', 'writebackup', 'autowrite'
-and 'autowriteall'. A temporary backup can contain plaintext even with
-'backupcopy' set to "auto". See |ansible-vault-security|.
+and 'autowriteall'. The report warns when 'backup' is on or when
+'writebackup' is on with 'backupcopy' set to "yes". With other 'backupcopy'
+settings, including the default "auto", enabled 'writebackup' produces an
+informational message about temporary plaintext backups.
+See |ansible-vault-security|.
 
                                             *ansible-vault-troubleshooting*
 Command not found ~

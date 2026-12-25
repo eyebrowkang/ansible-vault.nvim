@@ -252,8 +252,9 @@ Ansible 凭据；加密只用选定的凭据，它不可用时会停止，不写
 vault ID，包括命令行指定的凭据。如果希望改用文件，请关闭该设置。
 
 `<Tab>` 会补全选项、路径、vault ID 的标签和 `@` 后的来源。补全标签时，当前文件
-或 inline block 的标签排在项目其他标签之前。路径含空格时，用配对的引号包住路径，
-或用反斜杠转义空格。只有 `--vault-password-file` 和 `--vault-id` 可以重复指定。
+或 inline block 的标签排在项目其他标签之前。补全会保留光标后的文字和右引号。
+路径含空格时，用配对的引号包住路径，或用反斜杠转义空格。
+只有 `--vault-password-file` 和 `--vault-id` 可以重复指定。
 
 六类命令参数、引号用法、标签选择和完整优先级，见
 `:help ansible-vault-command-args` 与 `:help ansible-vault-passwords`。
@@ -307,7 +308,7 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 ## 排错
 
 在要排查的文件中运行 `:checkhealth ansible-vault`。报告会标明检查的文件或工作目录，
-检查 Neovim、可执行文件、凭据来源和文件权限，并列出隐私警告。检查不会询问密码。
+检查 Neovim、可执行文件、凭据来源和文件权限，并列出隐私相关设置及警告。检查不会询问密码。
 
 - 找不到命令？确认插件管理器已经加载插件。
 - 找不到可执行文件？安装 Ansible，或设置 `ansible_vault_path`。
