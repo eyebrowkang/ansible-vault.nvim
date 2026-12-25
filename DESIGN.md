@@ -70,6 +70,11 @@ invariants, not preferences.
   any script it starts. The plugin runs the scripts first, reads the settings
   itself, and passes every source as a flag. So it also has to refuse a config
   that Ansible would reject.
+- An error message **names paths and never quotes content**. The path of a
+  password file is what the user needs to find the cause. Of the output of
+  `ansible-vault` only the line with the error is shown, because the lines below
+  it quote input it cannot decrypt. A line with a known password is dropped, not
+  blanked out: the gaps would give a short password away.
 - Edit **keeps the key and label** the vault had. Changing a value is no request
   to change who can read it, so defaults do not apply; only an argument on that
   command does.

@@ -631,6 +631,14 @@ vault ID, for example `default@~/bin/pass-client`.
 Standard input is empty, so a script cannot ask you anything. It does not see
 passwords you type for other identities. See also |ansible-vault-trust|.
 
+What a script writes to standard error is not shown. If a password cannot be
+loaded, run the script in a terminal to see why.
+
+A script has 30 seconds to finish, and so has each run of `ansible-vault`. A
+process that the script leaves running, such as an agent, counts too as long
+as it keeps the script's standard output open. Start it with standard output
+redirected, for example `my-agent >/dev/null &`.
+
 A named pipe can be a password source too. It is read once when a vault is
 opened and once for each save, so whatever writes to it has to supply the
 password each time. The password in it cannot be encrypted.
@@ -791,8 +799,11 @@ PROTECTED BUFFERS
   this; see |ansible-vault-write-restrictions|.
 - The plugin does not write interactive passwords to files or cache them
   between operations. A macro you are recording does keep them; see
-  |ansible-vault-shada|. Error messages do not expose raw command output or
-  passwords.
+  |ansible-vault-shada|.
+- Error messages can contain the path of a password file or script, and the
+  line in which `ansible-vault` states its error. That line is left out if it
+  contains a password you typed or a script supplied. Decrypted output is
+  never shown.
 - Failed encryption and conflicting saves do not overwrite the source or
   discard unsaved edits.
 - A Decrypt save intentionally produces plaintext, including temporary output
