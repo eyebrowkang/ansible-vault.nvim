@@ -174,6 +174,14 @@ return function(H, tests)
     end
   end
 
+  tests["completion distinguishes files from flags and prompt sources"] = function()
+    local dir = completion_dir()
+    H.write_file(dir .. "/--odd", "")
+    H.write_file(dir .. "/prompt", "")
+    eq(complete("VaultEncrypt --vault-password-file --"), { "./--odd" })
+    eq(complete("VaultEncrypt --vault-id dev@pro"), { "dev@prompt", "dev@prompt_ask_vault_pass", "dev@./prompt" })
+  end
+
   tests["completion still offers the flags a command accepts"] = function()
     completion_dir()
     eq(complete("VaultDecrypt --"), { "--ask-vault-password", "--vault-id", "--vault-password-file" })

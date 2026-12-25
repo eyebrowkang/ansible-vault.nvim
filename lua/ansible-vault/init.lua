@@ -424,9 +424,10 @@ local function complete_vault_id(lead, can_ask, line)
     end
   end
   for _, path in ipairs(file_names(source)) do
-    if can_ask or not credentials.is_prompt_source(path) then
-      table.insert(candidates, label .. "@" .. path)
+    if credentials.is_prompt_source(path) then
+      path = "./" .. path
     end
+    table.insert(candidates, label .. "@" .. path)
   end
   return candidates
 end
