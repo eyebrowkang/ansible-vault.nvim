@@ -147,10 +147,12 @@ that looks like `key: value`, VaultEncrypt reports where the value begins and
 leaves the buffer unchanged.
 
 Quoted keys, indentation, list items and value content are preserved, including
-meaningful whitespace and newlines. A trailing comment stays on the encrypted
-header, as in `key: !vault | # note`. To keep it through Decrypt, put it on a
-separate line above the key. A multiline value can come back from Decrypt as
-one double-quoted line.
+meaningful whitespace and newlines. Use `key: ""` for an empty string.
+Decrypt may add quotes or write a multiline value as one double-quoted line.
+
+Trailing comments stay on the encrypted header through Encrypt, Edit and
+Rekey, as in `key: !vault | # note`. Decrypt puts the comment after the value
+or the literal block indicator.
 
 To View, Decrypt, Edit or Rekey a value, put the cursor anywhere inside its
 `!vault` block, or select the complete block. Keyless blocks, including list

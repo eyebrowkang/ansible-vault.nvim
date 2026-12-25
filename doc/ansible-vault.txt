@@ -27,7 +27,6 @@ TABLE OF CONTENTS                                   *ansible-vault-contents*
 
 Encrypt, decrypt, view, edit and rekey whole Ansible Vault files or individual
 inline YAML `!vault` values. |:VaultCreate| creates encrypted files only.
-Range encryption provides Ansible's `encrypt_string` capability.
 
 Choose the command by what you want to save:
 
@@ -102,6 +101,14 @@ without changing the buffer. If the value starts on the line below `key:`,
 start your selection there. An anchor after `key:` is fine. Remove any tag
 such as `!!str` there before encrypting the value.
 
+Ansible reads inline `!vault` values as strings. Encrypting unquoted `yes`,
+`012` or `null` stores the literal text. |:VaultDecrypt| writes `"yes"`, `"012"`
+or `"null"`. Encrypt the whole file to preserve YAML types.
+
+Use `key: ""` for an empty string. A bare `key:` has no value to encrypt.
+You can also clear a string in |:VaultEdit| and rekey the empty string with
+|:VaultRekey|.
+
 Keep document markers (`---` and `...`) on separate lines outside the range.
 Use ordinary `key: value` entries or `- value` list items. |:VaultEncrypt|
 rejects explicit keys (`? key` and `: value`) and values inside flow
@@ -129,14 +136,19 @@ including spaces, newlines and escaped NUL bytes. Keys such as `-foo` and
 `"a # b"` are supported. Control characters in a key appear as escapes in
 the |:VaultEdit| buffer name. Saving keeps the key as written in the YAML.
 
-A trailing comment on a value or literal block header stays on the encrypted
-header, as in `key: !vault | # note`. To keep a comment through |:VaultDecrypt|,
-put it on a separate line above the key.
+A trailing comment stays on the encrypted header through Encrypt, Edit and
+Rekey, as in `key: !vault | # note`. Decrypt puts it after the value or the
+literal block indicator, as in `key: value # note` or `key: |2- # note`.
 
-Scalar presentation may change. A multiline value is decrypted to a literal
-block, or to one double-quoted line where the blank lines or comments below it
-would change the value of a block. Select the complete result to encrypt it
-again.
+Scalar presentation may change. Decrypt quotes ambiguous strings and escapes
+control characters and Unicode line breaks. Multiline values can come back
+as one double-quoted line, including when followed by a blank line or a
+deeply indented comment. Select the complete result to encrypt it again.
+
+For hand-written ciphertext, use `!vault |` and indent every ciphertext
+line equally. The plugin can open a folded `!vault >` block or one whose
+indentation digit disagrees with the body, even when Ansible cannot read
+it. Replace the indicator with `|` and keep the ciphertext indented.
 
 Keyless `!vault` blocks, including list items, support Decrypt, View, Edit
 and Rekey. Other YAML entries are left unchanged.
@@ -152,8 +164,9 @@ and Rekey. Other YAML entries are left unchanged.
     plaintext. Write once you see the success message. If the command fails
     or you cancel it, the plaintext can be written again.
 
-    With a range, replace one scalar with an inline `!vault` value. For
-    example, `password: secret` becomes: >yaml
+    With a range, replace one scalar with an inline `!vault` value, like
+    `ansible-vault encrypt_string`. For example, `password: secret`
+    becomes: >yaml
         password: !vault |
           $ANSIBLE_VAULT;1.1;AES256
           3132333435...
@@ -333,9 +346,10 @@ and Rekey. Other YAML entries are left unchanged.
 
     Whole file:
         Requires an encrypted, file-backed buffer with no unsaved changes.
-        Saves new ciphertext directly to the original file and updates
-        the buffer. A failure or intervening file change leaves the
-        original file untouched.
+        Accepts extra empty lines at the end of the file. Saves new
+        ciphertext directly to the original file and updates the buffer.
+        A failure or intervening file change leaves the original file
+        untouched.
 
     Inline value:
         Replaces only that ciphertext block in the source buffer; save

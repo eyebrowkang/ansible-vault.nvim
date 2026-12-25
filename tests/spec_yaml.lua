@@ -7,14 +7,14 @@ return function(H, tests)
 
   --- YAML shapes --------------------------------------------------------
 
-  tests["every inline block shape ansible accepts is parsed"] = function()
+  tests["inline blocks can be read even with a hand-written indicator"] = function()
     local body = "          $ANSIBLE_VAULT;1.2;AES256;prod\n          6162636465"
     local cases = {
       { "canonical", "password: !vault |\n" .. body, "password" },
       { "chomping indicator", "password: !vault |-\n" .. body, "password" },
       { "indent indicator", "password: !vault |2-\n" .. body, "password" },
-      -- Ansible writes `|`, but a hand-written `>` block holds the same payload
-      -- and refusing to read it would strand the value.
+      -- Recover the original ciphertext lines even when YAML would fold them
+      -- or retain extra indentation that prevents Ansible from opening them.
       { "folded scalar", "password: !vault >\n" .. body, "password" },
       { "trailing comment", "password: !vault | # note\n" .. body, "password" },
       { "double quoted key", '"password": !vault |\n' .. body, "password" },
@@ -102,8 +102,6 @@ return function(H, tests)
   end
 
   tests["a folded plaintext scalar is refused rather than guessed at"] = function()
-    -- Reading a `>` envelope is safe; turning a folded *plaintext* scalar into
-    -- one is not, because folding rewrites the value's newlines.
     local parsed, err = yaml.parse_plaintext({ "password: >", "  first", "  second" }, true)
     eq(parsed, nil)
     yes(err ~= nil and err:find("folded", 1, true) ~= nil, tostring(err))
