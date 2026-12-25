@@ -2561,6 +2561,40 @@ end
     end
   end
 
+  for _, command in ipairs({ "1VaultEncrypt", "1,3VaultRekey --new-vault-password-file ", "VaultEdit" }) do
+    tests["an inline value without a label does not get the one of the whole file: " .. command] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local plain = H.inline("old", "api_key:")
+      local inner = table.concat(plain, "\n") .. "\n"
+      local buf = H.new_file_buffer(fake.dir, "vars.yml", H.envelope(inner, nil, "prod"))
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(buf)[1] == "api_key: !vault |"
+      end)
+      local before = H.text(buf)
+      if command == "VaultEdit" then
+        H.open_scratch("1,3VaultEdit", buf)
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "new" })
+        vim.cmd("silent write")
+      elseif command:find("Rekey") then
+        vim.cmd(command .. vim.fn.fnameescape(H.make_password_file(fake.dir, "new-pass", "new")))
+      else
+        vim.cmd("1,3VaultDecrypt")
+        H.wait_until(function()
+          return H.text(buf) == "api_key: old"
+        end)
+        before = H.text(buf)
+        vim.cmd(command)
+      end
+      H.wait_until(function()
+        return H.text(buf) ~= before
+      end)
+      eq(vim.trim(H.lines(buf)[2]), "$ANSIBLE_VAULT;1.1;AES256", H.text(buf))
+      no(H.notification_contains("with vault ID"), H.notification_text())
+    end
+  end
+
   ---Plugins that swap two lines replace the text and leave the lines in place.
   for name, other in pairs({ ["two labels"] = "dev", ["a label and none"] = false }) do
     tests["range Encrypt does not mix up the vault IDs of swapped values: " .. name] = function()

@@ -267,20 +267,22 @@ function M.encrypt_region(buf, region, opts)
   local planned_tick = buffer.changedtick(buf)
   local context = buffer.capture_context(buf)
 
-  local label, candidates = buffer.value_label(buf, parsed.key, region.start_row, region.end_row)
-  context.header_label = label or context.header_label
+  local value, candidates = buffer.value_label(buf, parsed.key, region.start_row, region.end_row)
+  if value then
+    context.header_label = value.label
+  end
 
   local operation = buffer.start_operation(buf, "encrypt")
   if not operation then
     return
   end
   local labels = {}
-  for _, value in ipairs(candidates) do
-    if value.label and not vim.list_contains(labels, value.label) then
-      table.insert(labels, value.label)
+  for _, candidate in ipairs(candidates) do
+    if candidate.label and not vim.list_contains(labels, candidate.label) then
+      table.insert(labels, candidate.label)
     end
   end
-  if not label and #labels > 0 and not (opts and opts.encrypt_vault_id) then
+  if not value and #labels > 0 and not (opts and opts.encrypt_vault_id) then
     local had = table.concat(labels, " or ")
     vim.notify(
       ("A value decrypted in this buffer had vault ID %s, and this may be that value. "):format(had)
@@ -333,8 +335,8 @@ function M.encrypt_region(buf, region, opts)
       return
     end
 
-    for _, value in ipairs(candidates) do
-      value.settled = true
+    for _, candidate in ipairs(candidates) do
+      candidate.settled = true
     end
     vim.notify("Value encrypted successfully" .. buffer.label_note(output, context), vim.log.levels.INFO)
     plaintext.warn_backup(buf)
@@ -368,10 +370,7 @@ function M.decrypt_region(buf, region, opts)
   if not operation then
     return
   end
-  local context = buffer.capture_context(buf)
-  if parsed.header and parsed.header.label then
-    context.header_label = parsed.header.label
-  end
+  local context = buffer.capture_context(buf, parsed.header)
 
   op.credentials(function(creds)
     if not creds then
@@ -418,7 +417,7 @@ function M.decrypt_region(buf, region, opts)
       end
 
       local last_row = region.start_row + #replacement - 1
-      buffer.remember_value_label(buf, parsed.key, parsed.header and parsed.header.label, region.start_row, last_row)
+      buffer.remember_value_label(buf, parsed.key, parsed.header.label, region.start_row, last_row)
       plaintext.enter(buf, signature, conflict)
       vim.notify(string.format("%s decrypted in place", parsed.var_name or "Value"), vim.log.levels.INFO)
     end, opts, creds)
@@ -432,10 +431,7 @@ end
 function M.view_region(buf, region, opts)
   local parsed = region.parsed
   local filetype = vim.bo[buf].filetype
-  local context = buffer.capture_context(buf)
-  if parsed.header and parsed.header.label then
-    context.header_label = parsed.header.label
-  end
+  local context = buffer.capture_context(buf, parsed.header)
 
   op.credentials(function(creds)
     if not creds then
@@ -478,10 +474,7 @@ function M.rekey_region(buf, region, opts)
   if not operation then
     return
   end
-  local context = buffer.capture_context(buf)
-  if parsed.header and parsed.header.label then
-    context.header_label = parsed.header.label
-  end
+  local context = buffer.capture_context(buf, parsed.header)
 
   local planned_tick = buffer.changedtick(buf)
 

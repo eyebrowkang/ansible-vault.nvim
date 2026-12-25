@@ -397,7 +397,7 @@ function M.remember_value_label(buf, key, label, start_row, end_row)
   })
 end
 
----Find the label that the value on these lines had before it was decrypted.
+---Find what is known about the value on these lines from before it was decrypted.
 ---
 ---Its content and key may have changed, but it has to start on the line that was
 ---tracked and take in all that became of it. A value that was deleted, split or
@@ -407,7 +407,7 @@ end
 ---@param key string|nil
 ---@param start_row integer 1-based, inclusive
 ---@param end_row integer 1-based, inclusive
----@return string|nil label
+---@return AnsibleVaultValueLabel|nil value
 ---@return AnsibleVaultValueLabel[] candidates The value itself, or those it may be
 function M.value_label(buf, key, start_row, end_row)
   local same, others, deleted, owner = {}, {}, {}, nil
@@ -430,7 +430,7 @@ function M.value_label(buf, key, start_row, end_row)
   end
   if #same == 1 and #others == 0 then
     if not owner or same[1].key == key then
-      return same[1].label, same
+      return same[1], same
     end
     table.insert(others, owner)
   end
@@ -451,8 +451,9 @@ end
 ---Records the header as a side effect, and must therefore be called before the
 ---buffer is decrypted.
 ---@param buf? integer
+---@param value? AnsibleVaultHeader Of the inline value it is about. One without a label must not get the file's
 ---@return { file_path?: string, header_label?: string }
-function M.capture_context(buf)
+function M.capture_context(buf, value)
   local context = {}
   if buf and vim.api.nvim_buf_is_valid(buf) then
     M.remember_header(buf)
@@ -461,7 +462,11 @@ function M.capture_context(buf)
     if name ~= "" then
       context.file_path = name
     end
-    context.header_label = vim.b[buf].ansible_vault_label
+    if value then
+      context.header_label = value.label
+    else
+      context.header_label = vim.b[buf].ansible_vault_label
+    end
   end
   if not context.file_path then
     context.file_path = vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf())

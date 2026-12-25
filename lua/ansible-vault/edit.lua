@@ -1530,8 +1530,7 @@ function M.edit_inline(source, block, opts)
 
   local win = vim.api.nvim_get_current_win()
   local tick = buffer.changedtick(source)
-  local context = buffer.capture_context(source)
-  context.header_label = parsed.header.label
+  local context = buffer.capture_context(source, parsed.header)
 
   opts = edit_options(opts, context)
   if not opts then
