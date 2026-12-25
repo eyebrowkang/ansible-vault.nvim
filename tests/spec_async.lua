@@ -1291,19 +1291,6 @@ end
 
   --- The source end of an inline edit -----------------------------------
 
-  tests["inline Edit refuses to write back when the source was renamed"] = function()
-    local _, source, scratch, path, input = inline_edit_fixture()
-    local disk = H.read_file(path)
-    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
-    vim.api.nvim_buf_set_name(source, path .. ".renamed")
-    local message = H.write_fails()
-    yes(message:find("renamed", 1, true), message)
-    yes(message:find("ansible-vault-troubleshooting", 1, true), message)
-    eq(H.lines(source), input, "the block must be left exactly as it was")
-    eq(H.read_file(path), disk)
-    yes(vim.bo[scratch].modified)
-  end
-
   ---Decrypt the value that starts on `row`, to see which one a save replaced.
   local function value_at(buf, row)
     vim.api.nvim_set_current_buf(buf)
@@ -1361,6 +1348,75 @@ end
     end
   end
 
+  ---The value is still in the same buffer, whatever that one is called now.
+  for _, case in ipairs({ { "write", "no name" }, { "saveas", "no name" }, { "saveas", "another name" } }) do
+    tests["inline Edit writes back after :" .. case[1] .. " in a source that had " .. case[2]] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local source = case[2] == "another name" and H.new_file_buffer(fake.dir, "vars.yml", H.inline("old"))
+        or H.new_buffer(H.inline("old"))
+      local scratch = H.open_scratch("VaultEdit", source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+      vim.cmd("wincmd p")
+      vim.cmd("silent " .. case[1] .. " " .. vim.fn.fnameescape(fake.dir .. "/named.yml"))
+      eq(vim.api.nvim_get_current_buf(), source)
+
+      eq(H.open_scratch("VaultEdit", source), scratch, "the value must still lead to its edit")
+      H.clear_notifications()
+      vim.cmd("silent write")
+      yes(H.notification_contains("back into named.yml"), H.notification_text())
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      eq(value_at(source, 1), "new")
+    end
+  end
+
+  tests["inline Edit can save after its source got a name, was wiped and opened again"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local path = fake.dir .. "/named.yml"
+    local source = H.new_buffer(H.inline("old"))
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+    vim.cmd("wincmd p")
+    vim.cmd("silent write " .. vim.fn.fnameescape(path))
+    vim.cmd("bwipeout")
+    vim.api.nvim_set_current_win(vim.fn.win_findbuf(scratch)[1])
+    local message = H.write_fails()
+    yes(message:find("open the file again", 1, true), message)
+    vim.cmd("split")
+    source = H.open_file(path)
+    eq(H.open_scratch("VaultEdit", source), scratch)
+    vim.cmd("silent write")
+    eq(value_at(source, 1), "new")
+  end
+
+  ---Neovim drops the buffer-local autocommands of a buffer when it gets a name.
+  tests["inline Edit does not write to a copy after its source got a name and was read again"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local path = fake.dir .. "/named.yml"
+    local section = H.inline("shared", "  password:")
+    local input = vim.list_extend({ "first:" }, section)
+    vim.list_extend(input, vim.list_extend({ "second:" }, section))
+    local source = H.new_buffer(input)
+    vim.api.nvim_win_set_cursor(0, { 2, 0 })
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+    vim.cmd("wincmd p")
+    vim.cmd("silent write " .. vim.fn.fnameescape(path))
+    H.write_file(path, table.concat(vim.list_slice(input, #section + 2), "\n") .. "\n")
+    vim.cmd("silent edit!")
+    local after = H.lines(source)
+    eq(after[1], "second:", "precondition: the copy is on the lines of the first value")
+
+    vim.cmd("sbuffer " .. scratch)
+    H.write_fails("silent write!")
+    eq(H.lines(source), after)
+    yes(vim.bo[scratch].modified)
+  end
+
   ---Where the value is has to be certain: anything else could overwrite a value
   ---the user never opened.
   for how, change in pairs({
@@ -1391,14 +1447,17 @@ end
   for how, change in pairs({
     ["replaced with the whole buffer"] = "%!cat",
     ["read again"] = "edit!",
-    ["closed and opened again"] = "bwipeout",
+    ["wiped and opened again"] = "bwipeout",
   }) do
     tests["inline Edit can save after its source was " .. how .. " and Edit was run again"] = function()
       local _, source, scratch, path = inline_edit_fixture()
       vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
       vim.cmd("wincmd p")
       vim.cmd("silent " .. change)
-      if change == "bwipeout" then
+      if how:find("opened again", 1, true) then
+        vim.api.nvim_set_current_win(vim.fn.win_findbuf(scratch)[1])
+        local message = H.write_fails()
+        yes(message:find("open the file again, run :VaultEdit", 1, true), message)
         vim.cmd("split")
         source = H.open_file(path)
       end

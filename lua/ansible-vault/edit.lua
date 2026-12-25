@@ -40,15 +40,13 @@ local yaml = require("ansible-vault.yaml")
 ---@field context { file_path?: string, header_label?: string }
 ---@field filetype? string
 ---@field source_buf? integer Buffer the ciphertext came from
----@field source_name? string Original source buffer name
----@field source_label? string Human-readable source name
+---@field source_name? string Name of the inline source when Edit opened, or when that buffer was last unloaded
 ---@field source_signature? table What the file of an inline source was when Edit opened
 ---@field return_buf? integer Safe buffer to show after a successful write
 ---@field opened_win? integer Window this session split open for itself
 ---@field origin_win? integer Window `opened_win` was split from
 ---@field block_lines? string[] Encrypted block this value came from
 ---@field block_mark? integer Extmark following that block in the source buffer
----@field block_autocmd? integer Autocommand that drops the mark when the source is read again
 ---@field only_copy? boolean Whether the source held that block just once
 ---@field parsed? table YAML prefix and vault metadata
 ---@field value_name? string Human-readable inline value name
@@ -77,6 +75,22 @@ end
 
 --- Delivering the ciphertext ------------------------------------------------
 
+---What the buffer an inline value came from is called now, or was before it closed.
+---@param session AnsibleVaultEditSession
+---@return string
+local function source_name(session)
+  local source = session.source_buf
+  return buffer.is_valid(source) and vim.api.nvim_buf_get_name(source) or session.source_name
+end
+
+---What to call that buffer in a message.
+---@param session AnsibleVaultEditSession
+---@return string
+local function source_label(session)
+  local name = source_name(session)
+  return name ~= "" and vim.fn.fnamemodify(name, ":t") or "the unnamed buffer it came from"
+end
+
 ---Where the block an inline session is editing starts now.
 ---@param session AnsibleVaultEditSession
 ---@return integer|nil row 1-based; nil once the block was deleted, replaced or read again
@@ -84,6 +98,37 @@ local function tracked_row(session)
   local mark =
     vim.api.nvim_buf_get_extmark_by_id(session.source_buf, BLOCK_MARKS, session.block_mark, { details = true })
   return mark[1] and not mark[3].invalid and mark[1] + 1 or nil
+end
+
+---Whether the block an inline session is editing can be replaced.
+---
+---It does not matter what the source is called now, only that this is the value
+---that Edit opened.
+---@param session AnsibleVaultEditSession
+---@return boolean ok
+---@return string|nil err
+local function check_inline_source(session)
+  local source = session.source_buf
+  if not buffer.is_valid(source) then
+    return false,
+      "the buffer this value came from no longer exists; nothing was written back. "
+        .. (
+          source_name(session) == "" and "This buffer's text is not lost; copy it from here"
+          or RECONNECT:format("open the file again, ", "the value")
+        )
+  end
+
+  -- Both, because either can hold for a value the user never opened: ciphertext
+  -- can be copied, and other text can end up on the lines that were tracked.
+  local row = tracked_row(session)
+  local lines = row and vim.api.nvim_buf_get_lines(source, row - 1, row - 1 + #session.block_lines, false)
+  if not vim.deep_equal(lines, session.block_lines) then
+    return false,
+      ("the encrypted value in %s was changed, replaced or read again; nothing was written back. "):format(
+        source_label(session)
+      ) .. RECONNECT:format("", "the value")
+  end
+  return true, nil
 end
 
 ---Whether the ciphertext still has a place to go: for a whole file, the source is
@@ -95,40 +140,28 @@ end
 ---@return boolean ok
 ---@return string|nil err
 local function check_source(session)
-  if session.kind == "create" then
+  if session.kind == "inline" then
+    return check_inline_source(session)
+  elseif session.kind == "create" then
     return true, nil
   end
 
-  local source, inline = session.source_buf, session.kind == "inline"
-  local origin = inline and "the buffer this value came from " or "the buffer this file came from "
-  local unwritten = inline and "nothing was written back. " or "nothing was written. "
-
+  local source = session.source_buf
   if not buffer.is_valid(source) then
-    local recovery = session.source_name == "" and "This buffer's text is not lost; copy it from here"
-      or RECONNECT:format("open the file again, ", inline and "the value" or "it")
-    return false, origin .. "no longer exists; " .. unwritten .. recovery
+    return false,
+      "the buffer this file came from no longer exists; nothing was written. " .. RECONNECT:format(
+        "open the file again, ",
+        "it"
+      )
   end
-  if vim.api.nvim_buf_get_name(source) ~= session.source_name then
-    return false, origin .. "was renamed; " .. unwritten .. RECOVERY
+  if vim.api.nvim_buf_get_name(source) ~= session.target then
+    return false, "the buffer this file came from was renamed; nothing was written. " .. RECOVERY
   end
-
-  if inline then
-    -- Both, because either can hold for a value the user never opened: ciphertext
-    -- can be copied, and other text can end up on the lines that were tracked.
-    local row = tracked_row(session)
-    local lines = row and vim.api.nvim_buf_get_lines(source, row - 1, row - 1 + #session.block_lines, false)
-    if not vim.deep_equal(lines, session.block_lines) then
-      return false,
-        ("the encrypted value was changed or replaced in %s; "):format(session.source_label)
-          .. unwritten
-          .. RECONNECT:format("", "the value")
-    end
   -- Without 'hidden' Neovim unloads the source once Edit has its window. There is
   -- nothing in it to lose then, and the file is compared before it is replaced.
-  elseif vim.api.nvim_buf_is_loaded(source) and buffer.content(source) ~= session.context.original then
-    return false, origin .. "changed while it was open; " .. unwritten .. RECOVERY
+  if vim.api.nvim_buf_is_loaded(source) and buffer.content(source) ~= session.context.original then
+    return false, "the buffer this file came from changed while it was open; nothing was written. " .. RECOVERY
   end
-
   return true, nil
 end
 
@@ -221,7 +254,6 @@ end
 ---@param session AnsibleVaultEditSession
 local function untrack_block(session)
   pcall(vim.api.nvim_buf_del_extmark, session.source_buf, BLOCK_MARKS, session.block_mark)
-  pcall(vim.api.nvim_del_autocmd, session.block_autocmd)
 end
 
 ---Follow the block an inline session is editing, wherever its buffer moves it.
@@ -236,14 +268,6 @@ local function track_block(session, source, start_row)
     end_row = start_row + #session.block_lines - 2,
     end_col = #session.block_lines[#session.block_lines],
     invalidate = true,
-  })
-  -- A reload keeps the mark on its old line, whatever the file now has there.
-  session.block_autocmd = vim.api.nvim_create_autocmd({ "BufReadPre", "BufUnload" }, {
-    buffer = source,
-    desc = "Stop tracking an edited vault value in a buffer being replaced",
-    callback = function()
-      vim.api.nvim_buf_clear_namespace(source, BLOCK_MARKS, 0, -1)
-    end,
   })
 end
 
@@ -263,7 +287,7 @@ local function publish_inline(session, output, bang)
   -- Saving the source changes its file too, but is no conflict.
   local signature, conflict = buffer.file_state(source)
   if not bang and conflict == "changed" and not fs.same_signature(session.source_signature, signature) then
-    return false, session.source_name .. " changed on disk; use :w! to write the value back anyway"
+    return false, source_name(session) .. " changed on disk; use :w! to write the value back anyway"
   end
 
   local lines, format_err = yaml.format_vault(output, session.parsed)
@@ -288,7 +312,7 @@ local function publish_inline(session, output, bang)
   end
 
   vim.notify(
-    string.format("Encrypted %s back into %s; save that buffer to keep it", session.value_name, session.source_label),
+    string.format("Encrypted %s back into %s; save that buffer to keep it", session.value_name, source_label(session)),
     vim.log.levels.INFO
   )
   return true, nil
@@ -339,7 +363,7 @@ local function write_session(session, path, bang)
             .. "Go to the edit with :buffer %d and use :w, then %s",
           session.value_name,
           buf,
-          session.source_name ~= "" and (":wqa to save " .. session.source_label .. " and quit")
+          source_name(session) ~= "" and (":wqa to save " .. source_label(session) .. " and quit")
             or ":w {file} in the buffer it came from, which has no file name yet"
         )
     end
@@ -852,6 +876,26 @@ local function watch_quit(session)
   )
 end
 
+---Stop tracking an inline value when its source is unloaded or read again.
+---
+---A reload keeps the mark on its old line, whatever the file now has there. Not a
+---buffer-local autocommand: a buffer loses those when `:w {file}` first names it.
+---@param session AnsibleVaultEditSession
+local function watch_source(session)
+  table.insert(
+    session.autocmds,
+    vim.api.nvim_create_autocmd({ "BufReadPre", "BufUnload" }, {
+      desc = "Stop tracking an edited vault value in a buffer being replaced",
+      callback = function(event)
+        if event.buf == session.source_buf then
+          untrack_block(session)
+          session.source_name = source_name(session)
+        end
+      end,
+    })
+  )
+end
+
 ---Discard an unchanged session that no window shows.
 ---
 ---Otherwise the decrypted content would stay loaded in a buffer nothing lists.
@@ -908,9 +952,7 @@ end
 ---@param block table From `inline.resolve_scope`
 ---@return boolean
 local function edits_block(session, source, block)
-  if
-    session.source_name ~= vim.api.nvim_buf_get_name(source) or not vim.deep_equal(session.block_lines, block.lines)
-  then
+  if not vim.deep_equal(session.block_lines, block.lines) then
     return false
   end
 
@@ -919,7 +961,11 @@ local function edits_block(session, source, block)
     if row then
       return row == block.start_row
     end
-  elseif session.source_name == "" or buffer.is_valid(session.source_buf) then
+  elseif
+    buffer.is_valid(session.source_buf)
+    or session.source_name == ""
+    or session.source_name ~= vim.api.nvim_buf_get_name(source)
+  then
     return false
   end
 
@@ -1067,6 +1113,7 @@ local function open_session(session, win, split, start_row)
   watch_close(session)
   if start_row then
     watch_quit(session)
+    watch_source(session)
     track_block(session, session.source_buf, start_row)
   end
   if not show_session(session, win, split) then
@@ -1426,7 +1473,6 @@ function M.edit_file(source, opts)
         target = file,
         signature = signature,
         source_buf = source,
-        source_name = file,
         opts = opts,
         context = context,
       }, win, false)
@@ -1457,8 +1503,7 @@ function M.edit_inline(source, block, opts)
 
   -- A list item has no key.
   local value_name = parsed.var_name or "the value"
-  local source_name = vim.api.nvim_buf_get_name(source)
-  local source_label = source_name ~= "" and vim.fn.fnamemodify(source_name, ":t") or "the unnamed buffer it came from"
+  local name = vim.api.nvim_buf_get_name(source)
   if resume_session(block_editor(source, block), value_name, true) then
     return
   end
@@ -1498,8 +1543,7 @@ function M.edit_inline(source, block, opts)
         return
       end
 
-      local scratch_name =
-        free_name(SCHEME .. (source_name ~= "" and source_name or "buffer") .. "#" .. (parsed.var_name or "value"))
+      local scratch_name = free_name(SCHEME .. (name ~= "" and name or "buffer") .. "#" .. (parsed.var_name or "value"))
       local buf = named_buffer(scratch_name)
       if not buf then
         vim.notify("VaultEdit: buffer name conflict for " .. scratch_name, vim.log.levels.ERROR)
@@ -1514,21 +1558,21 @@ function M.edit_inline(source, block, opts)
         return
       end
 
-      local opened, failure = open_session({
+      local session = {
         buf = buf,
         kind = "inline",
         publish = publish_inline,
         write_name = scratch_name,
         source_buf = source,
-        source_name = source_name,
-        source_label = source_label,
-        source_signature = fs.signature(source_name),
+        source_name = name,
+        source_signature = fs.signature(name),
         block_lines = vim.deepcopy(block.lines),
         parsed = parsed,
         value_name = value_name,
         opts = opts,
         context = context,
-      }, win, true, block.start_row)
+      }
+      local opened, failure = open_session(session, win, true, block.start_row)
 
       if not opened then
         if failure == "secure" then
@@ -1540,7 +1584,11 @@ function M.edit_inline(source, block, opts)
       end
 
       vim.notify(
-        string.format("Editing %s. :w encrypts it back into %s, which you then save.", value_name, source_label),
+        string.format(
+          "Editing %s. :w encrypts it back into %s, which you then save.",
+          value_name,
+          source_label(session)
+        ),
         vim.log.levels.INFO
       )
     end)
