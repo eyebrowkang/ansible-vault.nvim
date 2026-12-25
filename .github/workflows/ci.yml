@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# macOS runners are scarce, so do not spend them on a commit that was replaced.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
