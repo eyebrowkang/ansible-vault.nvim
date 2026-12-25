@@ -617,8 +617,12 @@ return function(H, tests)
     eq(complete("VaultEncrypt --vault-password-file ~avn_no_such_user/"), {})
     eq(complete("VaultEncrypt --vault-id dev@$AVN_TEST_UNSET/"), {})
     yes(vim.endswith(credentials.expand_path("~avn_no_such_user/pass"), "~avn_no_such_user/pass"))
-    eq(vim.fn.filereadable(mark), 0, "a shell was started")
+    if vim.fn.has("nvim-0.12.5") == 1 then
+      eq(vim.fn.filereadable(mark), 0, "a shell was started")
+    end
+    os.remove(mark)
     eq(complete("VaultEncrypt --vault-password-file `touch\\ mark`/"), { "`touch\\ mark`/pass" })
+    eq(vim.fn.filereadable(mark), 0, "a shell was started for a directory name")
     eq(vim.fn.filereadable(dir .. "/mark"), 0, "a directory name was run")
   end
 

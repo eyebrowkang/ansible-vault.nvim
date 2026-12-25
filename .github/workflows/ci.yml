@@ -51,16 +51,18 @@ jobs:
   test:
     needs: lint
     runs-on: ${{ matrix.os }}
-    # Stable is what the plugin supports and must stay green. Nightly is an early
-    # warning about upcoming Neovim changes; an upstream change breaking it should
-    # surface without blocking work that has nothing to do with it.
+    # The oldest supported version (MIN_NVIM_VERSION) and stable must stay green.
+    # Nightly is an early warning about upcoming Neovim changes; an upstream change
+    # breaking it should surface without blocking work that has nothing to do with it.
     continue-on-error: ${{ matrix.neovim_version == 'nightly' }}
     strategy:
       fail-fast: false
       matrix:
         os: ["ubuntu-latest", "macos-latest"]
-        neovim_version: ["stable", "nightly"]
+        neovim_version: ["v0.12.0", "stable", "nightly"]
         exclude:
+          - os: macos-latest
+            neovim_version: v0.12.0
           - os: macos-latest
             neovim_version: nightly
     steps:

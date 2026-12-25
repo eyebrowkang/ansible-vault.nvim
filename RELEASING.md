@@ -61,7 +61,9 @@ one. Pull requests also have a title check.
 
 After lint on Ubuntu, Ubuntu and macOS run command tests, real Ansible tests
 and the crash leak test on stable Neovim. Ubuntu also runs command tests
-on nightly. A nightly failure alone does not block CI.
+on nightly and on the oldest supported version. When `MIN_NVIM_VERSION`
+changes, change that version in the workflow too. A nightly failure alone
+does not block CI.
 
 [Rerun CI](.github/workflows/rerun-ci.yml) checks **failed CI runs** on
 attempts 1 through 3. It ignores successful, skipped and nightly jobs.

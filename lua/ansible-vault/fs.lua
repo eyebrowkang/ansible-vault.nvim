@@ -38,7 +38,8 @@ function M.expand(path)
   if user == "" then
     return uv.os_homedir() .. rest
   end
-  -- Looks the name up without a shell, and hands an unknown one back unchanged.
+  -- Hands an unknown name back unchanged. Before Neovim 0.12.5 this first asks the
+  -- user's shell about it. The pattern above only lets a plain name through.
   local home = vim.fn.fnamemodify("~" .. user, ":p")
   return home:sub(1, 1) == "/" and home:gsub("(.)/$", "%1") .. rest or expanded
 end
