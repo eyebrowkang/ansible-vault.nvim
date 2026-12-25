@@ -163,6 +163,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     for _, case in ipairs({
       { 3, { "? key", ": {", "a: secret,", "b: keep", "}" }, "flow" },
       { 4, { "? key", ":", "  [", "secret", "]" }, "flow" },
+      { 2, { 'vars: {"k":"}",', "a: secret,", "b: keep", "}" }, "flow" },
       { 2, { "vars: {", "a: secret,", "b: keep", "}" }, "flow" },
       { 2, { "items: [", "secret,", "keep", "]" }, "flow" },
       { 3, { "list:", "  - {", "  a: secret", "  }" }, "flow" },
@@ -225,6 +226,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     for _, case in ipairs({
       { { "secret", "...", "---", "next" }, "!vault |", 1 },
       { { "vars: # group", "  other: keep", "", "  # note", "  password: secret" }, "  password: !vault |" },
+      { { 'vars: {"k":"{"}', "password: secret" }, "password: !vault |" },
       { { "vars: [", "  {x: ']', y: [a, b]}, # ]", "  don't", "]", "password: secret" }, "password: !vault |" },
       { { "note: |", "  {", "password: secret" }, "password: !vault |" },
       { { "? key", ": value", "password: secret" }, "password: !vault |" },

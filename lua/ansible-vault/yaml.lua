@@ -89,7 +89,10 @@ local function scan(line, open, key)
       if depth == 0 then
         return
       end
-    elseif depth > 0 and (c == "," or c == "?" or (c == ":" and line:match("^:%f[%s%z]", i))) then
+    elseif depth > 0 and c == ":" then
+      -- A plain scalar can contain a colon, but `"key":"value"` needs no space.
+      started = started and not line:match("^:%f[%s%z]", i)
+    elseif depth > 0 and (c == "," or c == "?") then
       started = false
     elseif depth > 0 and not started and (c == "!" or c == "&") then
       i = line:match("^%S+()", i) - 1
