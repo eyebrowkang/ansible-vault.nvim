@@ -486,6 +486,7 @@ check("range Encrypt preserves each value's exact bytes through real Ansible", f
   reset({ password_files = pass })
 
   local cases = {
+    { { 'password: "a\\x00b\\u0000c\\U00000000d"' }, "a\0b\0c\0d" },
     { { "password: secret" }, "secret" },
     { { [["key\n$ANSIBLE_VAULT;1.1;AES256\n6162\n\n": secret]] }, "secret" },
     { { "password: |-", "  first", "  second" }, "first\nsecond" },

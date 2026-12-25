@@ -149,7 +149,7 @@ local function scalar(value)
         if not code or code > 0x10ffff or (code >= 0xd800 and code <= 0xdfff) then
           return nil, "invalid Unicode escape"
         end
-        out[#out + 1] = vim.fn.nr2char(code)
+        out[#out + 1] = code == 0 and "\0" or vim.fn.nr2char(code)
         i = i + width + 2
       elseif ESCAPES[escape] then
         out[#out + 1] = ESCAPES[escape]
