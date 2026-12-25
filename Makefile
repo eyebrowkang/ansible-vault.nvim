@@ -4,8 +4,10 @@ all: lint test
 
 check: lint test test-real test-leak
 
+test test-real: SHELL := /bin/bash
+
 test:
-	nvim --headless -u NONE -l tests/run.lua
+	source tests/test_env.sh && nvim --headless -u NONE -l tests/run.lua
 
 # Reuse the environment, but apply the same test baseline on every machine.
 test-env: .python-version tests/requirements.txt
@@ -15,7 +17,7 @@ test-env: .python-version tests/requirements.txt
 	uv pip install --python .venv/bin/python -r tests/requirements.txt
 
 test-real: test-env
-	ANSIBLE_VAULT_NVIM_REAL_BIN="$(CURDIR)/.venv/bin/ansible-vault" nvim --headless -u NONE -l tests/real_smoke.lua
+	source tests/test_env.sh && nvim --headless -u NONE -l tests/real_smoke.lua
 
 # Kills Neovim with decrypted content and checks for unintended disk copies.
 test-leak: test-env

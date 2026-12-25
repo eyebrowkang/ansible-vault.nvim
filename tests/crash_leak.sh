@@ -17,7 +17,7 @@
 
 set -uo pipefail
 
-ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+ROOT=$(cd "${1:-$(dirname "${BASH_SOURCE[0]}")/..}" && pwd) || exit 1
 VAULT_BIN="${ANSIBLE_VAULT_NVIM_REAL_BIN:-$ROOT/.venv/bin/ansible-vault}"
 SECRET="CANARY-9f2b41d7-PLAINTEXT"
 # What to search for. Freed memory that reaches a swap file is often partly
@@ -31,8 +31,8 @@ if [ ! -x "$VAULT_BIN" ]; then
   exit 2
 fi
 
-BASE="$(mktemp -d)"
-trap 'chmod -R u+rwX "$BASE" 2>/dev/null; rm -rf "$BASE"' EXIT
+source "$(dirname "${BASH_SOURCE[0]}")/test_env.sh" || exit 1
+cd "$BASE" || exit 1
 
 status=0
 
@@ -429,14 +429,18 @@ chmod 600 "$IWORK/pass"
 cat > "$IWORK/interactive.lua" <<LUA
 vim.opt.runtimepath:prepend("$ROOT")
 require("ansible-vault").setup({ ansible_vault_path = "$VAULT_BIN" })
-vim.fn.inputsecret = function() return "$PASSWORD" end
+local asked = false
+vim.fn.inputsecret = function()
+  asked = true
+  return "$PASSWORD"
+end
 vim.cmd("silent edit $IWORK/vault.yml")
 local buf = vim.api.nvim_get_current_buf()
 vim.cmd("VaultDecrypt")
 local ok = vim.wait(20000, function()
   return (vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] or ""):find("$SECRET", 1, true) ~= nil
 end, 20)
-io.stdout:write(ok and "TYPED_OK\n" or "TYPED_FAILED\n")
+io.stdout:write(asked and ok and "TYPED_OK\n" or "TYPED_FAILED\n")
 io.stdout:flush()
 LUA
 XDG_RUNTIME_DIR="$IWORK/run" TMPDIR="$IWORK/tmp" \

@@ -50,6 +50,7 @@ local S = dofile(vim.fn.getcwd() .. "/tests/support.lua")
 local assert_eq, assert_true = S.assert_eq, S.assert_true
 local write_file, read_file, temp_dir = S.write_file, S.read_file, S.temp_dir
 local lines, open_file = S.lines, S.open_file
+vim.cmd.cd(temp_dir())
 
 local function wait_until(predicate, message)
   if not vim.wait(20000, predicate, 20) then
@@ -66,10 +67,12 @@ end
 
 ---Run the real binary directly. This is the independent oracle: nothing the
 ---plugin does is trusted to report on itself.
+local clean_dir, clean_env = temp_dir(), vim.fn.environ()
 local function run_vault(args, stdin)
   local argv = { ansible_vault }
   vim.list_extend(argv, args)
-  return vim.system(argv, { stdin = stdin, text = false }):wait(60000)
+  local opts = { cwd = clean_dir, env = clean_env, clear_env = true, stdin = stdin, text = false }
+  return vim.system(argv, opts):wait(60000)
 end
 
 ---Parse a YAML document with PyYAML and hand back what it holds.

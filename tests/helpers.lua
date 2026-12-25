@@ -10,6 +10,8 @@
 ---the real binary in `real_smoke.lua`.
 local H = dofile(vim.fn.getcwd() .. "/tests/support.lua")
 H.root = vim.fn.getcwd()
+-- Unnamed buffers start their config search in the working directory.
+vim.cmd.cd(H.temp_dir())
 local notifications, patches, sabotages = {}, {}, {}
 local vault = require("ansible-vault")
 
