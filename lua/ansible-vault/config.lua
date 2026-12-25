@@ -6,7 +6,7 @@
 ---reads it directly. Replacing the table would silently detach those references.
 local M = {}
 
----The only Neovim version this plugin targets.
+---The oldest Neovim version this plugin supports.
 ---
 ---Lives here rather than in the main module because the main module exports
 ---nothing but `setup`, and `:checkhealth` still has to report the requirement.

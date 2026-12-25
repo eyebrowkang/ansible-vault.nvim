@@ -61,12 +61,7 @@ function M.check()
   if vim.fn.has("nvim-" .. config.MIN_NVIM_VERSION) == 1 then
     health.ok(string.format("Neovim %d.%d.%d", v.major, v.minor, v.patch))
   else
-    health.error(
-      string.format(
-        "Neovim %s is required; this plugin tracks the current release only and does not support older ones",
-        config.MIN_NVIM_VERSION
-      )
-    )
+    health.error(string.format("Neovim %s or newer is required", config.MIN_NVIM_VERSION))
   end
 
   local executable, executable_err = cli.executable()

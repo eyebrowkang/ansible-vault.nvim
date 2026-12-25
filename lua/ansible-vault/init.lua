@@ -721,9 +721,8 @@ local COMMANDS = {
 
 local version_warned = false
 
----The plugin tracks the current Neovim release only. Older versions are not
----worked around and are not tested; they may happen to work, but that is not a
----promise.
+---Versions before the minimum are not worked around and are not tested. They may
+---happen to work, but that is not a promise.
 local function check_version()
   if version_warned or vim.fn.has("nvim-" .. config.MIN_NVIM_VERSION) == 1 then
     return
