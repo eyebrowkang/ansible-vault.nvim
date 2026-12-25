@@ -386,12 +386,11 @@ return function(H, tests)
       local offered = complete(flag .. " prod@")
       yes(vim.tbl_contains(offered, "prod@vault-pass"), vim.inspect(offered))
       yes(vim.tbl_contains(offered, "prod@group_vars/"), "a directory leads to a password file")
-      local can_ask = flag == "VaultEncrypt --vault-id"
-      eq(vim.tbl_contains(offered, "prod@prompt"), can_ask)
+      yes(vim.tbl_contains(offered, "prod@prompt"), "or the password is typed")
 
       -- Neovim replaces the whole argument, so the label has to come back too.
       eq(complete(flag .. " prod@vault-p"), { "prod@vault-pass" })
-      eq(complete(flag .. " prod@pro"), can_ask and { "prod@prompt", "prod@prompt_ask_vault_pass" } or {})
+      eq(complete(flag .. " prod@pro"), { "prod@prompt", "prod@prompt_ask_vault_pass" })
     end
   end
 
@@ -714,10 +713,6 @@ return function(H, tests)
     H.reset_config(fake, { password_files = false })
     eq(H.resolve_credentials({ password_files = { literal } }).identities, { "default@" .. literal })
     eq(H.resolve_credentials({ vault_ids = { "prod@" .. literal } }).identities, { "prod@" .. literal })
-    eq(
-      credentials.rekey_args(config.effective({ new_password_file = literal })),
-      { "--new-vault-password-file", literal }
-    )
 
     local mine = H.make_password_file(fake.dir)
     H.reset_config(fake, { password_files = false, vault_ids = "mine@" .. mine })
@@ -798,21 +793,6 @@ return function(H, tests)
     vim.cmd("cd @org")
     H.write_file("pass", "secret\n")
     opens_with_ours({}, "--vault-id pass")
-  end
-
-  tests["a relative rekey target means Neovim's directory"] = function()
-    local fake = H.create_fake_vault()
-    H.reset_config(fake)
-    vim.cmd("cd " .. vim.fn.fnameescape(H.temp_dir()))
-    local here = vim.fn.getcwd()
-    eq(
-      credentials.rekey_args(config.effective({ new_password_file = "new" })),
-      { "--new-vault-password-file", here .. "/new" }
-    )
-    eq(
-      credentials.rekey_args(config.effective({ new_vault_id = "prod@./new" })),
-      { "--new-vault-id", "prod@" .. here .. "/new" }
-    )
   end
 
   ---Create asks for credentials when it is saved, and `:cd` may have happened
@@ -1040,14 +1020,13 @@ return function(H, tests)
       end)
 
       local windows = #vim.api.nvim_list_wins()
-      local new = vim.fn.fnameescape(H.make_password_file(fake.dir, "new"))
-      vim.cmd(command .. (command:find("Rekey") and " --new-vault-password-file " .. new or ""))
+      vim.cmd(command .. (command:find("Rekey") and " --new-vault-id new@" .. script or ""))
       H.wait_until(function()
         return H.notification_contains("success") or #vim.api.nvim_list_wins() > windows
       end)
       local recorded = H.read_file(record)
       no(recorded:find("TYPED-7f3a", 1, true), "the script was given the typed password")
-      eq(select(2, recorded:gsub("RUN\n", "")), 1)
+      eq(select(2, recorded:gsub("RUN\n", "")), command:find("Rekey") and 2 or 1, "once for each side of a rekey")
     end
   end
 
@@ -1354,7 +1333,7 @@ return function(H, tests)
     end
   end
 
-  for _, command in ipairs({ "VaultEncrypt", "VaultDecrypt", "VaultEdit" }) do
+  for _, command in ipairs({ "VaultEncrypt", "VaultDecrypt", "VaultEdit", "VaultRekey" }) do
     tests[command .. " names the password source it cannot read"] = function()
       local fake = H.create_fake_vault()
       H.reset_config(fake, { password_files = false })
@@ -1375,7 +1354,11 @@ return function(H, tests)
         ["prod@" .. vim.fn.fnameescape(empty)] = empty,
         ["prod@pass"] = expandable .. "/pass",
       }) do
-        H.command_fails(command .. " --vault-id " .. argument)
+        local flag = " --vault-id "
+        if command == "VaultRekey" then
+          flag = " --vault-password-file ../other/pass --new-vault-id "
+        end
+        H.command_fails(command .. flag .. argument)
         yes(H.notification_contains(path .. " (vault ID 'prod')"), H.notification_text())
         eq(H.lines(buf), content)
       end
@@ -1700,47 +1683,94 @@ io.stdout:write("SEARCH_OK\n")
   --- Rekey argv ----------------------------------------------------------
 
   for _, kind in ipairs({ "file", "inline" }) do
-    tests["rekey refuses a prompt for the new " .. kind .. " password before running Ansible"] = function()
+    ---@return integer buf
+    ---@return table fake
+    ---@return string[] before
+    local function rekey_fixture()
       local fake = H.create_fake_vault()
-      H.reset_config(fake)
-      local before = kind == "file" and H.envelope("secret") or H.inline("secret")
-      local buf = H.new_file_buffer(fake.dir, "vault.yml", before)
-      for _, id in ipairs({ "prod@prompt", "prompt", "@prompt_ask_vault_pass", "prod@prompt_ask_vault_pass" }) do
-        H.clear_notifications()
-        vim.cmd("VaultRekey --new-vault-id " .. id)
-        yes(H.notification_contains("password file"), id)
-        eq(H.lines(buf), before)
-        eq(H.calls(fake), 0)
+      H.reset_config(fake, { password_files = false })
+      local before = kind == "file" and H.envelope("value\n", "old", "prod") or H.inline("value", nil, "old", "prod")
+      return H.new_file_buffer(fake.dir, "vault.yml", before), fake, before
+    end
+
+    ---@param replies table<string, string> Question -> answer
+    ---@return string[] asked
+    local function answer(replies)
+      local asked = {}
+      H.patch(vim.fn, "inputsecret", function(question)
+        table.insert(asked, question)
+        return replies[question] or ""
+      end)
+      return asked
+    end
+
+    ---@param buf integer
+    ---@param password string
+    ---@param header string
+    local function assert_sealed(buf, password, header)
+      H.wait_until(function()
+        return H.notification_contains("rekeyed successfully")
+      end)
+      local text = H.text(buf):gsub("%s", "")
+      yes(text:find(H.hex(vim.fn.sha256(password)), 1, true), "sealed with another password")
+      yes(text:find(header .. H.hex("{"), 1, true), text)
+    end
+
+    tests[kind .. " Rekey asks for the old password, then twice for the new one"] = function()
+      for source, label in pairs({ ["dev@prompt"] = "dev", ["prod@prompt_ask_vault_pass"] = "prod" }) do
+        local buf = rekey_fixture()
+        local new = "New vault password (" .. label .. "): "
+        local asked =
+          answer({ ["Current vault password (prod): "] = "old", [new] = " new", ["Confirm " .. new] = "new" })
+        vim.cmd("VaultRekey --vault-id prod@prompt --new-vault-id " .. source)
+        assert_sealed(buf, "new", "$ANSIBLE_VAULT;1.2;AES256;" .. label)
+        eq(asked, { "Current vault password (prod): ", new, "Confirm " .. new })
       end
     end
-  end
 
-  tests["rekey builds new-credential flags and never passes --encrypt-vault-id"] = function()
-    local function args(opts, context)
-      local result, err = credentials.rekey_args(opts, context)
-      eq(err, nil)
-      return result
+    ---As for --vault-id, a prompt without a label belongs to the default identity.
+    tests[kind .. " Rekey takes a prompt without a label"] = function()
+      for _, source in ipairs({ "prompt", "@prompt", "prompt_ask_vault_pass" }) do
+        local buf = rekey_fixture()
+        local asked = answer({
+          ["Current vault password: "] = "old",
+          ["New vault password: "] = "new",
+          ["Confirm New vault password: "] = "new",
+        })
+        vim.cmd("VaultRekey --new-vault-id " .. source)
+        assert_sealed(buf, "new", "$ANSIBLE_VAULT;1.1;AES256")
+        eq(#asked, 3)
+      end
     end
 
-    eq(args({ new_vault_id = "prod@/p" }), { "--new-vault-id", "prod@/p" })
-    eq(args({ new_password_file = "/p" }), { "--new-vault-password-file", "/p" })
-    -- A password file resolves to the id "default" and Ansible writes a 1.1
-    -- envelope, dropping the label the file used to carry. Naming the label on
-    -- the new identity is what keeps it.
-    eq(args({ new_password_file = "/p" }, { header_label = "prod" }), { "--new-vault-id", "prod@/p" })
-    eq(args({ new_password_file = "/p" }, { header_label = "default" }), { "--new-vault-password-file", "/p" })
-    eq(args({ new_password_file = "/p", encrypt_vault_id = "named" }), { "--new-vault-id", "named@/p" })
-    eq(args({}), nil, "nothing configured means nothing to rekey to")
-
-    for _, result in ipairs({
-      args({ new_vault_id = "prod@/p" }),
-      args({ new_password_file = "/p" }, { header_label = "prod" }),
-    }) do
-      no(vim.tbl_contains(result, "--encrypt-vault-id"), "on rekey this flag can re-encrypt with the OLD password")
+    tests[kind .. " Rekey changes nothing when a password is not given"] = function()
+      local buf, fake, before = rekey_fixture()
+      local path = vim.api.nvim_buf_get_name(buf)
+      local current, new = "Current vault password: ", "New vault password (prod): "
+      for count, replies in ipairs({
+        {},
+        { [current] = "old" },
+        { [current] = "old", [new] = "new" },
+        { [current] = "old", [new] = "new", ["Confirm " .. new] = "typo" },
+      }) do
+        local asked = answer(replies)
+        H.command_fails("VaultRekey --new-vault-id prod@prompt")
+        eq(#asked, math.min(count, 3))
+        eq(H.lines(buf), before)
+        eq(H.read_file(path), table.concat(before, "\n") .. "\n")
+      end
+      eq(H.calls(fake), 0)
     end
 
-    local _, err = credentials.rekey_args({ new_vault_id = "a@/b", new_password_file = "/c" })
-    yes(err ~= nil and err:find("mutually exclusive", 1, true) ~= nil, tostring(err))
+    ---Without a label on the new identity Ansible writes a 1.1 envelope.
+    tests[kind .. " Rekey to a password file keeps the label"] = function()
+      local buf, fake = rekey_fixture()
+      local old = vim.fn.fnameescape(H.make_password_file(fake.dir, "old", "old"))
+      H.make_password_file(fake.dir, "new", "new")
+      vim.cmd("cd " .. vim.fn.fnameescape(fake.dir .. "/dir with space"))
+      vim.cmd("VaultRekey --vault-password-file " .. old .. " --new-vault-password-file new")
+      assert_sealed(buf, "new", "$ANSIBLE_VAULT;1.2;AES256;prod")
+    end
   end
 
   tests["inline rekey re-encrypts under the new identity alone"] = function()

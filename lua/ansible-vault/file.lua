@@ -4,8 +4,6 @@ local M = {}
 
 local buffer = require("ansible-vault.buffer")
 local cli = require("ansible-vault.cli")
-local config = require("ansible-vault.config")
-local credentials = require("ansible-vault.credentials")
 local fs = require("ansible-vault.fs")
 local op = require("ansible-vault.op")
 local plaintext = require("ansible-vault.plaintext")
@@ -173,19 +171,6 @@ function M.rekey(target, opts)
 
   local context = buffer.capture_context(target)
 
-  -- Never `--encrypt-vault-id`: on rekey that flag picks from a pool seeded with
-  -- the OLD identities, so it can report success having re-encrypted with the old
-  -- password. See `credentials.rekey_args`.
-  local new_args, new_err = credentials.rekey_args(config.effective(opts), context)
-  if new_err then
-    vim.notify("VaultRekey: " .. new_err, vim.log.levels.ERROR)
-    return
-  end
-  if not new_args then
-    vim.notify("VaultRekey requires new_vault_id, new_password_file, or a --new-vault-* argument", vim.log.levels.ERROR)
-    return
-  end
-
   op.credentials(function(creds)
     if not creds then
       return
@@ -207,8 +192,10 @@ function M.rekey(target, opts)
       return
     end
 
-    local args = vim.deepcopy(creds.args)
-    vim.list_extend(args, new_args)
+    -- Never `--encrypt-vault-id`: on rekey that flag picks from a pool seeded with
+    -- the OLD identities, so it can report success having re-encrypted with the old
+    -- password.
+    local args = vim.list_extend({ "--new-vault-id", creds.target.loaded[1] }, creds.args)
 
     cli.run_file("rekey", staging, args, function(success, output)
       buffer.finish_operation(target, operation)
@@ -252,7 +239,7 @@ function M.rekey(target, opts)
 
       vim.notify("Vault file rekeyed successfully", vim.log.levels.INFO)
     end, opts, creds)
-  end, opts, context)
+  end, opts, context, "rekey")
 end
 
 return M

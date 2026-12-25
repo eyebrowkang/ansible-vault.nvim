@@ -406,10 +406,9 @@ end
 ---Candidates carry the label back with them: Neovim replaces the whole ArgLead,
 ---not just the part after the separator.
 ---@param lead string
----@param can_ask boolean
 ---@param line string
 ---@return string[]
-local function complete_vault_id(lead, can_ask, line)
+local function complete_vault_id(lead, line)
   local label, source = lead:match("^([^@]+)@(.*)$")
   if not label then
     -- Still naming the identity. The labels already in use are offered with the
@@ -421,7 +420,7 @@ local function complete_vault_id(lead, can_ask, line)
 
   local candidates = {}
   for _, prompt in ipairs(PROMPT_SOURCES) do
-    if can_ask and vim.startswith(prompt, source) then
+    if vim.startswith(prompt, source) then
       table.insert(candidates, label .. "@" .. prompt)
     end
   end
@@ -481,7 +480,7 @@ local function candidates_for(given, lead, command, line)
       return file_names(lead)
     end
     if awaiting.complete == "vault_id" then
-      return complete_vault_id(lead, awaiting.key ~= "new_vault_id", line)
+      return complete_vault_id(lead, line)
     end
     if awaiting.complete == "label" then
       return complete_label(lead, line)

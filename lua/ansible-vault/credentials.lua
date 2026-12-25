@@ -83,7 +83,9 @@ local askpass_paths = {}
 ---ansible-core 2.21.4.
 ---
 ---An empty string is the clean way to switch it off: Ansible reads it as a set
----but falsy value. The old credentials are passed separately as flags.
+---but falsy value. The old credentials are passed separately as flags, and the
+---new identity carries its own label. That also keeps the label of the file:
+---`--new-vault-id <label>@<source>` is what makes Ansible write a 1.2 envelope.
 local ACTION_ENV = {
   rekey = { [ENCRYPT_IDENTITY_ENV] = "" },
 }
@@ -265,12 +267,8 @@ end
 ---@class AnsibleVaultAnswers
 ---@field env table<string, string> Environment of the child, with the password variables
 ---@field helpers table<string, string|false> Identity or script -> helper that repeats its answer, false if it failed
----@field confirm boolean Whether this is a new encryption password
-
----@return AnsibleVaultAnswers
-local function new_answers(confirm)
-  return { env = {}, helpers = {}, confirm = confirm }
-end
+---@field confirm? boolean Whether this is a new encryption password
+---@field side? "Current"|"New" Which password of a rekey the question is about
 
 ---Hand a password to the child through its environment. Line breaks around it are
 ---dropped, as Ansible does with what it reads from a file or a script.
@@ -312,6 +310,9 @@ end
 ---@return string|nil err Message to report when there is no answer to hand over
 local function ask(answers, label)
   local question = label and string.format("Vault password (%s): ", label) or "Ansible Vault Password: "
+  if answers.side then
+    question = answers.side .. " vault password" .. (label and " (" .. label .. ")" or "") .. ": "
+  end
   local password = read_password(question)
   if not is_nonempty_string(password) then
     return nil, "Password is required"
@@ -661,6 +662,7 @@ end
 ---@field verify? boolean The password must open the original vault before writing
 ---@field encrypt_label? string Only this vault ID may encrypt the content
 ---@field plan AnsibleVaultPlan
+---@field target? AnsibleVaultCredentials What a rekey encrypts with
 
 ---The child reads an empty configuration instead of the project's, whose sources
 ---are passed as flags like any other. Left to Ansible, they would be loaded ahead
@@ -701,6 +703,32 @@ local function isolated_credentials(plan, identities, answers)
   return { env = env, cwd = plan.cwd, plan = plan, identities = identities, answers = answers }, nil
 end
 
+---The identity a rekey encrypts with. It carries the label itself, because
+---`--encrypt-vault-id` must never reach `rekey`; see `ACTION_ENV`.
+---@param config table Effective plugin configuration
+---@param plan AnsibleVaultPlan
+---@param context? { header_label?: string }
+---@return string|nil identity
+---@return string|nil err
+local function rekey_target(config, plan, context)
+  local identity
+  if is_nonempty_string(config.new_vault_id) then
+    identity = M.expand_vault_id(config.new_vault_id)
+  elseif is_nonempty_string(config.new_password_file) then
+    -- A password file has no label. Without one Ansible writes a 1.1 envelope,
+    -- dropping the label the file used to carry.
+    local label = is_nonempty_string(config.encrypt_vault_id) and config.encrypt_vault_id
+      or context and context.header_label
+    label = is_nonempty_string(label) and label ~= "default" and label or plan.default_identity
+    identity = label .. "@" .. M.expand_path(config.new_password_file)
+  else
+    return nil, "VaultRekey requires --new-vault-id or --new-vault-password-file"
+  end
+
+  local err = written_label_error(vault_id_label(identity, plan.default_identity))
+  return not err and identity or nil, err and "VaultRekey: " .. err
+end
+
 ---Resolve credentials, asking for a password only when one has to be asked for.
 ---
 ---Two things are asked for here, and both are answered before the child starts:
@@ -708,10 +736,14 @@ end
 ---password behind each `label@prompt` identity the operation uses, including
 ---those inherited from `ansible.cfg` or `ANSIBLE_VAULT_IDENTITY_LIST`. The caller
 ---gets `identities` and still has to load them.
+---
+---A rekey reads with one side and writes with the other, its `target`. Both are asked
+---for here, the old password first, so that cancelling either leaves nothing half
+---done. The two sides share an environment, because one child may need both.
 ---@param config table Effective plugin configuration
 ---@param context? { file_path?: string, header_label?: string }
 ---@param callback fun(creds: AnsibleVaultCredentials|nil)
----@param action? "encrypt"|"edit"|"save"
+---@param action? "encrypt"|"edit"|"save"|"rekey"
 function M.resolve(config, context, callback, action)
   local plan, label_err = context and context.edit_plan, nil
   if action == "edit" then
@@ -734,6 +766,14 @@ function M.resolve(config, context, callback, action)
     return fail(label_err)
   end
 
+  local target, target_err
+  if action == "rekey" then
+    target, target_err = rekey_target(config, plan, context)
+    if not target then
+      return fail(target_err)
+    end
+  end
+
   local identities, choice = plan.identities, nil
   local replaces_key = action == "encrypt"
   if action == "encrypt" or action == "save" then
@@ -754,8 +794,13 @@ function M.resolve(config, context, callback, action)
     identities = vim.list_extend(vim.deepcopy(identities), project_identities(plan.cfg))
   end
 
-  local answers = new_answers(replaces_key)
+  local answers = { env = {}, helpers = {}, confirm = replaces_key, side = target and "Current" }
   local err = answer_prompts(answers, identities, plan.needs_password)
+  -- The same `label@prompt` on both sides is two different passwords.
+  local new_answers = { env = answers.env, helpers = {}, confirm = true, side = "New" }
+  if target and not err then
+    err = answer_prompts(new_answers, { target })
+  end
   if err then
     return fail(err)
   end
@@ -764,107 +809,16 @@ function M.resolve(config, context, callback, action)
   if not creds then
     return fail(isolation_err)
   end
+  if target then
+    creds.target = vim.tbl_extend("force", creds, {
+      identities = { target },
+      answers = new_answers,
+      encrypt_label = vault_id_label(target, plan.default_identity),
+    })
+  end
   creds.encrypt_label = choice and choice.label
   creds.verify = action == "save" and not replaces_key and (plan.choice ~= nil or next(answers.helpers) ~= nil)
   callback(creds)
-end
-
---- Rekey -----------------------------------------------------------------
-
----Build the `--new-*` argv for `ansible-vault rekey`.
----
----`--encrypt-vault-id` must NOT appear here, even though it is correct for
----`encrypt` and `encrypt_string`. For `rekey` alone, passing it makes Ansible seed
----the *new* secret pool with the *old* identities from `ansible.cfg`
----(`cli/vault.py`: `if encrypt_vault_id: new_vault_ids = default_vault_ids`) and
----then pick from that mixed pool by label. So a 1.2 file labelled `prod` either
----fails with "Did not find a match for --encrypt-vault-id=prod" when no old
----identity carries the label, or — worse — is silently re-encrypted with the OLD
----password when one does, and reports success. `ACTION_ENV.rekey` closes the same
----hole for the inherited default.
----
----A label is preserved instead by naming it on the new identity itself:
----`--new-vault-id <label>@<source>` makes the new id non-default, which is what
----makes Ansible write a 1.2 envelope carrying that label.
----@param config table Effective plugin configuration
----@param context? { header_label?: string }
----@return string[]|nil args, string|nil err
-function M.rekey_args(config, context)
-  local new_vault_id = config.new_vault_id
-  local new_password_file = config.new_password_file
-
-  if is_nonempty_string(new_vault_id) and is_nonempty_string(new_password_file) then
-    return nil, "new_vault_id and new_password_file are mutually exclusive"
-  end
-
-  local default_identity = default_label(ansible_cfg.resolve(context and context.file_path or nil))
-  local label, args
-  if is_nonempty_string(new_vault_id) then
-    local _, source = ansible_cfg.split_vault_id(new_vault_id)
-    if M.is_prompt_source(source) then
-      return nil, "Cannot prompt for a new vault password yet; use a password file with --new-vault-password-file"
-    end
-    label = vault_id_label(new_vault_id, default_identity)
-    args = { "--new-vault-id", M.expand_vault_id(new_vault_id) }
-  elseif is_nonempty_string(new_password_file) then
-    local path = M.expand_path(new_password_file)
-
-    -- Keep a 1.2 label alive across the rekey. Without a label on the new
-    -- identity, a password file resolves to the id "default" and Ansible writes
-    -- a 1.1 envelope, dropping the label the file used to carry.
-    label = is_nonempty_string(config.encrypt_vault_id) and config.encrypt_vault_id or context and context.header_label
-    if is_nonempty_string(label) and label ~= "default" then
-      args = { "--new-vault-id", label .. "@" .. path }
-    else
-      label = default_identity
-      args = { "--new-vault-password-file", path }
-    end
-  else
-    return nil, nil
-  end
-
-  local err = written_label_error(label)
-  if err then
-    return nil, err
-  end
-  return args, nil
-end
-
----Credentials that encrypt with the rekey target, and with nothing else.
----
----`ansible-vault rekey` does the two halves itself, but inline rekey cannot use
----it: the ciphertext lives inside a YAML file that must keep its structure, so
----the value is decrypted and re-encrypted as two runs. The second run must not
----inherit the first one's secret pool — with `ansible.cfg` supplying an identity
----under the same label, "encrypt with the new password" would resolve to the old
----one, and the rekey would appear to succeed while changing nothing.
----
----So the new identity is the only one the child can see, and it is named
----explicitly rather than left to a pool of one.
----@param config table Effective plugin configuration
----@param context? { file_path?: string, header_label?: string }
----@return AnsibleVaultCredentials|nil creds, string|nil err
-function M.new_credentials(config, context)
-  local args, err = M.rekey_args(config, context)
-  if err then
-    return nil, err
-  end
-  if not args then
-    return nil, nil
-  end
-
-  local plan, label_err = M.plan(config, context)
-  if label_err then
-    return nil, label_err
-  end
-
-  local identity = args[1] == "--new-vault-id" and args[2] or (plan.default_identity .. "@" .. args[2])
-  local creds, isolation_err = isolated_credentials(plan, { identity }, new_answers(false))
-  if not creds then
-    return nil, isolation_err
-  end
-  creds.encrypt_label = vault_id_label(identity, plan.default_identity)
-  return creds, nil
 end
 
 --- Diagnostics ------------------------------------------------------------

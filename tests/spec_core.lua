@@ -1646,7 +1646,6 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       eq(H.calls(fake, "rekey"), 1)
       eq(H.calls(fake, "decrypt"), 0, "whole Rekey must use native rekey, not decrypt/encrypt")
       no(H.log_has_line(fake.log, "ARG:--encrypt-vault-id"))
-      yes(H.log_has_line(fake.log, "ARG:" .. (label ~= "" and (label .. "@" .. new) or new)))
       eq(
         H.read_file(path):match("^[^\n]+"),
         label ~= "" and "$ANSIBLE_VAULT;1.2;AES256;prod" or "$ANSIBLE_VAULT;1.1;AES256"
@@ -1930,7 +1929,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
         vim.api.nvim_buf_delete(buf, { force = true })
       end
       H.wait_until(function()
-        return H.notification_contains("the value was left alone")
+        return H.notification_contains(expected and "the value was left alone" or "no longer exists")
       end)
       if expected then
         eq(H.lines(buf), expected)

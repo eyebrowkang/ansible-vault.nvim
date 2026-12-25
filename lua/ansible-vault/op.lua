@@ -48,15 +48,15 @@ end
 
 ---Resolve credentials for an operation, prompting only if nothing supplies them.
 ---
----Without an action this is for a read, and loads its sources as well. Otherwise it
----runs no script, `callback` runs before this returns, and the caller has to load
----them. The program and the directory are settled here too, because `:cd`,
----`setup()` or a new PATH while a script runs would hand the plaintext to another
----program, or have it read another `ansible.cfg`.
+---For a read and a rekey this loads the sources as well. Otherwise it runs no
+---script, `callback` runs before this returns, and the caller has to load them.
+---The program and the directory are settled here too, because `:cd`, `setup()` or a
+---new PATH while a script runs would hand the plaintext to another program, or
+---have it read another `ansible.cfg`.
 ---@param callback fun(creds: AnsibleVaultCredentials|nil) nil once the failure is reported
 ---@param opts? table
 ---@param context? { file_path?: string, header_label?: string }
----@param action? "encrypt"|"edit"|"save"
+---@param action? "encrypt"|"edit"|"save"|"rekey"
 function M.credentials(callback, opts, context, action)
   local executable, err = cli.executable(opts)
   if not executable then
@@ -70,29 +70,27 @@ function M.credentials(callback, opts, context, action)
       return callback(nil)
     end
     creds.executable, creds.cwd = executable, creds.cwd or cwd
-    if action then
+    if action and not creds.target then
       return callback(creds)
     end
-    M.load(creds, function(load_err)
+
+    local function finish(load_err)
       if load_err then
         vim.notify(load_err, vim.log.levels.ERROR)
       end
       callback(not load_err and creds or nil)
+    end
+    if not creds.target then
+      return M.load(creds, finish)
+    end
+    creds.target.executable, creds.target.cwd = creds.executable, creds.cwd
+    M.load(creds.target, function(load_err)
+      if load_err then
+        return finish(load_err)
+      end
+      M.load(creds, finish)
     end)
   end, action)
-end
-
----Credentials that encrypt with a rekey's target identity and nothing else.
----
----For inline rekey, which decrypts and re-encrypts as two separate runs and must
----not let the first run's secret pool decide what the second one encrypts with.
----`M.load` has to complete them.
----Returns `nil, nil` when no rekey target was configured or named.
----@param opts? table
----@param context? { file_path?: string, header_label?: string }
----@return AnsibleVaultCredentials|nil creds, string|nil err
-function M.new_credentials(opts, context)
-  return credentials.new_credentials(config.effective(opts), context or {})
 end
 
 return M

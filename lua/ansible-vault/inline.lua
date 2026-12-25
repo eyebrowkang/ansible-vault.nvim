@@ -439,7 +439,7 @@ end
 ---put in a buffer, a buffer variable or a notification, so none of the paths that
 ---could persist it are involved.
 ---
----The second stage runs under credentials built for the *new* identity alone.
+---The second stage runs with the *new* identity alone.
 ---Reusing the old ones would let an `ansible.cfg` entry with the same label win
 ---the lookup and silently re-encrypt with the old password.
 ---@param buf integer
@@ -452,16 +452,6 @@ function M.rekey_region(buf, region, opts)
   local context = buffer.capture_context(buf)
   if parsed.header and parsed.header.label then
     context.header_label = parsed.header.label
-  end
-
-  local new_creds, new_err = op.new_credentials(opts, context)
-  if new_err then
-    vim.notify("VaultRekey: " .. new_err, vim.log.levels.ERROR)
-    return
-  end
-  if not new_creds then
-    vim.notify("VaultRekey requires new_vault_id, new_password_file, or a --new-vault-* argument", vim.log.levels.ERROR)
-    return
   end
 
   local planned_tick = buffer.changedtick(buf)
@@ -479,56 +469,44 @@ function M.rekey_region(buf, region, opts)
       return
     end
 
-    new_creds.executable, new_creds.cwd = creds.executable, creds.cwd
-
-    -- Before the value is decrypted: a script that fails or takes its time then
-    -- leaves no plaintext waiting in memory.
-    op.load(new_creds, function(err)
-      if err then
+    cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)
+      if not ok then
         buffer.finish_operation(buf, operation)
-        vim.notify("VaultRekey: " .. err, vim.log.levels.ERROR)
+        vim.notify("Rekey failed to decrypt the value: " .. output, vim.log.levels.ERROR)
         return
       end
 
-      cli.run("decrypt", parsed.vault_content, creds.args, function(ok, output)
-        if not ok then
-          buffer.finish_operation(buf, operation)
-          vim.notify("Rekey failed to decrypt the value: " .. output, vim.log.levels.ERROR)
+      -- The decrypted bytes are the value, trailing newline and all. Trimming
+      -- here would change what the next decrypt returns.
+      cli.run("encrypt", output, creds.target.args, function(enc_ok, enc_output)
+        buffer.finish_operation(buf, operation)
+
+        if not enc_ok then
+          -- Nothing was replaced, so the block is still there under its old key.
+          vim.notify("Rekey failed to re-encrypt the value: " .. enc_output, vim.log.levels.ERROR)
+          return
+        end
+        if not buffer.is_valid(buf) or buffer.changedtick(buf) ~= planned_tick then
+          vim.notify("The buffer changed during rekey; the value was left alone", vim.log.levels.ERROR)
           return
         end
 
-        -- The decrypted bytes are the value, trailing newline and all. Trimming
-        -- here would change what the next decrypt returns.
-        cli.run("encrypt", output, new_creds.args, function(enc_ok, enc_output)
-          buffer.finish_operation(buf, operation)
+        local lines, format_err = yaml.format_vault(enc_output, parsed)
+        if not lines then
+          vim.notify("VaultRekey: " .. format_err, vim.log.levels.ERROR)
+          return
+        end
 
-          if not enc_ok then
-            -- Nothing was replaced, so the block is still there under its old key.
-            vim.notify("Rekey failed to re-encrypt the value: " .. enc_output, vim.log.levels.ERROR)
-            return
-          end
-          if not buffer.is_valid(buf) or buffer.changedtick(buf) ~= planned_tick then
-            vim.notify("The buffer changed during rekey; the value was left alone", vim.log.levels.ERROR)
-            return
-          end
+        local replaced, replace_err = replace_region(buf, region, lines)
+        if not replaced then
+          vim.notify("Failed to update the value: " .. tostring(replace_err), vim.log.levels.ERROR)
+          return
+        end
 
-          local lines, format_err = yaml.format_vault(enc_output, parsed)
-          if not lines then
-            vim.notify("VaultRekey: " .. format_err, vim.log.levels.ERROR)
-            return
-          end
-
-          local replaced, replace_err = replace_region(buf, region, lines)
-          if not replaced then
-            vim.notify("Failed to update the value: " .. tostring(replace_err), vim.log.levels.ERROR)
-            return
-          end
-
-          vim.notify(value_name .. " rekeyed successfully", vim.log.levels.INFO)
-        end, opts, new_creds)
-      end, opts, creds)
-    end)
-  end, opts, context)
+        vim.notify(value_name .. " rekeyed successfully", vim.log.levels.INFO)
+      end, opts, creds.target)
+    end, opts, creds)
+  end, opts, context, "rekey")
 end
 
 return M

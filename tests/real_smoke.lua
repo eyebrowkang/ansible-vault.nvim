@@ -1651,6 +1651,33 @@ for _, kind in ipairs({ "file", "inline" }) do
     assert_true(not select(1, opens_with(mine, result)))
   end)
 
+  check("Rekey to a typed password: " .. kind, function()
+    local dir = temp_dir()
+    local old = password_file(dir, "old", "old-secret")
+    local new = password_file(dir, "new", "new-secret")
+    -- The new label is one the project already has, with the old password.
+    write_file(dir .. "/ansible.cfg", "[defaults]\nvault_identity_list = prod@old\nvault_encrypt_identity = prod\n")
+    for source, header in pairs({ ["prod@prompt"] = "1.2;AES256;prod", ["prompt"] = "1.1;AES256" }) do
+      local path = vault_fixture(dir, kind, old, "dev")
+      reset({})
+      local buf = open_file(path)
+      with_answers({ Current = "old-secret", New = "new-secret" }, function(asked)
+        vim.cmd("VaultRekey --ask-vault-password --new-vault-id " .. source)
+        wait_until(function()
+          return #notifications > 0
+        end)
+        assert_eq(#asked, 3)
+      end)
+      assert_eq(notifications[1].level, vim.log.levels.INFO, notifications[1].message)
+      local result = kind == "inline" and extract_envelope(buf, dir) or path
+      assert_rotated(result, old, new, "keep\n", source)
+      assert_eq(read_file(result):match("^[^\n]+"), "$ANSIBLE_VAULT;" .. header)
+      notifications = {}
+      fresh_buffers()
+      vim.fn.delete(path)
+    end
+  end)
+
   for _, case in ipairs({
     "ask_vault_pass",
     "project and prompt",
