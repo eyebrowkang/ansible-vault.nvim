@@ -450,9 +450,10 @@ cursor or the whole vault first. Next come the labels in `vault_ids` and
 
 File names are matched by prefix without expanding wildcards. Completion
 keeps a leading `~`, `$VAR` or Create's `%:h/` and handles quoted or escaped
-spaces. In the middle of an argument, <Tab> preserves the text after the
-cursor, including a closing quote. If no name matches both ends, move to
-the end of the argument and try again.
+spaces. Press <Tab> at the end of the argument or just before its closing
+quote. Following arguments stay unchanged. If part of the file name is
+still to the right of the cursor, move to the end of the name and try
+again.
 Use `./-name` for a file starting with a dash. In a vault ID,
 `dev@./prompt` names a file and `dev@prompt` asks for a password.
 

@@ -287,7 +287,8 @@ line. Disable that setting if you want to use a file instead.
 
 `<Tab>` completes flags, paths and both halves of a vault ID. It offers the
 current vault or inline block's label first, then other project labels.
-Completion keeps any text after the cursor, including closing quotes.
+Press `<Tab>` at the end of the argument or just before its closing quote.
+Any following arguments stay in place.
 Quote paths with spaces or escape the spaces with backslashes. Only
 `--vault-password-file` and `--vault-id` can be repeated.
 
