@@ -337,6 +337,46 @@ return function(H, tests)
     yes(vim.bo[scratch].modified, "nor may it clear 'modified'")
   end
 
+  tests["a program that exits with 124 by itself is not reported as a timeout"] = function()
+    local fake, source, path = whole_edit_fixture()
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: new" })
+    local before = H.read_file(path)
+    H.write_file(fake.path, "#!/bin/sh\necho 'the wrapper gave up' >&2\nexit 124\n")
+
+    local message = H.write_fails()
+    no(message:find("timed out", 1, true), message)
+    eq(H.read_file(path), before)
+    yes(vim.bo[scratch].modified)
+
+    vim.cmd("bdelete!")
+    vim.api.nvim_set_current_buf(source)
+    H.command_fails("VaultDecrypt")
+    no(H.notification_contains("timed out"), H.notification_text())
+    yes(H.notification_contains("the wrapper gave up"), H.notification_text())
+  end
+
+  tests["CTRL-C cancels a save and says so"] = function()
+    local _, source, path = whole_edit_fixture()
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: new" })
+    local before = H.read_file(path)
+    slow(3, "encrypt")
+    vim.defer_fn(function()
+      vim.api.nvim_input("<C-c>")
+    end, 300)
+
+    local message = H.write_fails()
+    yes(message:find("cancelled", 1, true), message)
+    no(message:find("timed out", 1, true), message)
+    eq(H.read_file(path), before)
+    yes(vim.bo[scratch].modified, "the edit must still be there to save")
+
+    vim.env.FAKE_VAULT_SLEEP = nil
+    vim.cmd("silent write")
+    no(H.read_file(path) == before, "saving again must work")
+  end
+
   for _, kind in ipairs({ "whole", "inline", "create" }) do
     tests["setup leaves an open " .. kind .. " session with its original credentials"] = function()
       local fake = H.create_fake_vault()

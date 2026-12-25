@@ -428,7 +428,7 @@ local function write_session(session, path, bang)
 
   -- Every source, opening the password file, the check and the encryption can each
   -- be a child of its own.
-  local finished = vim.wait(wait_budget() * (sources + 3), function()
+  local finished, stopped = vim.wait(wait_budget() * (sources + 3), function()
     return done
   end, 20)
 
@@ -445,6 +445,9 @@ local function write_session(session, path, bang)
       pcall(function()
         handle:kill(15)
       end)
+    end
+    if stopped == -2 then -- CTRL-C
+      return false, "the vault write was cancelled; nothing was written"
     end
     return false, "timed out waiting for the vault write to finish; nothing was written"
   end

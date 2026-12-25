@@ -208,7 +208,8 @@ end
 ---Spawn `ansible-vault` and hand the result to `callback`.
 ---
 ---`vim.system` enforces the timeout itself and reports exit code 124 when it
----fires, so there is no timer to arm, cancel or leak.
+---fires, so there is no timer to arm, cancel or leak. The program can exit with
+---that code too, so it only means a timeout once the time is up.
 ---@param action string
 ---@param args string[]
 ---@param opts table|nil
@@ -249,6 +250,8 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   end
 
   local budget = timeout()
+  -- The clock that timeout runs on.
+  local deadline = budget and vim.uv.now() + budget or math.huge
 
   -- Deliberately not `text = true`: that would normalize CRLF in the output,
   -- rewriting the line endings of whatever was decrypted.
@@ -265,8 +268,8 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
       local stderr = completed.stderr or ""
       local skipped = stderr:find("Error getting vault password file", 1, true)
         or stderr:find("Error in vault password file loading", 1, true)
-      if completed.code == 124 then
-        callback(false, string.format("ansible-vault %s timed out after %dms", action, budget or 0), true)
+      if completed.code == 124 and vim.uv.now() >= deadline then
+        callback(false, string.format("ansible-vault %s timed out after %dms", action, budget), true)
       elseif completed.signal ~= 0 then
         -- A killed child can report exit code zero with only part of the plaintext.
         callback(
