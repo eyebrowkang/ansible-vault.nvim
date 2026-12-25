@@ -1551,21 +1551,16 @@ return function(H, tests)
 
   --- Failure messages -----------------------------------------------------
 
-  tests["a failed operation reports stderr but never stdout or credentials"] = function()
+  tests["a failed operation names the password file but never shows stdout"] = function()
     local fake = H.create_fake_vault()
     local config = H.reset_config(fake)
     local buf = H.new_buffer(H.envelope("api_key: " .. SECRET .. "\n"))
-
-    -- The fake writes the credential path to stderr, so a summary that is not
-    -- redacted will contain it.
-    vim.env.FAKE_VAULT_FAIL = config.password_files
+    vim.env.FAKE_VAULT_FAIL = config.password_files .. " was not found"
     H.command_fails("VaultDecrypt")
 
     local text = H.notification_text()
-    yes(H.notification_contains("PRIVATE-STDERR-CANARY"), "stderr is the one thing that may be summarised")
+    yes(text:find(config.password_files .. " was not found", 1, true), text)
     no(text:find("PRIVATE-STDOUT-CANARY", 1, true) ~= nil, "stdout can be plaintext and must never be shown")
-    no(text:find(config.password_files, 1, true) ~= nil, "the credential path must be redacted: " .. text)
-    yes(text:find("<redacted>", 1, true) ~= nil, "redaction should be visible, not silent")
     no(
       text:find(fake.path, 1, true) ~= nil or text:find("--vault-password-file", 1, true) ~= nil,
       "no argv in messages"
@@ -1573,28 +1568,48 @@ return function(H, tests)
     yes(H.encrypted(buf), "a failed decrypt must leave the ciphertext alone")
   end
 
-  tests["a failed operation does not reveal the file behind an empty label"] = function()
-    local fake = H.create_fake_vault()
-    local pass = H.make_password_file(fake.dir)
-    H.reset_config(fake, { password_files = false, vault_ids = "@" .. pass })
-    H.new_buffer(H.envelope("plain: old\n"))
-    vim.env.FAKE_VAULT_FAIL = pass .. " was not found"
-    H.command_fails("VaultDecrypt")
-    yes(H.notification_contains("<redacted> was not found"), H.notification_text())
+  ---What Ansible prints around the error can hide it, or quote the input.
+  for name, case in pairs({
+    ["after a Python warning"] = {
+      "\n/lib/dsa.py:18: CryptographyDeprecationWarning: "
+        .. ("DSA is deprecated. "):rep(40)
+        .. "\n  from cryptography import dsa\n[ERROR]: the real reason\n",
+    },
+    ["before the input it quotes"] = {
+      "\n[ERROR]: the real reason\n\nFailed.\n\n<<< caused by >>>\n\nOrigin: <stdin>\n\nb'pw: " .. SECRET .. "'\n\n",
+    },
+    ["of an older Ansible"] = { "\n[WARNING]: something else\nERROR! the real reason\n" },
+    ["on the last line of a crash"] = { "\nTraceback (most recent call last):\n  File x\nError: the real reason\n\n" },
+  }) do
+    tests["a failure message shows the error " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      H.new_buffer(H.envelope("api_key: value\n"))
+      vim.env.FAKE_VAULT_FAIL = case[1]
+      H.command_fails("VaultDecrypt")
+      local text = H.notification_text()
+      yes(text:find("the real reason", 1, true), text)
+      for _, noise in ipairs({ SECRET, "Warning", "WARNING", "Traceback", "\n" }) do
+        no(text:find(noise, 1, true) ~= nil, text)
+      end
+    end
   end
 
   tests["a failed operation does not reveal a typed password"] = function()
-    local fake = H.create_fake_vault()
-    H.reset_config(fake, { password_files = false })
-    local typed = "TYPED-SECRET-9dd0"
-    H.patch(vim.fn, "inputsecret", function()
-      return typed
-    end)
-    local buf = H.new_buffer(H.envelope("api_key: " .. SECRET .. "\n"))
-    vim.env.FAKE_VAULT_FAIL = typed
-    H.command_fails("VaultDecrypt")
-    no(H.notification_text():find(typed, 1, true) ~= nil, "the password must be redacted out of the summary")
-    yes(H.encrypted(buf))
+    for _, typed in ipairs({ "TYPED-SECRET-9dd0", "7", "False" }) do
+      local fake = H.create_fake_vault()
+      H.reset_config(fake, { password_files = false })
+      H.patch(vim.fn, "inputsecret", function()
+        return typed
+      end)
+      local buf = H.new_buffer(H.envelope("api_key: " .. SECRET .. "\n"))
+      vim.env.FAKE_VAULT_FAIL = "rejected " .. typed
+      H.command_fails("VaultDecrypt")
+      local text = H.notification_text()
+      no(text:find(typed, 1, true) ~= nil, "the password must stay out of the message: " .. text)
+      yes(text:find("status 1", 1, true), "the failure must still be reported: " .. text)
+      yes(H.encrypted(buf))
+    end
   end
 
   tests["a failure message is capped instead of flooding messages"] = function()

@@ -1403,6 +1403,27 @@ for _, command in ipairs({ "VaultDecrypt", "VaultView" }) do
   end)
 end
 
+for _, command in ipairs({ "VaultDecrypt", "VaultView", "VaultEdit" }) do
+  check(command .. " reports a damaged vault without quoting it", function()
+    local dir = temp_dir()
+    reset({ password_files = password_file(dir, "pass", "secret") })
+    local path = dir .. "/vault.yml"
+    write_file(path, "$ANSIBLE_VAULT;1.1;AES256\ndb_password: hunter2\n")
+    open_file(path)
+    -- Colours would hide the line with the error.
+    vim.env.ANSIBLE_FORCE_COLOR = "1"
+    vim.cmd(command)
+    wait_until(function()
+      return #notifications > 0
+    end)
+    local text = notifications[1].message
+    assert_true(text:find("Non-hexadecimal digit found", 1, true), text)
+    for _, noise in ipairs({ "hunter2", "Warning", "\27", "\n" }) do
+      assert_true(not text:find(noise, 1, true), text)
+    end
+  end)
+end
+
 ---Whoever could open the file before still can. Only without a label, or when no
 ---password is left for it, does the project's default decide.
 for name, case in pairs({

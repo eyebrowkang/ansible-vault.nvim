@@ -293,6 +293,20 @@ function M.store_password(answers, password)
   return helper, nil
 end
 
+---Whether a text contains a password that was handed over. Blanking it out would not
+---do: with a short password, the gaps in a well-known message give it away.
+---@param creds AnsibleVaultCredentials
+---@param text string
+---@return boolean
+function M.quotes_password(creds, text)
+  for name, value in pairs(creds.env) do
+    if vim.startswith(name, PASSWORD_ENV) and text:find(value, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
 ---Ask one question. Whitespace around the answer is dropped, as Ansible does at its
 ---own prompt: a password kept with it would open nothing on the command line.
 ---@param question string

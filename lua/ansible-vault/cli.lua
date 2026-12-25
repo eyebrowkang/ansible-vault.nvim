@@ -6,9 +6,9 @@
 ---Process output never reaches a message. `ansible-vault decrypt` can write
 ---plaintext to stdout and *still* exit non-zero, so a failure that quoted stdout
 ---would leak the secret into `:messages` and whatever backend `vim.notify` logs
----to. A failure reports the exit code and a redacted, length-capped summary of
----stderr — never stdout, never the argv, never the child's environment, and never
----a raw spawn exception, which quotes the argv back.
+---to. A failure reports the one line of stderr that holds the error, because the
+---lines around it can quote the input — never stdout, never the argv, and never a
+---password. Paths are not secret: without them nobody can find the cause.
 ---
 ---`vim.system` is called without `text = true`, so the bytes come back exactly as
 ---the child produced them. Normalizing CRLF here would quietly rewrite the line
@@ -34,15 +34,6 @@ M.timeout_ms = 30000
 
 ---Upper bound on a reported failure, so a chatty child cannot flood `:messages`.
 local MAX_MESSAGE = 500
-
----Flags whose *value* is a credential: a password file path, or a vault id
----carrying one.
-local CREDENTIAL_FLAGS = {
-  ["--vault-password-file"] = true,
-  ["--vault-id"] = true,
-  ["--new-vault-password-file"] = true,
-  ["--new-vault-id"] = true,
-}
 
 ---@return integer|nil
 local function timeout()
@@ -101,94 +92,33 @@ function M.build_argv(executable, action, args, target)
   return argv
 end
 
----@param text string
----@param needle string
----@param replacement string
----@return string
-local function replace_plain(text, needle, replacement)
-  if needle == "" then
-    return text
-  end
-  local parts, index = {}, 1
-  while true do
-    local first, last = text:find(needle, index, true)
-    if not first then
-      break
-    end
-    table.insert(parts, text:sub(index, first - 1))
-    table.insert(parts, replacement)
-    index = last + 1
-  end
-  table.insert(parts, text:sub(index))
-  return table.concat(parts)
-end
-
----Every string in this run that must not survive into a message: password file
----paths, vault id sources, the askpass helper, and the password itself.
----@param argv string[]
----@param creds AnsibleVaultCredentials
----@return string[]
-local function sensitive_strings(argv, creds)
-  local seen, values = {}, {}
-
-  local function add(value)
-    if type(value) ~= "string" or #value < 2 or seen[value] then
-      return
-    end
-    seen[value] = true
-    table.insert(values, value)
-    local source = value:match("^[^@]*@(.+)$")
-    if source then
-      add(source)
-    end
-  end
-
-  local pending = false
-  for _, arg in ipairs(argv) do
-    if pending then
-      add(arg)
-      pending = false
-    else
-      pending = CREDENTIAL_FLAGS[arg] == true
-    end
-  end
-
-  for _, value in pairs(creds.env) do
-    if type(value) == "string" and value ~= "False" then
-      add(value)
-    end
-  end
-
-  -- Longest first, so a full `label@source` is replaced before its source half
-  -- turns the surrounding text into a partial match.
-  table.sort(values, function(a, b)
-    return #a > #b
-  end)
-  return values
-end
-
----Describe a failed run without echoing anything the child was trusted with.
+---Describe a failed run in one line.
+---
+---Ansible puts the whole reason on the line it starts with "[ERROR]: ", or with
+---"ERROR! " in older versions. Python warnings can come before that line, and after
+---it Ansible quotes input that it cannot decrypt, which may be plaintext. A program
+---that fails in another way usually has its reason on the last line.
 ---@param action string
 ---@param exit_code integer
 ---@param stderr string
----@param argv string[]
 ---@param creds AnsibleVaultCredentials
 ---@return string
-local function failure_message(action, exit_code, stderr, argv, creds)
-  local summary = stderr
-  for _, value in ipairs(sensitive_strings(argv, creds)) do
-    summary = replace_plain(summary, value, "<redacted>")
-  end
+local function failure_message(action, exit_code, stderr, creds)
+  local reason = ("\n" .. stderr):match("\n%[?ERROR[%]:!]+ +([^\n]+)") or vim.trim(stderr):gsub("^.*\n", "")
+  -- The file is "-", or a copy that the user has never seen.
+  reason = vim.trim((reason:gsub("^Failed to %l+ '[^']*': ", "")))
 
-  summary = summary:gsub("%s+$", ""):gsub("^%s+", "")
-  if #summary > MAX_MESSAGE then
-    summary = summary:sub(1, MAX_MESSAGE) .. "..."
+  if reason == "" or credentials.quotes_password(creds, reason) then
+    return string.format(
+      "ansible-vault %s failed with status %d and no error that can be shown. Run it in a terminal to see why",
+      action,
+      exit_code
+    )
   end
-
-  if summary == "" then
-    return string.format("ansible-vault %s exited with status %d", action, exit_code)
+  if #reason > MAX_MESSAGE then
+    reason = reason:sub(1, MAX_MESSAGE) .. "..."
   end
-  return string.format("ansible-vault %s failed: %s", action, summary)
+  return string.format("ansible-vault %s failed: %s", action, reason)
 end
 
 ---@param identity string|nil The source that failed, when it is known
@@ -247,10 +177,12 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   -- an encrypt identity re-encrypts with the *old* password and still reports
   -- success, so this must not be something a caller can forget to ask for.
   -- Ansible writes diagnostics to stdout, where they cannot be distinguished
-  -- from the user's plaintext, even by looking for complete lines.
+  -- from the user's plaintext, even by looking for complete lines. Colours would
+  -- hide the line with the error.
   local env = vim.tbl_extend("force", creds.env, credentials.action_env(action) or {}, {
     ANSIBLE_VERBOSITY = "0",
     ANSIBLE_DEBUG = "False",
+    ANSIBLE_FORCE_COLOR = "False",
   })
 
   -- The flags name every source. vim.system merges by default, and removing a
@@ -274,7 +206,6 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   }, function(completed)
     vim.schedule(function()
       -- Ansible skips a failed file or script when another secret loads.
-      -- Never quote the warning: it can include the script's own stderr.
       local stderr = completed.stderr or ""
       local skipped = stderr:find("Error getting vault password file", 1, true)
         or stderr:find("Error in vault password file loading", 1, true)
@@ -297,7 +228,7 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
         end
         callback(true, completed.stdout or "")
       else
-        callback(false, failure_message(action, completed.code, stderr, argv, creds))
+        callback(false, failure_message(action, completed.code, stderr, creds))
       end
     end)
   end)
