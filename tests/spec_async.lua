@@ -1304,16 +1304,141 @@ end
     yes(vim.bo[scratch].modified)
   end
 
-  tests["inline Edit refuses to write back when the source changed after opening"] = function()
-    local _, source, scratch, _, input = inline_edit_fixture()
-    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
-    -- A snapshot guard rather than extmark tracking: getting the position wrong
-    -- would overwrite a value the user never opened.
-    vim.api.nvim_buf_set_lines(source, 0, 1, false, { "before: moved", "extra: line" })
-    H.write_fails()
-    eq(H.lines(source)[3], input[2], "the block must not be spliced at a stale position")
-    yes(H.text(source):find("$ANSIBLE_VAULT", 1, true) ~= nil)
-    yes(vim.bo[scratch].modified)
+  ---Decrypt the value that starts on `row`, to see which one a save replaced.
+  local function value_at(buf, row)
+    vim.api.nvim_set_current_buf(buf)
+    vim.api.nvim_win_set_cursor(0, { row, 0 })
+    vim.cmd("VaultView")
+    H.wait_until(function()
+      return vim.api.nvim_get_current_buf() ~= buf
+    end, "the value on line " .. row .. " must open")
+    local text = H.text(vim.api.nvim_get_current_buf())
+    vim.cmd("close!")
+    return text
+  end
+
+  ---Neither saving the source nor editing around the value moves it out of reach.
+  for how, change in pairs({
+    [":write"] = "silent write",
+    [":wall"] = "silent! wall",
+    ["lines added above"] = "call append(0, ['# one', '# two'])",
+    ["the line above deleted"] = "1delete",
+    ["the line below changed"] = "%substitute/after: keep/after: changed/",
+    ["the value moved to the end"] = "2,4move $",
+    ["the value deleted and restored"] = "2,4delete | undo",
+  }) do
+    tests["inline Edit writes back after " .. how .. " in the source"] = function()
+      local _, source, scratch = inline_edit_fixture()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+      vim.api.nvim_win_call(vim.fn.win_findbuf(source)[1], function()
+        -- What a save has to write, as it is for a user who left changes there.
+        vim.cmd("call append('$', '# unsaved') | let &undolevels = &undolevels")
+        vim.cmd("silent " .. change)
+      end)
+      local expected = vim.tbl_filter(function(line)
+        return not line:find("^ ") and line ~= ""
+      end, H.lines(source))
+
+      -- `:wall` saves the edit as well.
+      if vim.api.nvim_buf_is_valid(scratch) and vim.bo[scratch].modified then
+        vim.cmd("silent write")
+      end
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end, "the save must succeed and end the session")
+      local row
+      for i, line in ipairs(H.lines(source)) do
+        row = line == "password: !vault |" and i or row
+      end
+      eq(value_at(source, row), "new")
+      eq(
+        vim.tbl_filter(function(line)
+          return not line:find("^ ") and line ~= ""
+        end, H.lines(source)),
+        expected,
+        "nothing but the value may be replaced"
+      )
+    end
+  end
+
+  ---Where the value is has to be certain: anything else could overwrite a value
+  ---the user never opened.
+  for how, change in pairs({
+    ["was changed"] = "3substitute/$/00/",
+    ["was deleted"] = "2,4delete",
+    ["was replaced with the whole buffer"] = "%!cat",
+    ["was read again"] = "edit!",
+  }) do
+    tests["inline Edit refuses to write back when the value " .. how] = function()
+      local fake, source, scratch = inline_edit_fixture()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+      vim.api.nvim_win_call(vim.fn.win_findbuf(source)[1], function()
+        vim.cmd("silent " .. change)
+      end)
+      local after = H.lines(source)
+
+      local message = H.write_fails("silent write!")
+      yes(message:find(":VaultEdit", 1, true), message)
+      yes(message:find("ansible-vault-troubleshooting", 1, true), message)
+      eq(H.lines(source), after, "nothing may be written anywhere else")
+      yes(vim.bo[scratch].modified)
+      eq(H.calls(fake, "encrypt"), 0, "there is nowhere to put the result, so nothing should run")
+    end
+  end
+
+  ---Running Edit on a value that is still the same one connects it again, so the
+  ---way back that the refusal names has to end in a save that works.
+  for how, change in pairs({
+    ["replaced with the whole buffer"] = "%!cat",
+    ["read again"] = "edit!",
+    ["closed and opened again"] = "bwipeout",
+  }) do
+    tests["inline Edit can save after its source was " .. how .. " and Edit was run again"] = function()
+      local _, source, scratch, path = inline_edit_fixture()
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
+      vim.cmd("wincmd p")
+      vim.cmd("silent " .. change)
+      if change == "bwipeout" then
+        vim.cmd("split")
+        source = H.open_file(path)
+      end
+      vim.api.nvim_win_set_cursor(0, { 2, 0 })
+      eq(H.open_scratch("VaultEdit", source), scratch)
+      eq(H.lines(scratch), { "new" })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end)
+      eq(value_at(source, 2), "new")
+    end
+  end
+
+  ---Two values open at once, saved in either order and with nothing between them.
+  for _, order in ipairs({ { 1, 2 }, { 2, 1 } }) do
+    tests["two inline Edits can both be saved, number " .. order[1] .. " first"] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local input = H.inline("a", "one:")
+      local second = #input + 1
+      vim.list_extend(input, H.inline("b", "two:"))
+      local source = H.new_file_buffer(fake.dir, "vars.yml", input)
+      local scratches = {}
+      for i, row in ipairs({ 1, second }) do
+        vim.api.nvim_set_current_win(vim.fn.win_findbuf(source)[1])
+        vim.api.nvim_win_set_cursor(0, { row, 0 })
+        scratches[i] = H.open_scratch("VaultEdit", source)
+        vim.api.nvim_buf_set_lines(scratches[i], 0, -1, false, { "new " .. i, "more" })
+      end
+      for _, i in ipairs(order) do
+        vim.api.nvim_set_current_win(vim.fn.win_findbuf(scratches[i])[1])
+        vim.cmd("silent write")
+        H.wait_until(function()
+          return not vim.api.nvim_buf_is_valid(scratches[i])
+        end, "edit " .. i .. " must be saved")
+      end
+      eq(value_at(source, 1), "new 1\nmore")
+      eq(value_at(source, second), "new 2\nmore")
+    end
   end
 
   tests["inline Edit refuses to write back when the source is gone"] = function()
@@ -1418,17 +1543,17 @@ end
     eq(H.read_file(path), disk, "inline Edit never saves the source file")
   end
 
-  tests["a source edited while the child runs cannot be written back to"] = function()
+  tests["a value changed while the child runs cannot be written back to"] = function()
     local _, source, scratch, path, input = inline_edit_fixture()
     local disk = H.read_file(path)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
     slow(0.5, "encrypt")
     vim.defer_fn(function()
-      vim.api.nvim_buf_set_lines(source, 0, 1, false, { "before: changed mid-write" })
+      vim.api.nvim_buf_set_lines(source, 1, 2, false, { "password: changed mid-write" })
     end, 100)
     H.write_fails()
-    eq(H.lines(source)[1], "before: changed mid-write")
-    eq(H.lines(source)[2], input[2], "the block must still be the original ciphertext")
+    eq(H.lines(source)[2], "password: changed mid-write")
+    eq(H.lines(source)[3], input[3], "the ciphertext must still be the original")
     eq(H.read_file(path), disk)
     yes(vim.bo[scratch].modified)
   end
