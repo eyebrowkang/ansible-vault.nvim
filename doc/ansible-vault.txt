@@ -126,9 +126,12 @@ two line breaks.
 
 Encryption keeps the original key, indentation, list prefix and value bytes,
 including spaces, newlines and escaped NUL bytes. Keys such as `-foo` and
-`"a # b"` are supported. A trailing comment on a value or literal block header
-stays on the encrypted header, as in `key: !vault | # note`. To keep a comment
-through |:VaultDecrypt|, put it on a separate line above the key.
+`"a # b"` are supported. Control characters in a key appear as escapes in
+the |:VaultEdit| buffer name. Saving keeps the key as written in the YAML.
+
+A trailing comment on a value or literal block header stays on the encrypted
+header, as in `key: !vault | # note`. To keep a comment through |:VaultDecrypt|,
+put it on a separate line above the key.
 
 Scalar presentation may change. A multiline value is decrypted to a literal
 block, or to one double-quoted line where the blank lines or comments below it
