@@ -18,6 +18,7 @@ this in `lua/plugins/ansible-vault.lua` under your Neovim config directory.
 return { "eyebrowkang/ansible-vault.nvim", lazy = false }
 ```
 
+Add `version = "*"` to follow tagged releases instead of the development branch.
 Restart Neovim. All six commands work without `setup()`.
 Run `:checkhealth ansible-vault` from the target file to check the executable,
 configuration and password sources. This check runs no password scripts.
@@ -82,8 +83,9 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 
 ## Before handling secrets
 
-- After Decrypt, automatic writes can save plaintext with the file's existing
-  permissions. Use Edit or View to keep the file encrypted.
+- After Decrypt, saving keeps the file's existing permissions, so other users
+  may be able to read the plaintext. Automatic writes can save it too. Use Edit
+  or View to keep the file encrypted. See `:help ansible-vault-permissions`.
 - After Encrypt, backups can retain the old plaintext. Check
   `:help ansible-vault-backup` before saving.
 - Protected buffers disable swap and persistent undo. Registers, ShaDa,

@@ -56,12 +56,14 @@ invariants, not preferences.
   a file the password they named does not open. Never fall back after
   `--ask-vault-password` or when Edit asks under `ask_vault_pass`. Fallback
   would hide a typo.
-- Encrypt and Create settle **the label first, then its password**. A
-  command naming a source restricts the search to that selection. Otherwise
-  look for the label in the plugin settings before the project. Try a
-  remembered label before the project default. Do not attach a project
-  default to an unrelated password file. A prompt can ask for that label
-  explicitly.
+- Encrypt and Create settle **the label first, then its password**: the
+  identity carrying that label, wherever the label came from. A command naming
+  a source restricts the search to that selection. Otherwise look in the plugin
+  settings before the project. Put a label on a source without one only when no
+  identity carries it, and never when the project asked for the label. A label
+  on another password locks out everyone who has the right one. Try a
+  remembered label before the project default for the same reason. A prompt can
+  ask for any label explicitly.
 - Keep project password scripts out of the `ansible-vault` child. It passes
   its environment, including typed passwords, to programs it starts. Run
   external password scripts separately and give Ansible only password files
@@ -80,8 +82,9 @@ invariants, not preferences.
   just a file, and treating it as anything else re-introduces the copy this
   plugin exists to avoid.
 - Keep inline labels **in memory only**. Follow the value by its lines and
-  check its key. Warn about ambiguous matches. Identical keys and keyless
-  values give us no way to detect a swap of text in place.
+  check its key. Reuse a label only for a value that is certainly the same one.
+  Otherwise name the label to the user and do not apply it. Identical keys and
+  keyless values give us no way to detect a swap of text in place.
 - Write-to-shell commands and filters bypass the file write guards. They
   are explicit instructions from the user, like yanking with `'shada'` on.
   Document this limit.
@@ -147,9 +150,9 @@ During 0.x, document current behaviour without migration guarantees or
 compatibility shims. Report unknown options as errors.
 
 From 1.0.0, follow Semantic Versioning. The stable interface covers the six
-command names, ranges, `!` semantics and arguments, `setup()` options and
-defaults, credential and label selection order, and the Ansible Vault file
-format we write.
+command names, ranges, `!` semantics and arguments, what each command and its
+`:write` save and where, `setup()` options and defaults, credential and label
+selection order, and the Ansible Vault file format we write.
 
 Exact messages, buffer name formats, `b:` variables, anything other than
 `setup` in `require("ansible-vault")`, autocommand group names and completion

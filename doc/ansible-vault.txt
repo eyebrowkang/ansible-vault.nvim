@@ -59,6 +59,9 @@ as `lua/plugins/ansible-vault.lua`. >lua
 Restart Neovim and run `:checkhealth ansible-vault`. Loading the plugin
 registers all six commands. |ansible-vault.setup()| is optional.
 
+Add `version = "*"` to that table to install tagged releases only. Without
+it lazy.nvim follows the development branch.
+
                                               *ansible-vault-stability-policy*
 Commands, configuration and behaviour may change during 0.x. From 1.0.0
 the plugin follows Semantic Versioning as described in DESIGN.md under
@@ -573,7 +576,7 @@ set $ANSIBLE_CONFIG explicitly. A malformed line or a duplicate option
 stops the operation. Correct the reported line and retry.
 
 The plugin reads these [defaults] settings. Environment variables take
-precedence. For the first five, even an empty variable overrides the file.
+precedence. Even an empty variable overrides the file.
 
     vault_password_file     ANSIBLE_VAULT_PASSWORD_FILE
     vault_identity_list     ANSIBLE_VAULT_IDENTITY_LIST

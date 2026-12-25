@@ -18,6 +18,7 @@
 return { "eyebrowkang/ansible-vault.nvim", lazy = false }
 ```
 
+加上 `version = "*"` 则只安装发布版本，不跟随开发分支。
 重启 Neovim 即可使用全部六个命令，无需调用 `setup()`。
 在目标文件中运行 `:checkhealth ansible-vault` 可检查可执行文件、配置和密码来源。
 检查不会运行密码脚本。
@@ -78,7 +79,8 @@ vim.keymap.set("x", "<leader>ve", ":VaultEncrypt<cr>", { silent = true })
 
 ## 处理机密内容前
 
-- 解密后，自动写入可能按文件原有权限保存明文。需要保持文件加密时用 Edit 或 View。
+- 解密后保存会沿用文件原有权限，其他用户可能因此读到明文；自动写入也会触发保存。
+  需要保持文件加密时用 Edit 或 View。详见 `:help ansible-vault-permissions`。
 - 加密后，备份可能保留原来的明文。保存前请看 `:help ansible-vault-backup`。
 - 受保护的缓冲区禁用交换文件和持久撤销。寄存器、ShaDa、剪贴板和其他插件仍可能留下
   机密内容。请停止录制宏，用 `nvim -i NONE` 启动以免把历史和寄存器写入 ShaDa。
