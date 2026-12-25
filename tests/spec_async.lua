@@ -2551,6 +2551,16 @@ end
     ["deleted and undone"] = { edit = "2delete | undo", label = "prod" },
     ["encrypted before, and undone"] = { edit = "2VaultEncrypt", undo = true, label = "prod" },
     ["another label in the command"] = { args = " --encrypt-vault-id dev", label = "dev" },
+    ["another label for the line that took its place"] = {
+      edit = "2delete",
+      args = " --encrypt-vault-id dev",
+      label = "dev",
+    },
+    ["the same label by default for the line that took its place"] = {
+      edit = "2delete",
+      setup = { encrypt_vault_id = "prod" },
+      label = "prod",
+    },
     ["the line that took its place"] = { edit = "2delete", hint = "prod" },
     ["deleted and put back elsewhere"] = { edit = "2delete | 2put", row = 3, hint = "prod" },
     ["split"] = { split = true, hint = "prod" },
@@ -2586,6 +2596,9 @@ end
         end)
         vim.cmd("silent undo")
       end
+      if case.setup then
+        H.reset_config(fake, case.setup)
+      end
 
       local row = case.row or 2
       H.clear_notifications()
@@ -2597,6 +2610,30 @@ end
       eq(vim.trim(H.lines(buf)[row + 1]), header, H.text(buf))
       eq(H.notification_contains("--encrypt-vault-id prod"), case.hint ~= nil, H.notification_text())
     end
+  end
+
+  tests["range Encrypt suggests an undo only once a value of unknown vault ID is encrypted"] = function()
+    local fake = H.create_fake_vault()
+    local pass = H.make_password_file(fake.dir)
+    H.reset_config(fake, { password_files = false, vault_ids = { "dev@" .. pass, "prod@" .. pass } })
+    local buf = H.new_file_buffer(fake.dir, "vars.yml", H.inline("old", "api_key:", nil, "dev"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.text(buf) == "api_key: old"
+    end)
+    vim.cmd("normal! A\rother: x")
+
+    H.command_fails("1VaultEncrypt")
+    eq(H.lines(buf), { "api_key: old", "other: x" })
+    yes(H.notification_contains("--encrypt-vault-id dev"), H.notification_text())
+    no(H.notification_contains("undo"), H.notification_text())
+
+    H.clear_notifications()
+    vim.cmd("1VaultEncrypt --vault-id prod@" .. vim.fn.fnameescape(pass))
+    H.wait_until(function()
+      return H.notification_contains("encrypted successfully")
+    end)
+    yes(H.notification_contains("undo this and encrypt it with --encrypt-vault-id dev"), H.notification_text())
   end
 
   for _, command in ipairs({ "1VaultEncrypt", "1,3VaultRekey --new-vault-password-file ", "VaultEdit" }) do

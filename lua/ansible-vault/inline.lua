@@ -282,13 +282,17 @@ function M.encrypt_region(buf, region, opts)
       table.insert(labels, candidate.label)
     end
   end
-  if not value and #labels > 0 and not (opts and opts.encrypt_vault_id) then
-    local had = table.concat(labels, " or ")
-    vim.notify(
-      ("A value decrypted in this buffer had vault ID %s, and this may be that value. "):format(had)
-        .. ("If so, undo this and encrypt it with --encrypt-vault-id %s"):format(had),
-      vim.log.levels.WARN
-    )
+  local chosen = opts and opts.overrides and opts.overrides.encrypt_vault_id
+  ---@param advice string
+  local function warn_label(advice)
+    if not value and #labels > 0 and not chosen then
+      local had = table.concat(labels, " or ")
+      vim.notify(
+        ("A value decrypted in this buffer had vault ID %s, and this may be that value. "):format(had)
+          .. ("If so, %s --encrypt-vault-id %s"):format(advice, had),
+        vim.log.levels.WARN
+      )
+    end
   end
 
   local used
@@ -300,6 +304,8 @@ function M.encrypt_region(buf, region, opts)
       if output then
         vim.notify("Encryption failed: " .. output, vim.log.levels.ERROR)
       end
+      -- Nothing was replaced, so an undo would take back an edit of the user.
+      warn_label("retry with")
       return
     end
     if not buffer.is_valid(buf) then
@@ -340,6 +346,9 @@ function M.encrypt_region(buf, region, opts)
       candidate.settled = true
     end
     vim.notify("Value encrypted successfully" .. buffer.label_note(output, context, used), vim.log.levels.INFO)
+    if not vim.deep_equal(labels, { used.encrypt_label }) then
+      warn_label("undo this and encrypt it with")
+    end
     plaintext.warn_backup(buf)
   end)
   if not finish then
