@@ -1,0 +1,43 @@
+name: Rerun CI
+# GitHub cancels a job that no hosted macOS runner has taken after about 15
+# minutes, before its first step. Start such a CI run again, up to three times.
+# Every other failure is left alone.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Rerun if no runner was available
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt <= 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+    steps:
+      - name: Check the failure and rerun
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          # Nightly may fail without failing CI, so it does not count here either.
+          jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" \
+            --jq '.jobs[]
+              | select(.conclusion != "success" and .conclusion != "skipped")
+              | select(.name | contains("nightly") | not)
+              | .id')
+          [ -n "$jobs" ] || { echo "No failed job found."; exit 0; }
+          for job in $jobs; do
+            if ! gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" --jq '.[].message' |
+              grep -q 'was not acquired by Runner'; then
+              echo "Job $job failed for another reason: not rerunning."
+              exit 0
+            fi
+          done
+          gh run rerun "$RUN_ID" --failed -R "$GITHUB_REPOSITORY"
+          echo "No runner was available in attempt $ATTEMPT: started attempt $((ATTEMPT + 1))."

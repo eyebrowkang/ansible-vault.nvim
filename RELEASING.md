@@ -73,6 +73,11 @@ git push origin main
 Wait for CI on `main` to pass. Check the actual diff before committing: the
 changelog is the source of truth for the GitHub Release body.
 
+GitHub sometimes has no macOS runner to spare and cancels the job after about 15
+minutes, which fails the run. `.github/workflows/rerun-ci.yml` starts such a run
+again, up to three times, and leaves every other failure alone. If it still
+fails, rerun it by hand: `gh run rerun <run id> --failed`.
+
 ## Tag and publish
 
 Create an annotated tag on the verified `main` commit, then push it:
