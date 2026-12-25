@@ -320,8 +320,10 @@ local function file_names(lead, create)
       if not current and dir == "" and name:find("^[~%%#<-]") then
         path = "./" .. path
       end
-      -- A name holding `$VAR` has no spelling that would survive expansion.
-      if current or fs.expand(path):sub(-#name) == name then
+      -- A suffix can extend a modifier (e.g. :r in :release) or expand
+      -- an environment variable. Only offer spellings that still name the entry.
+      local expanded_path = current and edit.expand_current(path) or fs.expand(path)
+      if expanded_path:sub(-#name) == name then
         local is_dir = vim.fn.isdirectory(fs.absolute(expanded_dir .. name)) == 1
         table.insert(paths, is_dir and path .. "/" or path)
       end

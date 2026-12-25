@@ -1125,7 +1125,8 @@ end
 
 ---Expand only the leading current-file reference. The suffix can contain
 ---wildcards, backticks or even a substitution expression and stays literal.
-local CURRENT_FILE = vim.regex([[^%\%(:[p~.htre]\)*]])
+-- Stop where :edit stops consuming modifiers, even if another colon follows.
+local CURRENT_FILE = vim.regex([[^%\%(:p\)\?\%(:[.~]\)*\%(:h\)*\%(:t\)\?\%(:[er]\)*]])
 local FILE_KEYWORD = vim.regex([[^\%(#\d*\|<cfile>\)\%(:[p~.htre]\)*$]])
 
 ---@param name string

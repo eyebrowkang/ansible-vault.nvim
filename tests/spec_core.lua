@@ -1078,6 +1078,18 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  tests["Create completes a literal colon after the last file modifier"] = function()
+    H.reset_config(H.create_fake_vault())
+    local dir = H.temp_dir()
+    H.open_file(dir .. "/a.dev.yml")
+    H.write_file(dir .. "/a.dev:test.yml", "keep me")
+    H.write_file(dir .. "/a.dev:release.yml", "keep me")
+    local offered = vim.fn.getcompletion("VaultCreate %:r", "cmdline")
+    eq(offered, { "%:r:test.yml" }, "a second :r in :release would remove .dev")
+    vim.cmd("VaultCreate! " .. offered[1])
+    eq(vim.api.nvim_buf_get_name(0), "ansible-vault://" .. dir .. "/a.dev:test.yml")
+  end
+
   ---Neovim does not expand these for a command that completes its own arguments,
   ---so nothing else would.
   tests["Create accepts the current and alternate file names"] = function()
