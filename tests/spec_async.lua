@@ -1324,7 +1324,7 @@ end
     yes(message:find("no longer exists", 1, true), message)
     yes(message:find("ansible-vault-troubleshooting", 1, true), message)
     yes(vim.bo[scratch].modified)
-    eq(H.calls(fake, "encrypt_string"), 0, "there is nowhere to put the result, so nothing should run")
+    eq(H.calls(fake, "encrypt"), 0, "there is nowhere to put the result, so nothing should run")
   end
 
   tests["inline Edit refuses a busy source and can save once it is free again"] = function()
@@ -1346,7 +1346,7 @@ end
     eq(H.lines(source), input)
     eq(H.read_file(path), disk)
     yes(vim.bo[scratch].modified)
-    eq(H.calls(fake, "encrypt_string"), 0, "a busy source must not start a write")
+    eq(H.calls(fake, "encrypt"), 0, "a busy source must not start a write")
 
     H.wait_until(function()
       return H.notification_contains("Decryption failed")
@@ -1365,14 +1365,14 @@ end
     yes(H.text(source):find("password: !vault |", 1, true) ~= nil)
     eq(H.lines(source)[1], "before: keep", "only the block may be replaced")
     eq(H.read_file(path), disk, "an inline save still does not save the source file")
-    eq(H.calls(fake, "encrypt_string"), 1, "only the successful retry should run encryption")
+    eq(H.calls(fake, "encrypt"), 1, "only the successful retry should run encryption")
   end
 
   tests["a source destroyed while the child runs cannot be written back to"] = function()
     local _, source, scratch, path = inline_edit_fixture()
     local disk = H.read_file(path)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
-    slow(0.5, "encrypt_string")
+    slow(0.5, "encrypt")
     vim.defer_fn(function()
       pcall(vim.api.nvim_buf_delete, source, { force = true })
     end, 100)
@@ -1422,7 +1422,7 @@ end
     local _, source, scratch, path, input = inline_edit_fixture()
     local disk = H.read_file(path)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "new" })
-    slow(0.5, "encrypt_string")
+    slow(0.5, "encrypt")
     vim.defer_fn(function()
       vim.api.nvim_buf_set_lines(source, 0, 1, false, { "before: changed mid-write" })
     end, 100)
@@ -1634,7 +1634,7 @@ end
     local fake, source, scratch, path, input = inline_edit_fixture()
     local disk = H.read_file(path)
     vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "captured" })
-    slow(0.5, "encrypt_string")
+    slow(0.5, "encrypt")
     vim.defer_fn(function()
       vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "newer" })
     end, 100)
@@ -1645,7 +1645,7 @@ end
     eq(H.read_file(path), disk)
     eq(H.lines(scratch), { "newer" })
     yes(vim.bo[scratch].modified)
-    eq(H.calls(fake, "encrypt_string"), 1)
+    eq(H.calls(fake, "encrypt"), 1)
   end
 
   tests["a whole Edit scratch changed during encryption keeps the newer plaintext"] = function()

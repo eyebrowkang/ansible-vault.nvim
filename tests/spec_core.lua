@@ -866,6 +866,30 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     eq(H.read_file(stdin), "one\ntwo\n", "an unedited value must be re-encrypted unchanged")
   end
 
+  tests["inline Edit can empty a value and fill it again"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local input = H.inline("old")
+    table.insert(input, "other: keep")
+    local source = H.new_buffer(input)
+    vim.api.nvim_win_set_cursor(0, { 1, 0 })
+    for _, value in ipairs({ "", "new" }) do
+      local scratch = H.open_scratch("VaultEdit", source)
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { value })
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end, "the value must be saved")
+      eq(H.lines(source)[1], "password: !vault |")
+      eq(H.lines(source)[#H.lines(source)], "other: keep")
+
+      local again = H.open_scratch("VaultEdit", source)
+      eq(H.lines(again), { value })
+      no(vim.bo[again].endofline)
+      vim.cmd("close")
+    end
+  end
+
   ---A session buffer's `ansible-vault://` name ends in the file name it came
   ---from, so a listed one reads as a second `vault.yml` in everything that shows
   ---only the tail. It stays out of the buffer list — and stays reachable, because

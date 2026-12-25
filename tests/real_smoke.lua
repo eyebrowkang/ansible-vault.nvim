@@ -759,6 +759,15 @@ check("inline Edit writes the edited value back into the buffer only", function(
   -- No trailing newline: the value it opened with had none, and 'endofline'
   -- carries that through the edit.
   assert_eq(decrypt_inline(source, pass, dir), "rotated", "the new value must be what the block now holds")
+
+  -- `encrypt_string` would refuse this one.
+  vim.cmd("VaultEdit")
+  wait_until(function()
+    return vim.api.nvim_get_current_buf() ~= source
+  end, "inline VaultEdit did not open a second scratch buffer")
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, {})
+  vim.cmd("silent write")
+  assert_eq(decrypt_inline(source, pass, dir), "", "a value can be emptied")
   assert_eq(lines(source)[1], "before: keep")
   assert_eq(lines(source)[2], "-password: !vault |")
   assert_eq(lines(source)[#lines(source)], "after: keep")

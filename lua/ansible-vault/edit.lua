@@ -34,7 +34,6 @@ local secure = require("ansible-vault.secure")
 local yaml = require("ansible-vault.yaml")
 
 ---@class AnsibleVaultEditSession: AnsibleVaultSession
----@field action "encrypt"|"encrypt_string"
 ---@field publish fun(session: AnsibleVaultEditSession, output: string, bang: boolean): boolean, string|nil
 ---@field write_name string Fixed buffer name accepted by the writer
 ---@field opts? table Per-command options, without resolved credentials
@@ -331,7 +330,8 @@ local function write_session(session, path, bang)
       return
     end
 
-    handle = cli.run(session.action, content, creds.args, function(success, output)
+    -- For an inline value as well: `encrypt_string` refuses an empty one.
+    handle = cli.run("encrypt", content, creds.args, function(success, output)
       if not current() then
         return
       end
@@ -1148,7 +1148,6 @@ function M.create(opts)
     buf = buf,
     kind = "create",
     filetype = vim.filetype.match({ filename = path }) or "",
-    action = "encrypt",
     publish = publish_file,
     write_name = scratch_name,
     target = path,
@@ -1351,7 +1350,6 @@ function M.edit_file(source, opts)
         buf = buf,
         kind = "file",
         filetype = filetype,
-        action = "encrypt",
         publish = publish_file,
         write_name = scratch_name,
         target = file,
@@ -1388,7 +1386,8 @@ end
 function M.edit_inline(source, block, opts)
   local parsed = block.parsed
 
-  local value_name = parsed.var_name or "encrypted_string"
+  -- A list item has no key.
+  local value_name = parsed.var_name or "the value"
   local source_name = vim.api.nvim_buf_get_name(source)
   local source_file = source_name ~= "" and source_name or nil
   local source_label = source_file and vim.fn.fnamemodify(source_file, ":t") or "the buffer"
@@ -1450,7 +1449,6 @@ function M.edit_inline(source, block, opts)
       local opened, failure = open_session({
         buf = buf,
         kind = "inline",
-        action = "encrypt_string",
         publish = publish_inline,
         write_name = scratch_name,
         source_buf = source,
