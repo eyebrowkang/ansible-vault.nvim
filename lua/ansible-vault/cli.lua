@@ -69,25 +69,6 @@ function M.executable(opts)
   return path, nil
 end
 
----@param executable string
----@param action string
----@param args string[]
----@param target? string|false
----@return string[]
-function M.build_argv(executable, action, args, target)
-  local argv = { executable, action }
-  for _, arg in ipairs(args or {}) do
-    table.insert(argv, tostring(arg))
-  end
-  if target == nil then
-    target = "-"
-  end
-  if target ~= false then
-    table.insert(argv, tostring(target))
-  end
-  return argv
-end
-
 ---Describe a failed run in one line.
 ---
 ---Ansible puts the whole reason on the line it starts with "[ERROR]: ", or with
@@ -205,7 +186,8 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
     callback(false, executable_err)
     return nil
   end
-  local argv = M.build_argv(executable, action, args or {}, file or "-")
+  local argv = vim.list_extend({ executable, action }, args)
+  table.insert(argv, file or "-")
 
   -- The subcommand's own environment is applied here rather than folded into the
   -- credentials, because it is a property of the subcommand: `rekey` inheriting

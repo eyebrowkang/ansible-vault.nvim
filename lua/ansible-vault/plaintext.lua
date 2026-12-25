@@ -2,7 +2,7 @@
 ---
 ---A managed buffer has 'swapfile' and 'undofile' off and a 'buftype' of
 ---`acwrite`, which means Neovim runs no write path of its own: no backup file, no
----undo file, and exactly one `BufWriteCmd` deciding what reaches the disk. Three
+---undo file, and exactly one `BufWriteCmd` deciding what reaches the disk. Two
 ---different things can be behind that one command, and keeping them apart is the
 ---point of this module:
 ---

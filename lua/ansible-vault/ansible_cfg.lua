@@ -2,20 +2,12 @@
 ---
 ---Ansible only looks for `ansible.cfg` in the process working directory; it does
 ---not walk upward. In an editor the working directory is rarely the playbook
----directory, so this module walks up from the buffer's own file instead, and then
----runs `ansible-vault` with its cwd set to the directory the config was found in.
----Relative paths inside the config then resolve exactly the way Ansible resolves
----them, which is relative to the config file itself.
+---directory, so this module walks up from the buffer's own file instead. Relative
+---paths in the config are relative to the config file, as in Ansible.
 ---
----The directory alone is not enough, because the config Ansible would pick up
----there is not always the one found here: `.ansible.cfg` is read from `$HOME`
----only, never from the working directory. So the file that was actually selected
----is handed to the child as `ANSIBLE_CONFIG` — see `M.config_env`.
----
----Knowing what Ansible would resolve on its own also lets the plugin stay out of
----the way: passing `--vault-password-file` when `ansible.cfg` already supplies one
----makes `ansible-vault encrypt` fail outright with
----"The vault-ids default,default are available to encrypt".
+---`ansible-vault` gets an empty config and everything found here as flags and
+---variables, see `isolated_credentials` in `credentials.lua`. Only password scripts
+---see the project's own config, see `M.config_env`.
 local M = {}
 
 local fs = require("ansible-vault.fs")
@@ -258,9 +250,8 @@ end
 ---one that anyone could have written.
 ---
 ---Ansible refuses a config from a world-writable working directory, because it
----can name a script to run. It does not refuse one named in `ANSIBLE_CONFIG`,
----and that is how the choice made here reaches it, so the check has to be made
----here as well. A file the user named that way is theirs to vouch for.
+---can name a script to run. It never sees the one chosen here, so the check has
+---to be made here. A file the user named that way is theirs to vouch for.
 ---@param start_dir string Searched upward only when it is absolute
 ---@return string|nil path
 ---@return string source
@@ -425,19 +416,12 @@ function M.resolve(file_path)
   }
 end
 
----The environment that makes the child read what this module resolved.
+---The environment for a password script, which may run Ansible itself and has to find
+---the same config there.
 ---
----Without the config's path the child only gets a working directory and Ansible re-runs its own
----discovery there — which finds `ansible.cfg` but never `.ansible.cfg`, since that
----name is only ever read from `$HOME`. A project using the dotted name would have
----its credentials reported as available here and resolve to nothing in the child.
----
----A password file from the environment is passed on too, because the child would
----look a relative one up in its own working directory.
----
----This names the files Ansible was going to read anyway, so it cannot change which
----layer wins. Only the child sees it: the user's own environment is not the
----plugin's to rewrite.
+---The script runs in the config's directory, but that is not enough: Ansible reads
+---`.ansible.cfg` from `$HOME` only. A password file from the environment is passed on
+---too, because a relative one would be looked up in that directory.
 ---@param cfg AnsibleVaultCfg
 ---@return table
 function M.config_env(cfg)

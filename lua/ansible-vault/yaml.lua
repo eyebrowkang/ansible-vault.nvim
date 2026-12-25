@@ -171,10 +171,6 @@ local function scalar(value)
   return nil, "unterminated quoted scalar"
 end
 
-function M.unquote(value)
-  return scalar(M.strip_comment(value):gsub("[ \t]+$", ""))
-end
-
 ---Keep the raw key and list prefix, not Ansible's re-rendering of the key.
 function M.parse_key_line(line)
   if type(line) ~= "string" then
