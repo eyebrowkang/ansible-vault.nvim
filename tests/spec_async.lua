@@ -337,6 +337,56 @@ return function(H, tests)
     yes(vim.bo[scratch].modified, "nor may it clear 'modified'")
   end
 
+  ---Neovim waits for the output of a child that has exited, however long another
+  ---process keeps it open.
+  for name, case in pairs({
+    ["an ansible-vault that leaves a process"] = { "ansible_vault_path", "ansible-vault decrypt timed out" },
+    ["a password script that leaves a process"] = { "password_files", "did not finish within 0.3 seconds" },
+    ["a named pipe nobody writes to"] = { "password_files", "did not finish within 0.3 seconds", pipe = true },
+  }) do
+    tests["a timeout is reported for " .. name] = function()
+      local fake = H.create_fake_vault()
+      local source = fake.dir .. "/never-ends"
+      if case.pipe then
+        eq(vim.fn.system({ "mkfifo", source }), "")
+      else
+        H.write_file(source, "#!/bin/sh\nsleep 4 &\necho secret\n")
+        vim.fn.setfperm(source, "rwx------")
+      end
+      H.reset_config(fake, { [case[1]] = source })
+      local buf = H.new_buffer(H.envelope("plain: old\n"))
+      cli.timeout_ms = 300
+      vim.cmd("VaultDecrypt")
+      H.wait_until(H.notified_error, "the timeout had no effect", 2500)
+      yes(H.notification_contains(case[2]), H.notification_text())
+      if case[1] == "password_files" then
+        yes(H.notification_contains("Could not load a vault password from " .. source), H.notification_text())
+      end
+
+      H.reset_config(fake)
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(buf)[1] == "plain: old"
+      end, "the buffer must be free for another try")
+    end
+  end
+
+  ---Nobody reads it, so neither a full pipe nor an open one may hold up the password.
+  tests["the standard error of a password script does not delay it"] = function()
+    local fake = H.create_fake_vault()
+    local script = fake.dir .. "/noisy"
+    H.write_file(script, "#!/bin/sh\nsleep 4 >/dev/null &\nhead -c 1000000 /dev/zero >&2\necho secret\n")
+    vim.fn.setfperm(script, "rwx------")
+    H.reset_config(fake, { password_files = script })
+    cli.timeout_ms = 2500
+    local buf = H.new_buffer(H.envelope("plain: old\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: old" or H.notified_error()
+    end)
+    eq(H.lines(buf)[1], "plain: old", H.notification_text())
+  end
+
   tests["a program that exits with 124 by itself is not reported as a timeout"] = function()
     local fake, source, path = whole_edit_fixture()
     local scratch = H.open_scratch("VaultEdit", source)

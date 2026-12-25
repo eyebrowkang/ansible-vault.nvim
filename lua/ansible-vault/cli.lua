@@ -35,14 +35,6 @@ M.timeout_ms = 30000
 ---Upper bound on a reported failure, so a chatty child cannot flood `:messages`.
 local MAX_MESSAGE = 500
 
----@return integer|nil
-local function timeout()
-  if type(M.timeout_ms) == "number" and M.timeout_ms > 0 then
-    return math.floor(M.timeout_ms)
-  end
-  return nil
-end
-
 ---The absolute path of the `ansible-vault` to run, honouring `ansible_vault_path`.
 ---
 ---A bare name is looked up on PATH here and not by the child, which runs in the
@@ -122,14 +114,24 @@ local function failure_message(action, exit_code, stderr, creds)
 end
 
 ---@param identity string|nil The source that failed, when it is known
+---@param timed_out? boolean
 ---@return string
-function M.load_error(identity)
+local function load_error(identity, timed_out)
   local which = ""
   if identity then
     local label, source = ansible_cfg.split_vault_id(identity)
     which = " from " .. source .. (label and label ~= "" and string.format(" (vault ID '%s')", label) or "")
   end
-  return "Could not load a vault password" .. which .. ". Check the password file or script and retry"
+  local message = "Could not load a vault password" .. which
+  if timed_out then
+    -- A script that leaves a process behind looks fine in a terminal.
+    return string.format(
+      "%s: it did not finish within %g seconds. Check what it waits for, or which process it leaves running, and retry",
+      message,
+      M.timeout_ms / 1000
+    )
+  end
+  return message .. ". Check the password file or script and retry"
 end
 
 ---The source Ansible could not load. Every other kind was tried before the child
@@ -147,11 +149,40 @@ local function unopened_source(creds)
   return #encrypted == 1 and encrypted[1] or nil
 end
 
----Spawn `ansible-vault` and hand the result to `callback`.
+---Start a child and report how it ended, or nil once its time is up.
 ---
----`vim.system` enforces the timeout itself and reports exit code 124 when it
----fires, so there is no timer to arm, cancel or leak. The program can exit with
----that code too, so it only means a timeout once the time is up.
+---`vim.system` stops the child at the timeout, but a process that the child left
+---behind can keep its output open, and Neovim waits for that without a limit. So the
+---timeout is reported from here. This timer is armed first, and so is first to fire.
+---@param argv string[]
+---@param opts vim.SystemOpts
+---@param callback fun(completed: vim.SystemCompleted|nil)
+---@return vim.SystemObj|nil
+---@return string|nil err
+local function start(argv, opts, callback)
+  local timer, reported
+  local function report(completed)
+    if reported then
+      return
+    end
+    reported = true
+    if not timer:is_closing() then
+      timer:close()
+    end
+    callback(completed)
+  end
+
+  timer = vim.defer_fn(report, M.timeout_ms)
+  opts.timeout = M.timeout_ms
+  local ok, result = pcall(vim.system, argv, opts, vim.schedule_wrap(report))
+  if not ok then
+    timer:close()
+    return nil, (tostring(result):gsub("^[^ ]*:%d+: ", ""))
+  end
+  return result, nil
+end
+
+---Spawn `ansible-vault` and hand the result to `callback`.
 ---@param action string
 ---@param args string[]
 ---@param opts table|nil
@@ -191,56 +222,45 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
   inherited.ANSIBLE_VAULT_PASSWORD_FILE = nil
   inherited.ANSIBLE_VAULT_IDENTITY_LIST = nil
 
-  local budget = timeout()
-  -- The clock that timeout runs on.
-  local deadline = budget and vim.uv.now() + budget or math.huge
-
   -- Deliberately not `text = true`: that would normalize CRLF in the output,
   -- rewriting the line endings of whatever was decrypted.
-  local ok, result = pcall(vim.system, argv, {
+  local handle = start(argv, {
     cwd = creds.cwd,
     env = vim.tbl_extend("force", inherited, env),
     clear_env = true,
-    timeout = budget,
     stdin = stdin,
   }, function(completed)
-    vim.schedule(function()
-      -- Ansible skips a failed file or script when another secret loads.
-      local stderr = completed.stderr or ""
-      local skipped = stderr:find("Error getting vault password file", 1, true)
-        or stderr:find("Error in vault password file loading", 1, true)
-      if completed.code == 124 and vim.uv.now() >= deadline then
-        callback(false, string.format("ansible-vault %s timed out after %dms", action, budget), true)
-      elseif completed.signal ~= 0 then
-        -- A killed child can report exit code zero with only part of the plaintext.
-        callback(
-          false,
-          string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal),
-          true
-        )
-      elseif skipped and completed.code ~= 0 then
-        callback(false, M.load_error(unopened_source(creds)))
-      elseif completed.code == 0 then
-        -- A successful write with a pinned label can only have skipped
-        -- another label. Reads (including the old side of rekey) still warn.
-        if skipped and not creds.encrypt_label then
-          vim.notify("Ansible skipped a vault password; check the password file or script", vim.log.levels.WARN)
-        end
-        callback(true, completed.stdout or "")
-      else
-        callback(false, failure_message(action, completed.code, stderr, creds))
+    if not completed then
+      return callback(false, string.format("ansible-vault %s timed out after %dms", action, M.timeout_ms), true)
+    end
+    -- Ansible skips a failed file or script when another secret loads.
+    local stderr = completed.stderr or ""
+    local skipped = stderr:find("Error getting vault password file", 1, true)
+      or stderr:find("Error in vault password file loading", 1, true)
+    if completed.signal ~= 0 then
+      -- A killed child can report exit code zero with only part of the plaintext.
+      callback(
+        false,
+        string.format("ansible-vault %s was stopped by signal %d; retry the operation", action, completed.signal),
+        true
+      )
+    elseif skipped and completed.code ~= 0 then
+      callback(false, load_error(unopened_source(creds)))
+    elseif completed.code == 0 then
+      -- A successful write with a pinned label can only have skipped
+      -- another label. Reads (including the old side of rekey) still warn.
+      if skipped and not creds.encrypt_label then
+        vim.notify("Ansible skipped a vault password; check the password file or script", vim.log.levels.WARN)
       end
-    end)
+      callback(true, completed.stdout or "")
+    else
+      callback(false, failure_message(action, completed.code, stderr, creds))
+    end
   end)
-
-  if not ok then
-    -- The exception quotes the argv back, which carries vault ids and the
-    -- askpass helper path, so it is dropped rather than summarised.
-    callback(false, string.format("Failed to start %s", argv[1] or "ansible-vault"))
-    return nil
+  if not handle then
+    callback(false, string.format("Failed to start %s", executable))
   end
-
-  return result
+  return handle
 end
 
 ---Whether Ansible takes a password script for a client, by the rule of its
@@ -262,12 +282,13 @@ end
 ---per operation, even if it fails, and a helper repeats the answer.
 ---
 ---As in Ansible, only a password client receives the vault id, and only when
----there is one. Neither output stream is ever reported.
+---there is one. Neither output stream is ever reported, and standard error is not
+---even connected: a process left behind could hold it open until the timeout.
 ---@param identity string `label@source`, or a bare source
 ---@param creds AnsibleVaultCredentials
----@param callback fun(identity: string|nil) The identity to pass on, or nil on failure
+---@param callback fun(identity: string|nil, err: string|nil) The identity to pass on, or why there is none
 function M.load_identity(identity, creds, callback)
-  local helpers = creds.answers.helpers
+  local helpers, timed_out = creds.answers.helpers, creds.answers.timed_out
   local label, source = ansible_cfg.split_vault_id(identity)
   local stat = vim.uv.fs_stat(source)
   local is_pipe = stat ~= nil and stat.type ~= "file" and stat.type ~= "directory"
@@ -275,7 +296,10 @@ function M.load_identity(identity, creds, callback)
   -- Only a client can answer differently for another label.
   local key = (is_pipe or is_script and not is_client) and source or identity
   local function finish()
-    callback(helpers[key] and (label or "") .. "@" .. helpers[key] or nil)
+    if not helpers[key] then
+      return callback(nil, load_error(identity, timed_out[key]))
+    end
+    callback((label or "") .. "@" .. helpers[key], nil)
   end
 
   if helpers[key] ~= nil then
@@ -284,29 +308,30 @@ function M.load_identity(identity, creds, callback)
   if not is_pipe and not is_script then
     -- Ansible expands a path once more, and could find another file.
     local readable = fs.expand(source) == source and vim.trim(fs.read_file(source) or "") ~= ""
-    return callback(readable and identity or nil)
+    if not readable then
+      return callback(nil, load_error(identity))
+    end
+    return callback(identity, nil)
   end
 
   local argv = is_pipe and { "cat", source } or { source }
   if label and label ~= "" and is_script and is_client then
     vim.list_extend(argv, { "--vault-id", label })
   end
-  local ok = pcall(
-    vim.system,
-    argv,
-    { cwd = creds.cwd, env = ansible_cfg.config_env(creds.plan.cfg), timeout = timeout() },
-    vim.schedule_wrap(function(completed)
-      local succeeded, password = completed.code == 0 and completed.signal == 0, completed.stdout or ""
-      if is_pipe then
-        -- As Ansible reads a file, except that it would decrypt an encrypted one.
-        password = vim.trim(password)
-        succeeded = succeeded and not vim.startswith(password, "$ANSIBLE_VAULT;")
-      end
-      helpers[key] = succeeded and credentials.store_password(creds.answers, password) or false
-      finish()
-    end)
-  )
-  if not ok then
+  local env = ansible_cfg.config_env(creds.plan.cfg)
+  local handle = start(argv, { cwd = creds.cwd, env = env, stderr = false }, function(completed)
+    timed_out[key] = completed == nil
+    local succeeded = completed ~= nil and completed.code == 0 and completed.signal == 0
+    local password = succeeded and completed.stdout or ""
+    if is_pipe then
+      -- As Ansible reads a file, except that it would decrypt an encrypted one.
+      password = vim.trim(password)
+      succeeded = succeeded and not vim.startswith(password, "$ANSIBLE_VAULT;")
+    end
+    helpers[key] = succeeded and credentials.store_password(creds.answers, password) or false
+    finish()
+  end)
+  if not handle then
     helpers[key] = false
     finish()
   end

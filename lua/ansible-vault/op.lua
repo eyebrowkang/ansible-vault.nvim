@@ -24,13 +24,13 @@ function M.load(creds, callback)
   local loaded, failed = {}, {}
   local function load(index)
     local source = creds.identities[index]
-    cli.load_identity(source, creds, function(identity)
-      table.insert(identity and loaded or failed, identity or source)
+    cli.load_identity(source, creds, function(identity, err)
+      table.insert(identity and loaded or failed, identity or err)
       if index < #creds.identities then
         return load(index + 1)
       end
       if #loaded == 0 or (creds.encrypt_label and not identity) then
-        return callback(cli.load_error(failed[#failed]))
+        return callback(failed[#failed])
       end
       creds.loaded = loaded
       if creds.encrypt_label then
@@ -45,7 +45,7 @@ function M.load(creds, callback)
         end
         creds.args = credentials.flags(vim.list_extend(plain, encrypted), creds.plan.default_identity)
         for _, skipped in ipairs(failed) do
-          vim.notify(cli.load_error(skipped), vim.log.levels.WARN)
+          vim.notify(skipped, vim.log.levels.WARN)
         end
       end
       callback(nil)

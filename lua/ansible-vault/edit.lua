@@ -1314,17 +1314,17 @@ local function decrypt_edit(source, input, opts, context, creds, callback)
 
   local function attempt(index, reason)
     if index > #creds.identities then
-      return callback(false, skipped and cli.load_error(skipped) or reason)
+      return callback(false, skipped or reason)
     end
     if closed() then
       return
     end
-    cli.load_identity(creds.identities[index], creds, function(identity)
+    cli.load_identity(creds.identities[index], creds, function(identity, err)
       if closed() then
         return
       end
       if not identity then
-        skipped = creds.identities[index]
+        skipped = err
         return attempt(index + 1, reason)
       end
       table.insert(loaded, identity)
@@ -1340,7 +1340,7 @@ local function decrypt_edit(source, input, opts, context, creds, callback)
             return attempt(index + 1, output)
           end
           if skipped then
-            vim.notify(cli.load_error(skipped), vim.log.levels.WARN)
+            vim.notify(skipped, vim.log.levels.WARN)
           end
           context.original = input
           if not opts.snapshot.encrypt_vault_id then

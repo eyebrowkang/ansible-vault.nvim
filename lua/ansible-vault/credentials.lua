@@ -267,6 +267,7 @@ end
 ---@class AnsibleVaultAnswers
 ---@field env table<string, string> Environment of the child, with the password variables
 ---@field helpers table<string, string|false> Identity or script -> helper that repeats its answer, false if it failed
+---@field timed_out table<string, boolean> The same keys, for a script that did not finish in time
 ---@field confirm? boolean Whether this is a new encryption password
 ---@field side? "Current"|"New" Which password of a rekey the question is about
 
@@ -829,7 +830,7 @@ function M.resolve(config, context, callback, action)
     identities = vim.list_extend(vim.deepcopy(identities), project_identities(plan.cfg))
   end
 
-  local answers = { env = {}, helpers = {}, confirm = replaces_key, side = target and "Current" }
+  local answers = { env = {}, helpers = {}, timed_out = {}, confirm = replaces_key, side = target and "Current" }
   -- A new password is asked for by the label it is going to carry.
   local unnamed = plan.needs_password
   if choice then
@@ -837,7 +838,7 @@ function M.resolve(config, context, callback, action)
   end
   local err = answer_prompts(answers, identities, unnamed)
   -- The same `label@prompt` on both sides is two different passwords.
-  local new_answers = { env = answers.env, helpers = {}, confirm = true, side = "New" }
+  local new_answers = { env = answers.env, helpers = {}, timed_out = {}, confirm = true, side = "New" }
   if target and not err then
     err = answer_prompts(new_answers, { target })
   end
