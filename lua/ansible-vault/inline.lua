@@ -267,9 +267,26 @@ function M.encrypt_region(buf, region, opts)
   local planned_tick = buffer.changedtick(buf)
   local context = buffer.capture_context(buf)
 
+  local label, candidates = buffer.value_label(buf, parsed.key, region.start_row, region.end_row)
+  context.header_label = label or context.header_label
+
   local operation = buffer.start_operation(buf, "encrypt")
   if not operation then
     return
+  end
+  local labels = {}
+  for _, value in ipairs(candidates) do
+    if value.label and not vim.list_contains(labels, value.label) then
+      table.insert(labels, value.label)
+    end
+  end
+  if not label and #labels > 0 and not (opts and opts.encrypt_vault_id) then
+    local had = table.concat(labels, " or ")
+    vim.notify(
+      ("A value decrypted in this buffer had vault ID %s, and this may be that value. "):format(had)
+        .. ("If so, undo this and encrypt it with --encrypt-vault-id %s"):format(had),
+      vim.log.levels.WARN
+    )
   end
 
   -- Before asking for a password: a timer can save the buffer during the prompt.
@@ -316,6 +333,9 @@ function M.encrypt_region(buf, region, opts)
       return
     end
 
+    for _, value in ipairs(candidates) do
+      value.settled = true
+    end
     vim.notify("Value encrypted successfully" .. buffer.label_note(output, context), vim.log.levels.INFO)
     plaintext.warn_backup(buf)
   end)
@@ -397,6 +417,8 @@ function M.decrypt_region(buf, region, opts)
         return
       end
 
+      local last_row = region.start_row + #replacement - 1
+      buffer.remember_value_label(buf, parsed.key, parsed.header and parsed.header.label, region.start_row, last_row)
       plaintext.enter(buf, signature, conflict)
       vim.notify(string.format("%s decrypted in place", parsed.var_name or "Value"), vim.log.levels.INFO)
     end, opts, creds)

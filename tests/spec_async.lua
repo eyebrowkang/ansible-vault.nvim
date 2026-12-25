@@ -2404,6 +2404,95 @@ end
     end
   end
 
+  ---What happens to a decrypted value before it is encrypted again on line `row`.
+  ---`hint` is the label the user is told about when nothing says which value it is.
+  for name, case in pairs({
+    ["unchanged"] = { label = "prod" },
+    ["another value"] = { edit = "normal! 2GAmore", label = "prod" },
+    ["another key"] = { edit = "normal! 2G0cwrenamed", label = "prod" },
+    ["lines around it"] = { edit = "normal! 2GOup: 1\rup: 2\027jodown: 1", row = 4, label = "prod" },
+    ["moved"] = { edit = "2move 0", row = 1, label = "prod" },
+    ["more lines"] = { edit = "call setline(2, 'api_key: |') | call append(2, '  new')", last = 3, label = "prod" },
+    ["deleted and undone"] = { edit = "2delete | undo", label = "prod" },
+    ["encrypted before, and undone"] = { edit = "2VaultEncrypt", undo = true, label = "prod" },
+    ["another label in the command"] = { args = " --encrypt-vault-id dev", label = "dev" },
+    ["the line that took its place"] = { edit = "2delete", hint = "prod" },
+    ["deleted and put back elsewhere"] = { edit = "2delete | 2put", row = 3, hint = "prod" },
+    ["split"] = { split = true, hint = "prod" },
+    ["joined with the line above"] = { edit = "1join | s/api_key: //", row = 1, hint = "prod" },
+    ["joined with the line below"] = { edit = "2join | s/two: //", hint = "prod" },
+    ["a line above it"] = { edit = "normal! 2GOup: 1" },
+    ["a copy of it"] = { edit = "normal! 2Gyyp", row = 3 },
+    ["read again"] = { reload = true },
+  }) do
+    tests["range Encrypt and the vault ID a value had: " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local input = { "one: 1" }
+      vim.list_extend(input, H.inline("old", "api_key:", nil, "prod"))
+      vim.list_extend(input, { "two: 2" })
+      local buf = H.new_file_buffer(fake.dir, "vars.yml", input)
+      vim.cmd("2,4VaultDecrypt")
+      H.wait_until(function()
+        return H.lines(buf)[2] == "api_key: old"
+      end)
+      if case.reload then
+        vim.cmd("silent write")
+        vim.cmd("silent edit!")
+      end
+      if case.split then
+        vim.cmd("normal! 2GA\rrest: 1")
+      elseif case.edit then
+        vim.cmd("silent " .. case.edit)
+      end
+      if case.undo then
+        H.wait_until(function()
+          return H.text(buf):find("!vault", 1, true) ~= nil
+        end)
+        vim.cmd("silent undo")
+      end
+
+      local row = case.row or 2
+      H.clear_notifications()
+      vim.cmd(("%d,%dVaultEncrypt%s"):format(row, case.last or row, case.args or ""))
+      H.wait_until(function()
+        return H.notification_contains("encrypted successfully")
+      end)
+      local header = "$ANSIBLE_VAULT;" .. (case.label and "1.2;AES256;" .. case.label or "1.1;AES256")
+      eq(vim.trim(H.lines(buf)[row + 1]), header, H.text(buf))
+      eq(H.notification_contains("--encrypt-vault-id prod"), case.hint ~= nil, H.notification_text())
+    end
+  end
+
+  ---Plugins that swap two lines replace the text and leave the lines in place.
+  for name, other in pairs({ ["two labels"] = "dev", ["a label and none"] = false }) do
+    tests["range Encrypt does not mix up the vault IDs of swapped values: " .. name] = function()
+      local fake = H.create_fake_vault()
+      H.reset_config(fake)
+      local input = H.inline("one", "alpha:", nil, other or nil)
+      vim.list_extend(input, H.inline("two", "beta:", nil, "prod"))
+      local buf = H.new_file_buffer(fake.dir, "vars.yml", input)
+      for row, text in ipairs({ "alpha: one", "beta: two" }) do
+        vim.cmd(("%d,%dVaultDecrypt"):format(row, row + 2))
+        H.wait_until(function()
+          return H.lines(buf)[row] == text
+        end)
+      end
+      vim.fn.setline(1, { "beta: two", "alpha: one" })
+
+      for _, row in ipairs({ 2, 1 }) do
+        H.clear_notifications()
+        vim.cmd(row .. "VaultEncrypt")
+        H.wait_until(function()
+          return H.notification_contains("encrypted successfully")
+        end)
+        eq(vim.trim(H.lines(buf)[row + 1]), "$ANSIBLE_VAULT;1.1;AES256")
+        local text = H.notification_text()
+        yes(text:find("prod", 1, true) and (not other or text:find(other, 1, true)), text)
+      end
+    end
+  end
+
   tests["a value encrypted and decrypted again before a save needs no bang"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

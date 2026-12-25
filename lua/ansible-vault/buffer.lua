@@ -346,6 +346,97 @@ function M.label_note(output, context)
   return label ~= (context.header_label or "default") and string.format(" with vault ID '%s'", label) or ""
 end
 
+---The keys and labels that inline values had before they were decrypted, per buffer.
+---
+---`span` is an extmark over the lines of the value. A line put in directly above
+---ends up inside it, so `row` marks the first line on its own.
+---@class AnsibleVaultValueLabel
+---@field key? string
+---@field label? string
+---@field span integer
+---@field row integer
+---@field settled? boolean Encrypted since, or the user was told about it
+
+---@type table<integer, AnsibleVaultValueLabel[]>
+local value_labels = {}
+local VALUE_MARKS = vim.api.nvim_create_namespace("ansible_vault_value_labels")
+
+---@param buf integer
+local function forget_value_labels(buf)
+  value_labels[buf] = nil
+  vim.api.nvim_buf_clear_namespace(buf, VALUE_MARKS, 0, -1)
+end
+
+vim.api.nvim_create_autocmd("BufUnload", {
+  group = vim.api.nvim_create_augroup("ansible_vault_value_labels", { clear = true }),
+  desc = "Forget the vault ids of values decrypted in a buffer whose text goes away",
+  callback = function(event)
+    if value_labels[event.buf] then
+      forget_value_labels(event.buf)
+    end
+  end,
+})
+
+---Remember the label of a value that was just decrypted, wherever edits move it.
+---@param buf integer
+---@param key string|nil
+---@param label string|nil Nil for a value without one, which must not get another's
+---@param start_row integer 1-based, inclusive
+---@param end_row integer 1-based, inclusive
+function M.remember_value_label(buf, key, label, start_row, end_row)
+  value_labels[buf] = value_labels[buf] or {}
+  table.insert(value_labels[buf], {
+    key = key,
+    label = label,
+    span = vim.api.nvim_buf_set_extmark(buf, VALUE_MARKS, start_row - 1, 0, {
+      end_row = end_row,
+      end_col = 0,
+      right_gravity = false,
+    }),
+    row = vim.api.nvim_buf_set_extmark(buf, VALUE_MARKS, start_row - 1, 0, {}),
+  })
+end
+
+---Find the label that the value on these lines had before it was decrypted.
+---
+---Its content and key may have changed, but it has to start on the line that was
+---tracked and take in all that became of it. A value that was deleted, split or
+---joined with another line could be any value now. So could one with the key that
+---another value had: swapping two values can leave the lines where they are.
+---@param buf integer
+---@param key string|nil
+---@param start_row integer 1-based, inclusive
+---@param end_row integer 1-based, inclusive
+---@return string|nil label
+---@return AnsibleVaultValueLabel[] candidates The value itself, or those it may be
+function M.value_label(buf, key, start_row, end_row)
+  local same, others, deleted, owner = {}, {}, {}, nil
+  for _, value in ipairs(value_labels[buf] or {}) do
+    local span = vim.api.nvim_buf_get_extmark_by_id(buf, VALUE_MARKS, value.span, { details = true })
+    local first = vim.api.nvim_buf_get_extmark_by_id(buf, VALUE_MARKS, value.row, {})[1] + 1
+    -- Neither end is at the start of a line any more once lines were joined.
+    local joined = span[2] > 0 or span[3].end_col > 0
+    local last = span[3].end_row + (span[3].end_col > 0 and 1 or 0)
+    if key and value.key == key then
+      owner = value
+    end
+    if first > last then
+      table.insert(deleted, not value.settled and value or nil)
+    elseif first == start_row and last <= end_row and not joined then
+      table.insert(same, value)
+    elseif first <= end_row and last >= start_row then
+      table.insert(others, value)
+    end
+  end
+  if #same == 1 and #others == 0 then
+    if not owner or same[1].key == key then
+      return same[1].label, same
+    end
+    table.insert(others, owner)
+  end
+  return nil, vim.iter({ same, others, deleted }):flatten():totable()
+end
+
 ---A scratch name is a URI. Only the session knows which project it belongs to.
 ---@param buf integer
 ---@return string
@@ -476,6 +567,7 @@ function M.replace_lines(buf, expected_changedtick, output, success_message)
     vim.bo[buf].bomb = false
   end)
 
+  forget_value_labels(buf)
   M.remember_header(buf, lines)
   vim.notify(success_message, vim.log.levels.INFO)
   return true

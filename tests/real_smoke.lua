@@ -456,6 +456,29 @@ check("a team/dev label works for whole and inline encryption", function()
   assert_true(select(1, opens_with(pass, path)))
 end)
 
+check("an inline value goes back to its own vault id among several", function()
+  local dir = temp_dir()
+  local dev, prod = password_file(dir, "dev", "dev-secret"), password_file(dir, "prod", "prod-secret")
+  reset({ vault_ids = { "dev@" .. dev, "prod@" .. prod } })
+  local path = dir .. "/vars.yml"
+  write_file(path, "password: value\n")
+  local buf = open_file(path)
+  local command = "1VaultEncrypt --encrypt-vault-id prod"
+  for _ = 1, 2 do
+    vim.cmd(command)
+    wait_until(function()
+      return lines(buf)[1] == "password: !vault |"
+    end, "inline encryption did not finish")
+    assert_eq(vim.trim(lines(buf)[2]), "$ANSIBLE_VAULT;1.2;AES256;prod")
+    assert_eq(decrypt_inline(buf, prod, dir), "value")
+    vim.cmd("VaultDecrypt")
+    wait_until(function()
+      return lines(buf)[1] == "password: value"
+    end, "inline decryption did not finish")
+    command = "1VaultEncrypt"
+  end
+end)
+
 check("a team/dev label works for Create and Rekey", function()
   local dir = temp_dir()
   local old = password_file(dir, "old", "old-secret")
