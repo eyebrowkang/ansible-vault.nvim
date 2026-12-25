@@ -986,6 +986,30 @@ return function(H, tests)
     eq(H.calls(fake), 0)
   end
 
+  ---Ansible does this to what is typed at its own prompt and to a password file.
+  tests["whitespace around a typed password is not part of it"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local answers = {}
+    H.patch(vim.fn, "inputsecret", function()
+      return table.remove(answers, 1)
+    end)
+    local buf = H.new_buffer({ "plain: value" })
+    answers = { " \ttwo words ", "two words\r" }
+    vim.cmd("VaultEncrypt")
+    H.wait_until(function()
+      return H.encrypted(buf)
+    end)
+    vim.cmd("VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(H.make_password_file(fake.dir, "two words")))
+    H.wait_until(function()
+      return not H.encrypted(buf)
+    end)
+
+    answers = { " \t " }
+    H.command_fails("VaultEncrypt")
+    yes(H.notification_contains("Password is required"), H.notification_text())
+  end
+
   --- Identities that ask for a password ------------------------------------
 
   ---`ansible-vault` collects a `prompt` source itself, from a terminal the child

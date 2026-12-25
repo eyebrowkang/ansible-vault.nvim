@@ -292,6 +292,16 @@ function M.store_password(answers, password)
   return helper, nil
 end
 
+---Ask one question. Whitespace around the answer is dropped, as Ansible does at its
+---own prompt: a password kept with it would open nothing on the command line.
+---@param question string
+---@return string|nil password
+local function read_password(question)
+  local ok, password = pcall(vim.fn.inputsecret, question)
+  vim.cmd("redraw")
+  return ok and vim.trim(password) or nil
+end
+
 ---Ask for one password and install the helper that will read it back.
 ---@param answers AnsibleVaultAnswers
 ---@param label string|nil Identity the question is for, when it is for one
@@ -299,19 +309,12 @@ end
 ---@return string|nil err Message to report when there is no answer to hand over
 local function ask(answers, label)
   local question = label and string.format("Vault password (%s): ", label) or "Ansible Vault Password: "
-  local ok, password = pcall(vim.fn.inputsecret, question)
-  vim.cmd("redraw")
-
-  if not ok or not is_nonempty_string(password) then
+  local password = read_password(question)
+  if not is_nonempty_string(password) then
     return nil, "Password is required"
   end
-
-  if answers.confirm then
-    local confirmed, repeated = pcall(vim.fn.inputsecret, "Confirm " .. question)
-    vim.cmd("redraw")
-    if not confirmed or repeated ~= password then
-      return nil, "Vault passwords do not match. Try again"
-    end
+  if answers.confirm and read_password("Confirm " .. question) ~= password then
+    return nil, "Vault passwords do not match. Try again"
   end
 
   -- Fail closed. The only other way to hand a typed password to `ansible-vault`
