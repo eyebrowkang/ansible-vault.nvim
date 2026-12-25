@@ -28,17 +28,21 @@ lint: check-helptags
 # `doc/tags` is generated, but it is committed: without it `:help ansible-vault`
 # fails outright, and a plugin manager is the only thing that would otherwise
 # build it. Anyone who clones into 'packpath' has no manager to do that.
+HELPTAGS = nvim --headless -u NONE -i NONE -c 'helptags .' -c 'if v:errmsg != "" | cquit | endif' -c q
+
 helptags:
-	nvim --headless -c 'helptags doc' -c q
+	cd doc && $(HELPTAGS)
 
 # Regenerate into a scratch copy and compare, so an edit that adds or removes a
 # help tag cannot leave the committed file behind.
 check-helptags:
-	@tmp=$$(mktemp -d) && cp doc/*.txt "$$tmp/" && nvim --headless -c "helptags $$tmp" -c q && \
-	  if ! diff -q "$$tmp/tags" doc/tags >/dev/null 2>&1; then \
-	    rm -rf "$$tmp"; printf '%s\n' 'doc/tags is missing or out of date; run: make helptags' >&2; exit 1; \
-	  fi; \
-	  rm -rf "$$tmp"
+	@set -e; tmp=$$(mktemp -d); \
+	  trap 'rm -rf "$$tmp"' EXIT; \
+	  cp doc/*.txt "$$tmp/"; \
+	  (cd "$$tmp" && $(HELPTAGS)); \
+	  if ! diff -q "$$tmp/tags" doc/tags; then \
+	    printf '%s\n' 'doc/tags is missing or out of date; run: make helptags' >&2; exit 1; \
+	  fi
 
 format:
 	stylua .
