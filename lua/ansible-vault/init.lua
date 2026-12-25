@@ -797,7 +797,9 @@ end
 ---nothing an editing session depends on lives in the configuration.
 ---@param opts? AnsibleVaultConfig
 function M.setup(opts)
-  opts = opts or {}
+  if opts == nil then
+    opts = {}
+  end
 
   local errors = config.validate(opts)
   if #errors > 0 then

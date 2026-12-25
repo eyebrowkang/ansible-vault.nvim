@@ -62,9 +62,12 @@ end
 ---also what reports `ask_password`, `new_vault_id` and `new_password_file`: they
 ---are command arguments, and silently ignoring them in `setup()` would leave the
 ---user believing every operation prompts, or that a rekey target is configured.
----@param opts table
+---@param opts any
 ---@return string[] errors
 function M.validate(opts)
+  if type(opts) ~= "table" then
+    return { "expected a table, got " .. type(opts) }
+  end
   local errors = {}
 
   local function check_credential(name, value)

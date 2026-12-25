@@ -47,6 +47,17 @@ return function(H, tests)
     eq(config.values.password_files, applied.password_files, "a rejected setup must not replace the configuration")
   end
 
+  tests["setup reports an argument that is not a table and changes nothing"] = function()
+    local fake = H.create_fake_vault()
+    local applied = H.reset_config(fake)
+    for _, value in ipairs({ false, "abc", 1 }) do
+      H.clear_notifications()
+      require("ansible-vault").setup(value)
+      yes(H.notification_contains("expected a table, got " .. type(value)), H.notification_text())
+      eq(config.values.password_files, applied.password_files)
+    end
+  end
+
   tests["setup rejects malformed credentials and keeps using the original password file"] = function()
     local fake = H.create_fake_vault()
     local applied = H.reset_config(fake)
