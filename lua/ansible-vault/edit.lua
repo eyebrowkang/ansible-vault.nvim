@@ -1319,7 +1319,17 @@ function M.edit_file(source, opts)
   end
 
   local scratch_name = SCHEME .. file
-  if resume_session(buffer_named(scratch_name), file, false) then
+  local function resume()
+    local open = buffer_named(scratch_name)
+    local session = plaintext.get(open)
+    -- Every save compares what the source holds, so this buffer will do as well as
+    -- the one that is gone.
+    if session and session.kind == "file" and not buffer.is_valid(session.source_buf) then
+      session.source_buf = source
+    end
+    return resume_session(open, file, false)
+  end
+  if resume() then
     return
   end
 
@@ -1389,7 +1399,7 @@ function M.edit_file(source, opts)
         )
         return
       end
-      if resume_session(buffer_named(scratch_name), file, false) then
+      if resume() then
         return
       end
 

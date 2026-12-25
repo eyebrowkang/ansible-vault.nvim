@@ -2705,6 +2705,27 @@ end
     end
   end
 
+  tests["whole Edit can save after its source was wiped and opened again"] = function()
+    local _, source, path = whole_edit_fixture()
+    vim.cmd("split")
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: new" })
+    local before = H.read_file(path)
+    vim.cmd("bwipeout " .. source)
+    local message = H.write_fails()
+    yes(message:find("open the file again, run :VaultEdit", 1, true), message)
+
+    vim.cmd("split")
+    source = H.open_file(path)
+    eq(H.open_scratch("VaultEdit", source), scratch)
+    vim.cmd("silent write")
+    H.wait_until(function()
+      return not vim.api.nvim_buf_is_valid(scratch)
+    end)
+    no(H.read_file(path) == before)
+    eq(H.lines(H.open_scratch("VaultEdit", source)), { "plain: new" })
+  end
+
   tests["Create accepts a path whose buffer was closed with :bdelete"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
