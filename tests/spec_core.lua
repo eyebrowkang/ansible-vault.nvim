@@ -1204,7 +1204,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
   tests["a keyless list item survives Edit"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
-    local input = { "  - !vault |" }
+    local input = { "  - !vault | # note" }
     for _, line in ipairs(H.envelope("listed")) do
       table.insert(input, "      " .. line)
     end
@@ -1223,7 +1223,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end)
 
     eq(vim.api.nvim_get_current_buf(), source)
-    eq(H.lines(source)[1], "  - !vault |", "the list dash and indentation must come back unchanged")
+    eq(H.lines(source)[1], "  - !vault | # note", "the list dash and indentation must come back unchanged")
     eq(H.lines(source)[#H.lines(source)], "  - other")
     eq(H.read_file(stdin), "rotated")
   end
@@ -1234,7 +1234,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
   tests["a keyless list item round-trips a multiline value"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
-    local input = { "- !vault |" }
+    local input = { "- !vault | # note" }
     for _, line in ipairs(H.envelope("first\nsecond\n")) do
       table.insert(input, "    " .. line)
     end
@@ -1247,7 +1247,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end)
     eq(
       H.lines(buf),
-      { "- |2+", "  first", "  second", "- other" },
+      { "- |2+ # note", "  first", "  second", "- other" },
       "the body belongs under the sequence, not past the dash"
     )
 
@@ -1258,7 +1258,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       return H.text(buf):find("!vault", 1, true) ~= nil
     end)
     eq(H.read_file(stdin), "first\nsecond\n", "the value must survive decrypt -> encrypt byte for byte")
-    eq(H.lines(buf)[1], "- !vault |", "the list dash must come from the buffer")
+    eq(H.lines(buf)[1], "- !vault | # note", "the list dash must come from the buffer")
     eq(H.lines(buf)[#H.lines(buf)], "- other")
   end
 
@@ -1550,7 +1550,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     H.reset_config(fake)
     local old = H.make_password_file(fake.dir, "secret")
     local new = H.make_password_file(fake.dir, "rotated", "new pass")
-    local input = { "  - !vault |" }
+    local input = { "  - !vault | # note" }
     for _, line in ipairs(H.envelope("listed")) do
       table.insert(input, "      " .. line)
     end
@@ -1561,7 +1561,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     H.wait_until(function()
       return not vim.deep_equal(H.lines(buf), input)
     end)
-    eq(H.lines(buf)[1], "  - !vault |", "the list dash and indentation must survive the rotation")
+    eq(H.lines(buf)[1], "  - !vault | # note", "the list dash and indentation must survive the rotation")
     eq(H.lines(buf)[#H.lines(buf)], "  - other")
 
     local rotated = H.lines(buf)
@@ -1570,7 +1570,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
 
     vim.cmd("1,3VaultDecrypt --vault-password-file " .. vim.fn.fnameescape(new))
     H.wait_until(function()
-      return H.lines(buf)[1] == "  - listed"
+      return H.lines(buf)[1] == "  - listed # note"
     end, "the NEW password must open the rekeyed value")
   end
 

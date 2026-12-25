@@ -607,8 +607,9 @@ function M.quote_value(value)
   return M.needs_quoting(value) and vim.json.encode(value) or value
 end
 
-local function prefix(parsed)
-  return (parsed.indent or "") .. (parsed.dash or "") .. (parsed.key_raw and parsed.key_raw .. ": " or "")
+local function scalar_line(parsed, value)
+  local key = parsed.key_raw and parsed.key_raw .. ": " or ""
+  return (parsed.indent or "") .. (parsed.dash or "") .. key .. value .. (parsed.comment or "")
 end
 
 ---Render arbitrary bytes as the value of `parsed`'s key.
@@ -627,12 +628,12 @@ end
 ---@return string[]
 function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
   if not value:find("\n", 1, true) or value:find("\r", 1, true) or value:find("[%z\1-\8\11\12\14-\31]") then
-    return { prefix(parsed) .. M.quote_value(value) }
+    return { scalar_line(parsed, M.quote_value(value)) }
   end
   -- A comment outside a deeply indented envelope can become literal text
   -- when its replacement uses a shallower body.
   if next_indent and next_indent >= scalar_base(parsed) + 2 then
-    return { prefix(parsed) .. M.quote_value(value) }
+    return { scalar_line(parsed, M.quote_value(value)) }
   end
   local trailing = value:sub(-1) == "\n"
   local style = trailing and "|2+" or "|2-"
@@ -640,7 +641,7 @@ function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
     -- Clip keeps one final newline on a nonempty body. Keep would absorb
     -- separators too, and spaces past the body indentation are always data.
     if blank_width > scalar_base(parsed) + 2 or value == "\n" or value:sub(-2) == "\n\n" then
-      return { prefix(parsed) .. M.quote_value(value) }
+      return { scalar_line(parsed, M.quote_value(value)) }
     end
     if trailing then
       style = "|2"
@@ -650,7 +651,7 @@ function M.format_plaintext(value, parsed, last_eol, blank_width, next_indent)
   if trailing then
     table.remove(body)
   end
-  local lines = { prefix(parsed) .. style }
+  local lines = { scalar_line(parsed, style) }
   local indent = (parsed.indent or "") .. string.rep(" ", dash_width(parsed) + 2)
   for _, line in ipairs(body) do
     lines[#lines + 1] = indent .. line
@@ -713,7 +714,7 @@ function M.format_vault(output, parsed, min_indent)
   if not envelope then
     return nil, "ansible-vault returned an invalid encrypted scalar"
   end
-  local lines = { prefix(parsed) .. "!vault |" .. (parsed.comment or "") }
+  local lines = { scalar_line(parsed, "!vault |") }
   local indent = parsed.vault_indent or (parsed.indent or "") .. string.rep(" ", #(parsed.dash or "") + 2)
   if min_indent and min_indent > #indent then
     indent = string.rep(" ", min_indent)
