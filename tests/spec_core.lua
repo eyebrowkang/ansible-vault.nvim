@@ -1137,8 +1137,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
   end
 
   ---A `!vault` list item has no key. The plugin produces those itself, so every
-  ---verb has to accept one back: the prefix is rebuilt from the buffer, and
-  ---`--stdin-name` only names the key Ansible echoes back, which is discarded.
+  ---verb has to accept one back.
   tests["a keyless list item survives Edit"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

@@ -648,10 +648,8 @@ end
 
 ---Pull the envelope out of `ansible-vault encrypt_string` output.
 ---
----Only the ciphertext is taken from the child. The key it echoes back is its own
----re-rendering of `--stdin-name`, which is not always the YAML the user wrote, so
----this locates the `$ANSIBLE_VAULT` header and reads the evenly indented payload
----from there rather than trying to parse that first line.
+---Never pass a YAML key as `--stdin-name`. Ansible echoes it verbatim, so
+---a key containing newlines could supply a second, earlier vault header.
 ---@param output string
 ---@return string[]|nil
 function M.extract_envelope(output)

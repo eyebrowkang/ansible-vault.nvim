@@ -487,6 +487,7 @@ check("range Encrypt preserves each value's exact bytes through real Ansible", f
 
   local cases = {
     { { "password: secret" }, "secret" },
+    { { [["key\n$ANSIBLE_VAULT;1.1;AES256\n6162\n\n": secret]] }, "secret" },
     { { "password: |-", "  first", "  second" }, "first\nsecond" },
     { { "password: |", "  first", "  second" }, "first\nsecond\n" },
     { { "password: |+", "  first", "", "" }, "first\n\n\n" },
@@ -729,7 +730,7 @@ check("inline Edit writes the edited value back into the buffer only", function(
   reset({ password_files = pass })
 
   local path = dir .. "/vars.yml"
-  write_file(path, "before: keep\npassword: original\nafter: keep\n")
+  write_file(path, "before: keep\n-password: original\nafter: keep\n")
   local source = open_file(path)
   vim.cmd("2VaultEncrypt")
   wait_until(function()
@@ -758,6 +759,7 @@ check("inline Edit writes the edited value back into the buffer only", function(
   -- carries that through the edit.
   assert_eq(decrypt_inline(source, pass, dir), "rotated", "the new value must be what the block now holds")
   assert_eq(lines(source)[1], "before: keep")
+  assert_eq(lines(source)[2], "-password: !vault |")
   assert_eq(lines(source)[#lines(source)], "after: keep")
 end)
 
@@ -859,7 +861,7 @@ check("inline Rekey really changes the password for that value", function()
 
   local buf = vim.api.nvim_create_buf(true, false)
   vim.api.nvim_set_current_buf(buf)
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "password: rotate-me" })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '"-password": rotate-me' })
   vim.cmd("1VaultEncrypt")
   wait_until(function()
     return table.concat(lines(buf), "\n"):find("!vault", 1, true) ~= nil
@@ -874,6 +876,7 @@ check("inline Rekey really changes the password for that value", function()
     return table.concat(lines(buf), "\n") ~= before
   end, "inline rekey did not rewrite the value")
 
+  assert_eq(lines(buf)[1], '"-password": !vault |')
   -- Same two-sided check, on the extracted envelope.
   local path = extract_envelope(buf, dir, "inline.vault")
   assert_rotated(path, old, new, "rotate-me", "inline rekey")

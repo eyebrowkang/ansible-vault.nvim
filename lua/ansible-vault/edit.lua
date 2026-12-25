@@ -40,7 +40,6 @@ local yaml = require("ansible-vault.yaml")
 ---@field opts? table Per-command options, without resolved credentials
 ---@field context { file_path?: string, header_label?: string }
 ---@field filetype? string
----@field stdin_name? string Name echoed by encrypt_string
 ---@field source_buf? integer Buffer the ciphertext came from
 ---@field source_name? string Original source buffer name
 ---@field source_file? string Source path, if file-backed
@@ -328,13 +327,7 @@ local function write_session(session, path, bang)
       return
     end
 
-    local args = vim.deepcopy(creds.args)
-    if session.stdin_name then
-      table.insert(args, "--stdin-name")
-      table.insert(args, session.stdin_name)
-    end
-
-    handle = cli.run(session.action, content, args, function(success, output)
+    handle = cli.run(session.action, content, creds.args, function(success, output)
       if not current() then
         return
       end
@@ -1389,11 +1382,6 @@ end
 function M.edit_inline(source, block, opts)
   local parsed = block.parsed
 
-  -- A list item has no key, and this plugin produces those itself. The key is
-  -- not needed to put the value back: `format_vault` builds the whole prefix
-  -- from what is in the buffer, and `--stdin-name` only names the key Ansible
-  -- echoes back, which is discarded. So a keyless block gets the same fallback
-  -- encrypting one does.
   local value_name = parsed.var_name or "encrypted_string"
   local source_name = vim.api.nvim_buf_get_name(source)
   local source_file = source_name ~= "" and source_name or nil
@@ -1457,7 +1445,6 @@ function M.edit_inline(source, block, opts)
         buf = buf,
         kind = "inline",
         action = "encrypt_string",
-        stdin_name = value_name,
         publish = publish_inline,
         write_name = scratch_name,
         source_buf = source,

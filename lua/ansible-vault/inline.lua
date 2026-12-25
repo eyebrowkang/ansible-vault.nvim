@@ -306,10 +306,7 @@ function M.encrypt_region(buf, region, opts)
       if err then
         return finish(false, err)
       end
-      local args = vim.deepcopy(creds.args)
-      table.insert(args, "--stdin-name")
-      table.insert(args, parsed.var_name or "encrypted_string")
-      cli.run("encrypt_string", parsed.content, args, finish, opts, creds)
+      cli.run("encrypt_string", parsed.content, creds.args, finish, opts, creds)
     end)
   end, opts, context, "encrypt")
 end
@@ -422,10 +419,6 @@ end
 ---@param opts? table
 function M.rekey_region(buf, region, opts)
   local parsed = region.parsed
-  -- Keyless list items are a shape this plugin produces, so it has to be able to
-  -- rotate them too. The key is not needed to put the value back: the prefix
-  -- comes from the buffer, and `--stdin-name` only names the key Ansible echoes
-  -- back, which is discarded.
   local value_name = parsed.var_name or "encrypted_string"
 
   local context = buffer.capture_context(buf)
@@ -474,10 +467,7 @@ function M.rekey_region(buf, region, opts)
 
         -- The decrypted bytes are the value, trailing newline and all. Trimming
         -- here would change what the next decrypt returns.
-        local args = vim.deepcopy(new_creds.args)
-        vim.list_extend(args, { "--stdin-name", value_name })
-
-        cli.run("encrypt_string", output, args, function(enc_ok, enc_output)
+        cli.run("encrypt_string", output, new_creds.args, function(enc_ok, enc_output)
           buffer.finish_operation(buf, operation)
 
           if not enc_ok then
