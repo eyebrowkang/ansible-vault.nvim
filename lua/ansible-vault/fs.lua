@@ -241,9 +241,8 @@ end
 
 ---Snapshot what a file looks like on disk, for detecting outside changes.
 ---
----Size and timestamps rather than a hash: the point is to notice that someone
----else wrote the file while a scratch buffer was open, and reading the whole
----ciphertext again to compare would be slower for no extra certainty.
+---Size and timestamps only, which also change when nobody touched the content. Use
+---`snapshot` and `unchanged` where that must not count.
 ---@param path string
 ---@return table|nil
 ---@return string|nil err
@@ -287,6 +286,37 @@ function M.same_signature(left, right)
     and left.size == right.size
     and vim.deep_equal(left.mtime, right.mtime)
     and vim.deep_equal(left.ctime, right.ctime)
+end
+
+---Like `signature`, but remembers the content as well.
+---@param path string
+---@return table|nil
+---@return string|nil err
+---@return string|nil data What the file holds, unless it cannot be read
+function M.snapshot(path)
+  local signature, err = M.signature(path)
+  if not signature then
+    return nil, err
+  end
+  local data, read_err = M.read_file(signature.path)
+  signature.digest = data and vim.fn.sha256(data)
+  return signature, read_err, data
+end
+
+---Whether a file still holds what it did, even if it was touched, got other
+---permissions or was replaced by an identical one.
+---@param before table|nil From `snapshot`
+---@param now table|nil From `signature`
+---@return boolean
+function M.unchanged(before, now)
+  if M.same_signature(before, now) then
+    return true
+  end
+  if not before or not before.digest or not now or before.path ~= now.path then
+    return false
+  end
+  local current = M.snapshot(now.path)
+  return current ~= nil and current.digest == before.digest
 end
 
 return M

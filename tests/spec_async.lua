@@ -2127,6 +2127,59 @@ end
     end
   end
 
+  ---What changes a file's times or permissions, but nobody's work.
+  local untouched = {
+    ["touched"] = current["was only touched"],
+    ["given other permissions"] = current["only changed its permissions"],
+    ["replaced by an identical one"] = current["was replaced by an identical one"],
+  }
+  for how, prepare in pairs(untouched) do
+    for _, action in ipairs({ "Decrypt", "Edit" }) do
+      tests[("a save after whole %s needs no bang when the file was only %s"):format(action, how)] = function()
+        local buf, path = open_vault("whole")
+        vim.cmd("Vault" .. action)
+        H.wait_until(function()
+          return H.text(0) == "old"
+        end)
+        prepare(buf, path)
+        vim.cmd("silent write")
+        if action == "Edit" then
+          return
+        end
+        eq(H.read_file(path), "old")
+        prepare(buf, path)
+        modify(buf)
+        vim.cmd("silent write")
+        eq(H.read_file(path), "mine: 1\nold", "nor may it after an earlier save")
+      end
+    end
+
+    tests["whole Rekey finishes when the file was only " .. how .. " meanwhile"] = function()
+      local buf, path, fake = open_vault("whole")
+      local new = H.make_password_file(fake.dir, "new-secret", "new pass")
+      local before = H.read_file(path)
+      vim.env.FAKE_VAULT_GATE = fake.dir .. "/gate"
+      vim.cmd("VaultRekey --new-vault-password-file " .. vim.fn.fnameescape(new))
+      H.wait_until(function()
+        return H.calls(fake, "rekey") == 1
+      end)
+      prepare(buf, path)
+      H.write_file(vim.env.FAKE_VAULT_GATE, "")
+      H.wait_until(function()
+        return H.notification_contains("rekeyed successfully")
+      end)
+      no(H.read_file(path) == before)
+    end
+  end
+
+  tests["a save after Decrypt creates a file that was deleted meanwhile"] = function()
+    local buf, path = open_vault("whole")
+    decrypt(buf)
+    vim.fn.delete(path)
+    vim.cmd("silent write")
+    eq(H.read_file(path), "old")
+  end
+
   tests["inline Decrypt saves a file in another encoding without a bang"] = function()
     local buf, path = open_vault("inline")
     H.write_file(path, "# caf\233\n" .. H.read_file(path))

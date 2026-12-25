@@ -171,15 +171,15 @@ function M.file_state(buf)
   end
 
   -- First, so that a change made while this compares is found by the next check.
-  local signature, err = fs.signature(name)
+  local signature, err, data = fs.snapshot(name)
   if not signature then
     return nil, nil, err
   end
 
-  local data = fs.read_file(signature.path) or ""
   if not vim.bo[buf].modified and data == M.bytes(buf) then
     return signature
   end
+  data = data or ""
   local known = seen[buf]
   if not known or known.name ~= name then
     return signature, "may have changed"

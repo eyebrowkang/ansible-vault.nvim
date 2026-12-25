@@ -191,7 +191,7 @@ local function publish_file(session, output, bang)
     if current and not bang then
       return false, session.target .. " appeared on disk while you were editing it; use :w! to overwrite it"
     end
-  elseif not bang and not fs.same_signature(session.signature, current) then
+  elseif not bang and not fs.unchanged(session.signature, current) then
     return false, session.target .. " changed on disk; the encrypted output was not written"
   end
 

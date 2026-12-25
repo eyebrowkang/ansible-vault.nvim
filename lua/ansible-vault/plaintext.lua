@@ -398,16 +398,18 @@ local function write_plaintext(session, path, bang)
   if target_err then
     return false, target_err
   end
-  if own and path == session.target then
-    if session.conflict and not bang then
+  -- A file that is gone is no conflict: saving overwrites nobody's work.
+  if current and not bang then
+    if not own or path ~= session.target then
+      return false, path .. " already exists; use :w! to overwrite it"
+    end
+    if session.conflict then
       return false,
         string.format("%s %s on disk before it was decrypted; use :w! to overwrite it anyway", path, session.conflict)
     end
-    if not bang and not fs.same_signature(session.signature, current) then
+    if not fs.unchanged(session.signature, current) then
       return false, path .. " changed on disk since it was decrypted; use :w! to overwrite it anyway"
     end
-  elseif current and not bang then
-    return false, path .. " already exists; use :w! to overwrite it"
   end
 
   -- Before the bytes are read, so an autocmd that reformats on save still
@@ -432,7 +434,7 @@ local function write_plaintext(session, path, bang)
       pcall(vim.api.nvim_buf_set_name, buf, path)
     end
     session.target = path
-    session.signature, session.conflict = fs.signature(path), nil
+    session.signature, session.conflict = fs.snapshot(path), nil
     -- Only the buffer's own file being saved means the buffer is saved. `:w
     -- {other}` copies the text elsewhere and leaves this buffer unsaved.
     if buffer.is_valid(buf) then

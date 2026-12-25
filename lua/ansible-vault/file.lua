@@ -157,14 +157,9 @@ function M.rekey(target, opts)
     return
   end
 
-  local signature, target_err = fs.signature(file)
-  if not signature then
-    vim.notify("VaultRekey cannot read " .. file .. ": " .. (target_err or "file not found"), vim.log.levels.ERROR)
-    return
-  end
-  local source, read_err = fs.read_file(signature.path)
+  local signature, read_err, source = fs.snapshot(file)
   if not source then
-    vim.notify("VaultRekey cannot read " .. file .. ": " .. tostring(read_err), vim.log.levels.ERROR)
+    vim.notify("VaultRekey cannot read " .. file .. ": " .. (read_err or "file not found"), vim.log.levels.ERROR)
     return
   end
   if not yaml.vault_lines(source) then
@@ -228,7 +223,8 @@ function M.rekey(target, opts)
         )
         return
       end
-      if not fs.same_signature(signature, fs.signature(file)) then
+      local current = fs.signature(file)
+      if not fs.unchanged(signature, current) then
         vim.notify(file .. " changed on disk during the rekey; it was left unchanged", vim.log.levels.ERROR)
         return
       end
@@ -237,7 +233,7 @@ function M.rekey(target, opts)
         return
       end
 
-      local published, publish_err = fs.atomic_write(file, produced, signature)
+      local published, publish_err = fs.atomic_write(file, produced, current)
       if not published then
         vim.notify("Failed to write the rekeyed file: " .. tostring(publish_err), vim.log.levels.ERROR)
         return
