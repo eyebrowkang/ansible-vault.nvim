@@ -198,6 +198,8 @@ function M.parse_key_line(line)
       end
     elseif i == 1 and (c == "'" or c == '"') then
       quote = c
+    elseif c == "#" and (i == 1 or remainder:sub(i - 1, i - 1):match("%s")) then
+      return nil
     elseif c == ":" and (i == #remainder or remainder:sub(i + 1, i + 1):match("[ \t]")) then
       colon = i
       break
@@ -208,7 +210,7 @@ function M.parse_key_line(line)
     return nil
   end
   local raw = remainder:sub(1, colon - 1):gsub("[ \t]+$", "")
-  if raw == "" or raw:sub(1, 1):match(BARE_KEY_REJECT_FIRST) or raw:match("%s#") then
+  if raw == "" or raw:sub(1, 1):match(BARE_KEY_REJECT_FIRST) then
     return nil
   end
   local key = scalar(raw)

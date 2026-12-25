@@ -19,6 +19,7 @@ return function(H, tests)
       { "trailing comment", "password: !vault | # note\n" .. body, "password" },
       { "double quoted key", '"password": !vault |\n' .. body, "password" },
       { "single quoted key", "'password': !vault |\n" .. body, "password" },
+      { "hash inside a quoted key", '"a # b": !vault |\n' .. body, "a # b" },
       { "colon inside a quoted key", "'a: b': !vault |\n" .. body, "a: b" },
       { "list item", "- password: !vault |\n" .. body, "password" },
       { "nested key", "    password: !vault |\n" .. body, "password" },

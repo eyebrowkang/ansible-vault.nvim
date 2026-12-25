@@ -633,6 +633,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
 
   local shapes = {
     { "key", { "password: secret" }, "secret", "password: !vault |" },
+    { "quoted-key-hash", { "'a # b': value" }, "value", "'a # b': !vault |" },
     { "quoted-key-comment", { [['a: b': "sec#ret" # comment]] }, "sec#ret", "'a: b': !vault |" },
     -- The apostrophe is data, so the trailing comment is still a comment and
     -- never part of the secret handed to ansible-vault.
