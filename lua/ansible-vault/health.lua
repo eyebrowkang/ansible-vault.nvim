@@ -10,6 +10,7 @@
 ---reporting on a state it created.
 local M = {}
 
+local buffer = require("ansible-vault.buffer")
 local cli = require("ansible-vault.cli")
 local config = require("ansible-vault.config")
 local credentials = require("ansible-vault.credentials")
@@ -110,9 +111,17 @@ function M.check()
 
   local values = config.values
 
-  -- The report runs in its own buffer, so resolution starts from the working
-  -- directory rather than from a file being edited.
-  local resolved = credentials.describe(values, {})
+  -- :checkhealth opens its own buffer, leaving the file it came from as #.
+  local buf = vim.api.nvim_buf_get_name(0) == "health://" and vim.fn.bufnr("#") or vim.api.nvim_get_current_buf()
+  local path = buf > 0 and buffer.file_path(buf) or ""
+  local context = {}
+  if path:sub(1, 1) == "/" and vim.fn.isdirectory(vim.fs.dirname(path)) == 1 then
+    context.file_path = path
+    health.info("Checking file: " .. path)
+  else
+    health.info("Checking directory: " .. vim.fn.getcwd())
+  end
+  local resolved = credentials.describe(values, context)
 
   health.info("Credential source: " .. resolved.source)
   if resolved.cfg_path then

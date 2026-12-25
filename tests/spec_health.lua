@@ -6,6 +6,39 @@ return function(H, tests)
 
   --- Health -------------------------------------------------------------
 
+  local function report_for(setup)
+    local script = H.temp_dir() .. "/health.lua"
+    H.write_file(
+      script,
+      string.format(
+        [[
+vim.opt.runtimepath:prepend(%q)
+%s
+vim.cmd('checkhealth ansible-vault')
+assert(vim.wait(10000, function()
+  return vim.bo.filetype == 'checkhealth'
+end, 10), 'timed out waiting for checkhealth')
+io.stdout:write(table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n'))
+]],
+        H.root,
+        setup
+      )
+    )
+    local result = vim.system({ vim.v.progpath, "--headless", "-u", "NONE", "-l", script }):wait(20000)
+    eq(result.code, 0, result.stdout .. result.stderr)
+    return result.stdout
+  end
+
+  tests["checkhealth starts from the edited file outside the working directory"] = function()
+    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
+    local path = root .. "/group_vars/prod/vault.yml"
+    H.write_file(path, "key: value\n")
+    local report = report_for(string.format("vim.cmd.edit(%q)", path))
+    yes(report:find(path, 1, true), report)
+    yes(report:find("ansible.cfg: " .. root .. "/ansible.cfg", 1, true), report)
+    yes(report:find("Credential source: ansible.cfg", 1, true), report)
+  end
+
   tests["checkhealth reports the credential in effect without creating one"] = function()
     local fake = H.create_fake_vault()
     local pass = H.make_password_file(fake.dir)
@@ -62,6 +95,7 @@ assert(vim.wait(10000, function()
 end, 10), 'timed out waiting for checkhealth')
 local report = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), '\n')
 assert(report:find('WARNING Ignoring ' .. %q, 1, true), report)
+assert(report:find('Checking directory: ' .. vim.fn.getcwd(), 1, true), report)
 io.stdout:write('HEALTH_OK\n'); io.stdout:flush()
 ]],
         H.root,
