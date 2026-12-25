@@ -111,6 +111,7 @@ return function(H, tests)
     { "VaultEncrypt --bogus", "unknown argument: --bogus" },
     { "VaultEncrypt --ask-vault-password --vault-id x@/y", "cannot be combined" },
     { "VaultEncrypt --vault-password-file /y --ask-vault-password", "cannot be combined" },
+    { "VaultEncrypt --vault-id x@/y --vault-password-file /y", "cannot be combined" },
     { "VaultRekey --new-vault-id a@/b --new-vault-password-file /c", "mutually exclusive" },
     { "VaultEncrypt --new-vault-id a@/b", "unknown argument: --new-vault-id" },
     { "VaultDecrypt --encrypt-vault-id prod", "unknown argument: --encrypt-vault-id" },
@@ -394,8 +395,8 @@ return function(H, tests)
     )
     eq(
       complete("VaultEncrypt --vault-password-file vault-pass --"),
-      { "--encrypt-vault-id", "--vault-id", "--vault-password-file" },
-      "asking is what conflicts; several files and ids are one identity list"
+      { "--encrypt-vault-id", "--vault-password-file" },
+      "several files are one list, and nothing else goes beside them"
     )
     -- Rekey's two new-credential flags rule each other out, and neither repeats,
     -- so naming one leaves nothing in that family to offer.

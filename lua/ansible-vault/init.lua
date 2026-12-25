@@ -110,15 +110,19 @@ end
 ---
 ---One ordered list rather than a check in the parser and another in completion:
 ---a rule the two disagreed about would be a flag offered and then refused. Each
----entry reads "`flag` cannot be combined with any of `with`". `--vault-id` and
----`--vault-password-file` are deliberately absent from each other — several
----credentials are one identity list, and only an interactive ask replaces them.
+---entry reads "`flag` cannot be combined with any of `with`".
 ---@type { flag: string, with: string[], message: string }[]
 local CONFLICTS = {
   {
     flag = "--ask-vault-password",
     with = { "--vault-id", "--vault-password-file" },
     message = "--ask-vault-password cannot be combined with --vault-id or --vault-password-file",
+  },
+  {
+    flag = "--vault-id",
+    with = { "--vault-password-file" },
+    message = "--vault-id cannot be combined with --vault-password-file; "
+      .. "to use several sources, repeat --vault-id, which also takes a file without a label",
   },
   {
     flag = "--new-vault-id",
