@@ -33,6 +33,7 @@ local is_nonempty_string = config.is_nonempty_string
 ---@param args string
 ---@return string[] args
 ---@return string|nil open_quote
+---@return string|nil current Argument still being typed
 local function parse_command_args(args)
   local result, token, quote = {}, nil, nil
   local i = 1
@@ -58,10 +59,7 @@ local function parse_command_args(args)
     end
     i = i + 1
   end
-  if token then
-    table.insert(result, table.concat(token))
-  end
-  return result, quote
+  return result, quote, token and table.concat(token)
 end
 
 ---Flags that name which credential opens a vault, spelled exactly as
@@ -166,11 +164,14 @@ end
 ---@param command table
 ---@return table|nil parsed, string|nil err
 local function parse_operation_options(text, command)
-  local args, quote = parse_command_args(text)
+  local args, quote, last = parse_command_args(text)
   if quote then
     return nil, "unmatched quote. Escape it with a backslash or enclose the path in matching quotes."
   end
 
+  if last then
+    table.insert(args, last)
+  end
   local flags = FLAG_SETS[command.flags]
   local result = { overrides = {}, positionals = {} }
   local seen = {}
@@ -252,34 +253,6 @@ local function parse_operation_options(text, command)
   return result, nil
 end
 
----The arguments already complete to the left of the one being typed.
----
----`ArgLead` is only the text after the last space, so on its own it cannot say
----*which* argument that text is. The command line up to the cursor can, and what
----sits in front of the token under the cursor is what decides whether a flag
----name, one flag's value, or a file name comes next.
----
----The first whitespace-delimited token is the range and command name together,
----as in `'<,'>VaultEdit`, and is dropped. What follows goes through the same
----tokenizer the command itself uses, so a quoted path counts as the one argument
----it will become.
----@param cmd_line string
----@param cursor_pos integer
----@return string[]
-local function given_args(cmd_line, cursor_pos)
-  local typed = cmd_line:sub(1, cursor_pos):match("^%s*%S+%s(.*)$")
-  if not typed then
-    return {}
-  end
-
-  local args = parse_command_args(typed)
-  if not typed:match("%s$") then
-    -- Still being typed, so it is not an argument that was given.
-    table.remove(args)
-  end
-  return args
-end
-
 ---Ansible's own spellings for "ask me", which are sources rather than paths.
 local PROMPT_SOURCES = { "prompt", "prompt_ask_vault_pass" }
 
@@ -295,13 +268,6 @@ local PROMPT_SOURCES = { "prompt", "prompt_ask_vault_pass" }
 ---@return string
 local function escape_arg(value)
   return (value:gsub("[\\'\"%s]", "\\%0"))
-end
-
----The argument under the cursor, as its value rather than as it was typed.
----@param arg_lead string
----@return string
-local function unescape_lead(arg_lead)
-  return parse_command_args(arg_lead)[1] or ""
 end
 
 ---The files whose path starts with `lead`, each spelled so that the command finds
@@ -364,12 +330,6 @@ local function file_names(lead, create)
   return paths
 end
 
----@param arg_lead string
----@return string[]
-local function complete_file(arg_lead, create)
-  return vim.tbl_map(escape_arg, file_names(unescape_lead(arg_lead), create))
-end
-
 ---The vault id labels this project already uses.
 ---
 ---Most specific first: the label on the buffer's own ciphertext, then the ones
@@ -415,14 +375,13 @@ local function known_labels()
   return labels
 end
 
----@param arg_lead string
+---@param lead string
 ---@return string[]
-local function complete_label(arg_lead)
-  local lead = unescape_lead(arg_lead)
+local function complete_label(lead)
   local candidates = {}
   for _, label in ipairs(known_labels()) do
     if vim.startswith(label, lead) then
-      table.insert(candidates, escape_arg(label))
+      table.insert(candidates, label)
     end
   end
   return candidates
@@ -437,28 +396,28 @@ end
 ---
 ---Candidates carry the label back with them: Neovim replaces the whole ArgLead,
 ---not just the part after the separator.
----@param arg_lead string
+---@param lead string
 ---@param can_ask boolean
 ---@return string[]
-local function complete_vault_id(arg_lead, can_ask)
-  local label, source = unescape_lead(arg_lead):match("^([^@]+)@(.*)$")
+local function complete_vault_id(lead, can_ask)
+  local label, source = lead:match("^([^@]+)@(.*)$")
   if not label then
     -- Still naming the identity. The labels already in use are offered with the
     -- separator attached, so the next completion is of the source behind it.
     return vim.tbl_map(function(known)
       return known .. "@"
-    end, complete_label(arg_lead))
+    end, complete_label(lead))
   end
 
   local candidates = {}
   for _, prompt in ipairs(PROMPT_SOURCES) do
     if can_ask and vim.startswith(prompt, source) then
-      table.insert(candidates, escape_arg(label .. "@" .. prompt))
+      table.insert(candidates, label .. "@" .. prompt)
     end
   end
   for _, path in ipairs(file_names(source)) do
     if can_ask or not credentials.is_prompt_source(path) then
-      table.insert(candidates, escape_arg(label .. "@" .. path))
+      table.insert(candidates, label .. "@" .. path)
     end
   end
   return candidates
@@ -494,14 +453,12 @@ local function scan_given(given, flags)
   return typed, positionals
 end
 
----@param arg_lead string
----@param cmd_line string
----@param cursor_pos integer
+---@param given string[]
+---@param lead string
 ---@param command table
 ---@return string[]
-local function complete_args(arg_lead, cmd_line, cursor_pos, command)
+local function candidates_for(given, lead, command)
   local flags = FLAG_SETS[command.flags]
-  local given = given_args(cmd_line, cursor_pos)
   local awaiting = flags[given[#given] or ""]
 
   -- A flag that takes a value is followed by that value, never by another flag.
@@ -509,13 +466,13 @@ local function complete_args(arg_lead, cmd_line, cursor_pos, command)
   -- that the parser then rejects as a missing value.
   if awaiting and awaiting.value then
     if awaiting.complete == "file" then
-      return complete_file(arg_lead)
+      return file_names(lead)
     end
     if awaiting.complete == "vault_id" then
-      return complete_vault_id(arg_lead, awaiting.key ~= "new_vault_id")
+      return complete_vault_id(lead, awaiting.key ~= "new_vault_id")
     end
     if awaiting.complete == "label" then
-      return complete_label(arg_lead)
+      return complete_label(lead)
     end
     return {}
   end
@@ -526,16 +483,34 @@ local function complete_args(arg_lead, cmd_line, cursor_pos, command)
   local candidates = {}
   for _, name in ipairs(flag_names(flags)) do
     local repeatable = flags[name].list or not typed[name]
-    if repeatable and still_offerable(name, typed) and vim.startswith(name, arg_lead) then
+    if repeatable and still_offerable(name, typed) and vim.startswith(name, lead) then
       table.insert(candidates, name)
     end
   end
 
-  if command.positionals and positionals < command.positionals and not arg_lead:match("^%-") then
-    vim.list_extend(candidates, complete_file(arg_lead, true))
+  if command.positionals and positionals < command.positionals and not lead:match("^%-") then
+    vim.list_extend(candidates, file_names(lead, true))
   end
 
   return candidates
+end
+
+---Neovim replaces only ArgLead. A space inside quotes can leave part of
+---the current argument, including its opening quote, outside that span.
+local function complete_args(arg_lead, cmd_line, cursor_pos, command)
+  -- nvim_parse_cmd splits nargs=* at quoted spaces and strips backslashes.
+  -- Keep the original text after the command, including abbreviated names.
+  local args = cmd_line:sub(1, cursor_pos):match("Vault%a+!?%s+(.*)$") or ""
+  local given, _, lead = parse_command_args(args)
+  local _, quote, fixed = parse_command_args(args:sub(1, #args - #arg_lead))
+  fixed = fixed or ""
+  local results = {}
+  for _, value in ipairs(candidates_for(given, lead or "", command)) do
+    if vim.startswith(value, fixed) then
+      table.insert(results, escape_arg(value:sub(#fixed + 1)) .. (quote or ""))
+    end
+  end
+  return results
 end
 
 --- Verbs -------------------------------------------------------------------

@@ -411,6 +411,8 @@ return function(H, tests)
     vim.cmd("cd " .. vim.fn.fnameescape(fake.dir))
 
     local prefix = "VaultEncrypt --vault-password-file "
+    eq(complete(prefix .. "dir\\ "), { "dir\\ with\\ space/" })
+    eq(complete(prefix .. "'dir with sp"), { "space/'" })
     local directory = complete(prefix .. "dir")
     eq(directory, { "dir\\ with\\ space/" }, "a space must come back escaped, not bare")
 
@@ -419,11 +421,15 @@ return function(H, tests)
     local file_name = complete(prefix .. directory[1])
     eq(file_name, { "dir\\ with\\ space/pass\\ file" })
 
-    local buf = H.new_buffer({ "plain: value" })
-    vim.cmd(prefix .. file_name[1])
-    H.wait_until(function()
-      return H.encrypted(buf)
-    end, "the completed argument must be a usable command line")
+    local quoted = complete(prefix .. '"dir with space/pass f')
+    eq(quoted, { 'file"' })
+    for _, argument in ipairs({ file_name[1], '"dir with space/pass ' .. quoted[1] }) do
+      local buf = H.new_buffer({ "plain: value" })
+      vim.cmd(prefix .. argument)
+      H.wait_until(function()
+        return H.encrypted(buf)
+      end, "the completed argument must be a usable command line")
+    end
     yes(
       H.log_has_line(fake.log, "ARG:" .. path),
       "the escaping must come back off again, as one argv item: " .. H.read_file(fake.log)
@@ -433,6 +439,7 @@ return function(H, tests)
 
   tests["completion offers Create the one file name it takes"] = function()
     completion_dir()
+    yes(vim.tbl_contains(complete("silent VaultCreate! "), "vault-pass"))
     yes(vim.tbl_contains(complete("VaultCreate "), "vault-pass"))
     yes(vim.tbl_contains(complete("VaultCreate --ask-vault-password "), "vault-pass"), "a flag first is still fine")
 
