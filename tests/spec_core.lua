@@ -151,7 +151,14 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       prompts = prompts + 1
       return ""
     end)
-    for _, command in ipairs({ "2,4VaultView", "3,5VaultEdit", "2VaultDecrypt", "4VaultEncrypt", "1,4VaultRekey" }) do
+    for _, command in ipairs({
+      "2,4VaultView",
+      "3,5VaultEdit",
+      "2VaultDecrypt",
+      "4VaultEncrypt",
+      "1,4VaultRekey",
+      "1,4VaultEncrypt",
+    }) do
       H.command_fails(command)
       eq(prompts, 0, command)
       yes(H.notification_contains("lines 2-5"), H.notification_text())

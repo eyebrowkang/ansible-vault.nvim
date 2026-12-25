@@ -130,8 +130,12 @@ function M.resolve_scope(buf, opts, want)
     end
     -- The first few payload lines alone can look like a complete envelope.
     local block, block_err = M.block_at(buf, region.start_row)
-    if not block and not block_err and region.end_row > region.start_row and want == "ciphertext" then
-      block, block_err = M.block_at(buf, region.end_row)
+    if not block and not block_err and region.end_row > region.start_row then
+      local last, err = M.block_at(buf, region.end_row)
+      -- A complete block can itself be text inside a selected literal.
+      if want == "ciphertext" or (last and last.end_row > region.end_row) then
+        block, block_err = last, err
+      end
     end
     if block and (region.start_row ~= block.start_row or region.end_row ~= block.end_row) then
       return nil,
