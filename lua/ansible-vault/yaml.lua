@@ -532,7 +532,9 @@ function M.parse_plaintext(lines, last_eol, parent_indent)
   if block.style ~= "|" then
     return nil, "folded YAML scalars are ambiguous; use a literal | scalar"
   end
-  local base = scalar_base(parsed)
+  -- A standalone indicator is relative to its parent, or column zero at
+  -- the document root. Its own indentation does not move the body.
+  local base = (parsed.key_raw or parsed.dash ~= "") and scalar_base(parsed) or parent_indent or 0
   local width = block.indent and base + block.indent or nil
   if not width then
     for i = 2, #lines do

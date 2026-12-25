@@ -647,6 +647,7 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     { "bare-list", { "    - value" }, "value", "    - !vault |" },
     { "scalar", { "plain-value" }, "plain-value", nil },
     { "literal-strip", { "password: |- # note", "  first", "  second" }, "first\nsecond", "password: !vault | # note" },
+    { "standalone indicator", { "p:", "  |2-", "    a", "    b" }, "  a\n  b", "  !vault |", 2 },
     { "literal-clip", { "password: |", "  first", "  second" }, "first\nsecond\n", "password: !vault |" },
     { "literal-keep", { "password: |+", "  first", "", "" }, "first\n\n\n", "password: !vault |" },
     {
@@ -664,13 +665,14 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       local buf = H.new_buffer(case[2])
       local stdin = fake.dir .. "/stdin"
       vim.env.FAKE_VAULT_STDIN_LOG = stdin
-      vim.cmd("1," .. #case[2] .. "VaultEncrypt")
+      local start = case[5] or 1
+      vim.cmd(start .. "," .. #case[2] .. "VaultEncrypt")
       H.wait_until(function()
         return H.text(buf):find("!vault", 1, true) ~= nil
       end)
       eq(H.read_file(stdin), case[3], "encrypt_string must receive only the YAML value, byte-for-byte")
       if case[4] then
-        eq(H.lines(buf)[1], case[4], "raw key/list/indent structure must survive")
+        eq(H.lines(buf)[start], case[4], "raw key/list/indent structure must survive")
       end
       eq(H.calls(fake, "encrypt"), 0)
     end
