@@ -444,13 +444,9 @@ return function(H, tests)
     end
   end
 
-  ---A buffer someone else made 'nomodifiable' cannot have its undo history
-  ---cleared at all, so the history stays reachable in memory — there is nothing
-  ---the plugin can do about that without overriding the user's own setting. What
-  ---it can do is refuse to hand persistent undo back, so none of it can be
-  ---written out. Reachable whenever something marks files read-only on read,
-  ---which people do for generated or vendored trees.
-  tests["a reload that cannot clear its undo history keeps persistent undo off"] = function()
+  ---Something that marks files read-only on read, as people do for generated or
+  ---vendored trees, must not keep the plaintext one `:undo` away.
+  tests["a reload into a 'nomodifiable' buffer leaves no plaintext to undo to"] = function()
     local dirs = persistence_dirs()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
@@ -468,18 +464,17 @@ return function(H, tests)
       end,
     })
     vim.cmd("silent! edit!")
+    no(vim.bo[buf].modifiable, "the setting is the user's and must stay")
 
-    -- The whole point: the clear could not run, so persistent undo must not be
-    -- restored. `silent!` swallows the error the clearing attempt raises, so
-    -- "it ran without throwing" proves nothing and is not what is checked.
-    no(vim.bo[buf].undofile, "persistent undo must stay off when the history could not be thrown away")
+    vim.bo[buf].modifiable = true
+    vim.cmd("silent! undo")
+    no(H.text(buf):find(SECRET, 1, true), ":undo must not bring the plaintext back")
 
     -- Real edits and real writes, which is when undo state would be serialised.
-    vim.bo[buf].modifiable = true
     vim.api.nvim_buf_set_lines(buf, -1, -1, false, { "6161" })
-    pcall(vim.cmd, "silent write")
+    vim.cmd("silent write")
     vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "changed: line" })
-    pcall(vim.cmd, "silent write")
+    vim.cmd("silent write")
     vim.cmd("silent! preserve")
     assert_no_persisted_copy(dirs)
   end

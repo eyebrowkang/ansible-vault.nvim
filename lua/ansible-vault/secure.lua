@@ -89,11 +89,11 @@ end
 ---Restore the options saved by `protect`, once a read has replaced the buffer's
 ---contents.
 ---
----'undofile' is the exception. The next ordinary write puts the whole undo
----history in the undo file, so persistent undo only comes back when
----`history_cleared` says the caller has thrown that history away: by putting the
----ciphertext in through `with_cleared_undo`, or with `clear_undo_history` after a
----read, which is itself one undoable change holding the plaintext it replaced.
+---'swapfile' and 'undofile' only come back when `history_cleared` says the caller
+---has thrown the undo history away, with `clear_undo_history` after a read. The
+---read is itself one undoable change holding the plaintext it replaced: undoing it
+---would put that in the swap file, and the next ordinary write puts the whole
+---history in the undo file.
 ---
 ---Where it is safe it has to come back rather than stay off. An undo file from
 ---before the encryption holds plaintext too, and only an ordinary write with
@@ -112,8 +112,8 @@ function M.restore(buf, history_cleared)
 
   pcall(function()
     vim.bo[buf].buftype = saved.buftype or ""
-    vim.bo[buf].swapfile = saved.swapfile
     if history_cleared then
+      vim.bo[buf].swapfile = saved.swapfile
       vim.bo[buf].undofile = saved.undofile
     end
   end)
@@ -268,20 +268,23 @@ end
 ---is put back because that no-op must not make a freshly read buffer look edited.
 ---
 ---Reports whether the history is *actually* gone, by looking at the resulting
----undo tree rather than at whether the attempt appeared to run. A buffer someone
----else made 'nomodifiable' cannot be cleared at all, and `silent!` deliberately
----swallows the error the `normal!` would otherwise raise — so "it executed" is no
----evidence. Callers must treat `false` as "the plaintext is still reachable".
+---undo tree rather than at whether the attempt appeared to run: `silent!`
+---deliberately swallows the error the `normal!` would otherwise raise, so "it
+---executed" is no evidence. Callers must treat `false` as "the plaintext is still
+---reachable".
 ---@param buf integer
 ---@return boolean cleared
 function M.clear_undo_history(buf)
-  if not is_valid(buf) or not vim.bo[buf].modifiable then
+  if not is_valid(buf) then
     return false
   end
 
   local modified = vim.bo[buf].modified
+  local modifiable = vim.bo[buf].modifiable
   local undolevels = vim.bo[buf].undolevels
 
+  -- Something may protect every file it reads this way. The text stays the same.
+  vim.bo[buf].modifiable = true
   vim.bo[buf].undolevels = -1
   local ok, cleared = pcall(vim.api.nvim_buf_call, buf, function()
     vim.cmd("silent! noautocmd normal! a \8\27")
@@ -290,6 +293,7 @@ function M.clear_undo_history(buf)
 
   pcall(function()
     vim.bo[buf].undolevels = undolevels
+    vim.bo[buf].modifiable = modifiable
     vim.bo[buf].modified = modified
   end)
 

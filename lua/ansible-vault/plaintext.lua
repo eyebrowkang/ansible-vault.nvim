@@ -119,10 +119,8 @@ local function restore_on_read(buf)
     desc = "Restore normal write behaviour once the plaintext is gone",
     callback = function()
       -- A read replaces the *contents*, but it is itself one undoable change,
-      -- so the plaintext it replaced is still one `:undo` away. Persistent undo
-      -- comes back only if the history *actually* went away — a buffer someone
-      -- else made 'nomodifiable' cannot be cleared, and then the safe default is
-      -- to leave 'undofile' off rather than assume the cleanup happened.
+      -- so the plaintext it replaced is still one `:undo` away. The swap file and
+      -- persistent undo come back only if the history *actually* went away.
       secure.restore(buf, secure.clear_undo_history(buf))
     end,
   })
