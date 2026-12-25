@@ -58,6 +58,11 @@ invariants, not preferences.
   a file the password they named does not open. The exception on the reading
   side is `--ask-vault-password`: the user chose to use the password they type,
   and falling back would hide a typo.
+- `ansible-vault` **never runs a password script**, and never reads the project's
+  `ansible.cfg`. It hands its whole environment, typed passwords included, to
+  any script it starts. The plugin runs the scripts first, reads the settings
+  itself, and passes every source as a flag. So it also has to refuse a config
+  that Ansible would reject.
 - Edit **keeps the key and label** the vault had. Changing a value is no request
   to change who can read it, so defaults do not apply; only an argument on that
   command does.

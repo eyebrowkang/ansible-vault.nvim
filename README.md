@@ -179,14 +179,15 @@ Supply one new credential; the old credential comes from the usual sources:
 ```vim
 :VaultRekey --new-vault-password-file ~/.ansible/new-pass
 :VaultRekey --new-vault-id prod@~/.ansible/new-pass
+:VaultRekey --new-vault-id prod@prompt
 ```
 
 These two new-credential flags are mutually exclusive. A new password file keeps
-the existing vault label by default; `--new-vault-id` can choose a new label. The
-new password must come from a file or script; it cannot be typed. Rekey does not
-accept `--encrypt-vault-id`. Whole-file Rekey saves the file immediately, and
-needs `:VaultRekey!` if it is read-only; inline Rekey changes only the source
-buffer and leaves you to save it.
+the existing vault label by default; `--new-vault-id` can choose a new label. With
+`prompt` as the source you type the new password, twice, after the old one if that
+is typed too. Rekey does not accept `--encrypt-vault-id`. Whole-file Rekey saves
+the file immediately, and needs `:VaultRekey!` if it is read-only; inline Rekey
+changes only the source buffer and leaves you to save it.
 
 ## Passwords and configuration
 
@@ -227,8 +228,9 @@ require("ansible-vault").setup({
 ```
 
 Both `password_files` and `vault_ids` accept a string or a list. If both are set,
-`password_files` takes precedence. Executable password scripts are supported, but
-must not read standard input. A vault ID whose source is `prompt` or
+`password_files` takes precedence. On the command line, `--vault-id` and
+`--vault-password-file` cannot be combined. Executable password scripts are
+supported, but cannot ask for input. A vault ID whose source is `prompt` or
 `prompt_ask_vault_pass`, including one inherited from your Ansible configuration,
 is typed in Neovim in the same way, separately for each identity. Encryption asks
 only for the identity it encrypts with.
@@ -273,6 +275,9 @@ Relative paths in the config file start at that file's directory. In command
 arguments, `setup()` and `ANSIBLE_*` variables they start at Neovim's working
 directory, so prefer absolute or `~` paths there. Environment variables override
 the corresponding Ansible settings.
+
+Password scripts named in a project's `ansible.cfg` are run, so use the plugin only
+in projects you trust. See `:help ansible-vault-trust`.
 
 Normal credential priority is **command arguments → `setup()` password files →
 `setup()` vault IDs → Ansible environment/configuration → interactive prompt**.

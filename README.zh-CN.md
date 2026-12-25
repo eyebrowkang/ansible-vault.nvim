@@ -157,12 +157,13 @@ inline Edit 打开一个值期间，可以保存源 YAML、修改其他位置，
 ```vim
 :VaultRekey --new-vault-password-file ~/.ansible/new-pass
 :VaultRekey --new-vault-id prod@~/.ansible/new-pass
+:VaultRekey --new-vault-id prod@prompt
 ```
 
 这两个新凭据参数互斥。使用新密码文件默认保留原有 vault 标签；`--new-vault-id`
-可选择新标签。新密码只能来自文件或脚本，不能交互输入。Rekey 不接受
-`--encrypt-vault-id`。整文件 Rekey 立即保存文件，文件只读时需要用 `:VaultRekey!`；
-inline Rekey 只修改源 buffer，由你自行保存。
+可选择新标签。来源写 `prompt` 时手动输入新密码，要输入两遍；如果旧密码也需要输入，
+会先问旧密码。Rekey 不接受 `--encrypt-vault-id`。整文件 Rekey 立即保存文件，文件只读时
+需要用 `:VaultRekey!`；inline Rekey 只修改源 buffer，由你自行保存。
 
 ## 密码与配置
 
@@ -201,7 +202,8 @@ require("ansible-vault").setup({
 ```
 
 `password_files` 和 `vault_ids` 都接受字符串或列表。同时设置时，
-`password_files` 优先。也支持可执行的密码脚本，但脚本不能读取标准输入。源为
+`password_files` 优先。在同一条命令里，`--vault-id` 和 `--vault-password-file` 不能
+同时使用。也支持可执行的密码脚本，但脚本不能要求输入。源为
 `prompt` 或 `prompt_ask_vault_pass` 的 vault ID（包括从 Ansible 配置继承的）也按
 上面的方式在 Neovim 中输入，每个身份分别询问。加密时只询问所用的身份。
 
@@ -241,6 +243,9 @@ require("ansible-vault").setup({
 配置文件中的相对路径以该文件所在目录为准。命令参数、`setup()` 和 `ANSIBLE_*`
 环境变量中的相对路径以 Neovim 的工作目录为准，建议写绝对路径或以 `~` 开头的路径。
 环境变量覆盖对应的 Ansible 配置项。
+
+项目的 `ansible.cfg` 里指定的密码脚本会被运行，所以请只在信任的项目里使用本插件。
+详见 `:help ansible-vault-trust`。
 
 通常的凭据优先级为：**命令参数 → `setup()` 密码文件 → `setup()` vault ID →
 Ansible 环境变量/配置 → 交互输入**。命令凭据替换本次操作所用的插件配置选择，
