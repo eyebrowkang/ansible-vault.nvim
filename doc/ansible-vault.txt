@@ -278,7 +278,10 @@ and Rekey. Other YAML entries are left unchanged.
         it.
 
         `:write` encrypts and saves to the original file, disposes the
-        editing buffer, and returns to the refreshed ciphertext source.
+        editing buffer, and returns to the refreshed ciphertext source. It
+        is refused, also with `!`, while the text of the source buffer is not
+        what Edit opened, or if that buffer was renamed or wiped. See
+        |ansible-vault-troubleshooting|.
 
     Inline value:
         The value opens in a split. `:write` encrypts it back into the
@@ -291,18 +294,25 @@ and Rekey. Other YAML entries are left unchanged.
         because Neovim would quit before the source file is saved. Use
         `:write` in the editing buffer first, then `:wqa`.
 
-        Any source buffer change after opening blocks write-back, even
-        outside the selected block. Renaming or deleting the source also
-        blocks it. `:write!` cannot override these conflicts. It can
-        override a source FILE change when the source buffer is unchanged;
-        this still does not write the source file. When you then save the
-        source buffer, Neovim makes its ordinary check: it asks before it
-        overwrites a file whose modification time changed. Recovery steps
-        are at |ansible-vault-troubleshooting|.
+        You can save the source and change other parts of it while the value
+        is open. Several values can be open at once.
+
+        Write-back is refused if the ciphertext of the value itself was
+        changed, deleted or replaced. `:edit!` in the source and formatters
+        that replace the whole buffer do that even if the text stays the
+        same. Renaming or wiping the source buffer also blocks write-back.
+        `:write!` cannot override these conflicts. Recovery steps are at
+        |ansible-vault-troubleshooting|.
+
+        If another program changed the source FILE while the value was open,
+        only `:write!` writes back; this still does not write the source
+        file. When you then save the source buffer, Neovim makes its ordinary
+        check: it asks before it overwrites a file whose modification time
+        changed.
 
     The target is fixed. `:write {other-file}` and `:saveas` cannot redirect
-    the output. `:wq` and `:x` wait for saving to finish. Failed saves keep
-    the buffer open and retain unsaved edits.
+    the output. `:wq` and `:x` wait for saving to finish; CTRL-C cancels it.
+    Failed and cancelled saves keep the buffer open and retain unsaved edits.
 
     Decrypting an inline value inside a whole-file Edit buffer does not
     change its save behaviour: `:write` still encrypts the whole file.
@@ -744,9 +754,9 @@ a Create buffer takes the new ones. `<C-^>` also returns to it from the window
 that left it, `:ls!` lists it, and `:buffer {full-name}` selects it. `:buffer`
 completion does not offer unlisted names.
 
-Two values with the same key in one file share a buffer name, so only one of
-them can be open at a time. Editing the other reports the number of the open
-buffer; save or close that one first.
+`{value}` is the key, or `value` for a block without one. If that name is
+taken, for example by another value with the same key, a number is added:
+`ansible-vault://{file}#{value}-2`.
 
 SESSION FILES                                  *ansible-vault-mksession*
 
@@ -887,24 +897,34 @@ Write refused ~
     If the target FILE changed, keep the editing buffer open and inspect
     the new file contents separately, using View/Edit for encrypted content.
     Only use `:write!` when you intentionally want to overwrite those file
-    changes. Force does not fix a changed inline source buffer.
+    changes. Force does not fix a changed source buffer.
 
-Edit source changed, moved, renamed or closed ~
-    The old editing buffer retains your changes, but cannot write back to
-    the changed source. Undoing the source change does not reset this check.
-    To reopen the file or value without discarding your work:
+Edit source changed, renamed or closed ~
+    The old editing buffer retains your changes, but cannot write them back.
 
-    1. Keep the old editing buffer open. Give it an unused buffer name,
-       for example `:file ansible-vault://recovery`. This does not save or
-       export its text; do not try to save from this renamed buffer.
+    If the ciphertext is still what you opened, for example because the
+    source was only wiped or read again, open the file in another window. For
+    an inline value, move to its block. Run |:VaultEdit|: it returns to the
+    old editing buffer, and `:write` works again. If you changed the
+    ciphertext by accident, undo that in the source, then save the edit.
+
+    Otherwise, move your changes to a new edit:
+
+    1. Keep the old editing buffer open. For a whole file, give it an unused
+       buffer name, for example `:file ansible-vault://recovery`. This does
+       not save or export its text; do not try to save from this renamed
+       buffer.
     2. Use `:ls` and `:sbuffer {number}` to open the current source buffer
        in another window, or `:split {file}` if it was closed. For an inline
        value, move to the intended block. Run `:VaultEdit`.
     3. Reapply the wanted changes in the new protected editing buffer,
-       referring to the old one. Leave the source unchanged while doing so.
+       referring to the old one.
     4. Save the new editing buffer and, for an inline value, the source YAML.
-       Only after that succeeds, close the old recovery buffer with
+       Only after that succeeds, close the old editing buffer with
        `:bwipeout! {number}`.
+
+    A buffer without a file name cannot be opened again once it is wiped. Copy
+    the value from the editing buffer.
 
     If you do not need the old edits, discard that editing buffer first,
     then reopen Edit on the current source. Do not export secrets or disable

@@ -160,10 +160,11 @@ After inline Decrypt, `:w` saves the plaintext value alongside any still-encrypt
 values. To encrypt just that value again, select its complete scalar and use
 `[range]VaultEncrypt` — not a range-less `:VaultEncrypt`.
 
-Inline Edit preserves unsaved YAML changes that existed when it opened. Avoid
-changing the source buffer while editing the value: later source changes block
-write-back, even outside that block, and `:w!` cannot override this conflict.
-See `:help ansible-vault-troubleshooting` for recovery steps.
+While a value is open in inline Edit, you can save the source YAML, change other
+parts of it and edit more values. If the value's own ciphertext was changed or
+replaced, for example by `:edit!`, write-back is refused, and `:w!` cannot
+override this. Your edit is kept; see `:help ansible-vault-troubleshooting` for
+recovery steps.
 
 ### Rotate a password
 

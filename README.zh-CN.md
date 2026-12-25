@@ -143,9 +143,9 @@ inline Decrypt 之后，`:w` 会把明文值与仍加密的其他值一起保存
 值，请选中它的完整标量并执行 `[range]VaultEncrypt`，不要用不带 range 的
 `:VaultEncrypt`。
 
-inline Edit 会保留打开之前源 YAML 中已有的未保存修改。编辑该值期间，请勿改动
-源 buffer：之后的源修改会阻止回填，即使改的是 block 之外的内容，`:w!` 也不能
-越过这一冲突。恢复步骤见 `:help ansible-vault-troubleshooting`。
+inline Edit 打开一个值期间，可以保存源 YAML、修改其他位置，也可以同时编辑其他值。
+如果这个值本身的密文被改动或替换（例如执行了 `:edit!`），回填会被拒绝，`:w!`
+也不能越过。编辑内容会保留，恢复步骤见 `:help ansible-vault-troubleshooting`。
 
 ### 轮换密码
 
