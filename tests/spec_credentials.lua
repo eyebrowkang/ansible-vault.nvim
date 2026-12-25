@@ -1542,6 +1542,22 @@ io.stdout:write("SEARCH_OK\n")
   end
 
   ---Ansible fills it in for a setting that is a path, which an identity is not.
+  ---What an unfinished merge leaves behind. Taking either password would be a guess.
+  tests["an ansible.cfg that Ansible rejects stops the operation before asking"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake)
+    local root = H.make_project({
+      "[defaults]",
+      "vault_password_file = .vault_pass",
+      "vault_password_file = other",
+    })
+    local buf = H.new_file_buffer(root, "vault.yml", { "plain: value" })
+    H.command_fails("VaultEncrypt")
+    yes(H.notification_contains(root .. "/ansible.cfg: line 3"), H.notification_text())
+    eq(H.lines(buf), { "plain: value" })
+    eq(H.calls(fake), 0)
+  end
+
   tests["{{CWD}} in a vault id is part of the name"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })

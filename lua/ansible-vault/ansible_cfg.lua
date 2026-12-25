@@ -146,16 +146,21 @@ end
 ---continues that option's value, whatever it looks like; `;` after whitespace
 ---starts a comment anywhere, `#` only at the start of a line; what follows the
 ---`]` of a section header is ignored; and `[DEFAULT]` supplies what an existing
----`[defaults]` leaves out. A file configparser rejects is not diagnosed here,
----because `ansible-vault` reads the same file and reports it.
+---`[defaults]` leaves out.
+---
+---What configparser rejects is rejected here as well, because `ansible-vault` never
+---sees the file: a line that is no option, one outside a section, and a section or
+---an option that is there twice, where either value would be a guess.
 ---@param file file*
----@return table<string, string>
+---@return table<string, string>|nil
+---@return integer|nil bad_line
 local function read_defaults(file)
   local sections = {}
   local section, option
-  local indent = 0
+  local indent, number = 0, 0
 
   for line in file:lines() do
+    number = number + 1
     for space, stand_in in pairs(STAND_INS) do
       line = line:gsub(space, stand_in)
     end
@@ -174,14 +179,19 @@ local function read_defaults(file)
       option = nil
       local header = text:match("^%[(.+)%]")
       if header then
+        if sections[header] and header ~= "DEFAULT" then
+          return nil, number
+        end
         section = sections[header] or {}
         sections[header] = section
-      elseif section then
+      else
         local key, value = text:match("^(.-)%s*[=:]%s*(.*)$")
-        if key then
-          option = { value }
-          section[key:lower()] = option
+        key = key and key:lower()
+        if not section or not key or key == "" or section[key] then
+          return nil, number
         end
+        option = { value }
+        section[key] = option
       end
     end
   end
@@ -198,13 +208,25 @@ end
 ---Read anew each time: the file and the variables in it can change while Neovim
 ---runs, and Ansible will read the values of the moment.
 ---@param path string
----@return table
+---@return table settings
+---@return string|nil err
 local function file_settings_from(path)
-  local file = io.open(path, "r")
-  local defaults = file and read_defaults(file) or {}
-  if file then
-    file:close()
+  local file, open_err = io.open(path, "r")
+  if not file then
+    return {}, "Cannot read " .. tostring(open_err)
   end
+  local defaults, bad_line = read_defaults(file)
+  file:close()
+  if not defaults then
+    return {},
+      string.format(
+        "Cannot use %s: line %d is not valid there, or repeats a section or an option. "
+          .. "Ansible rejects the file as well; correct it and retry",
+        path,
+        bad_line
+      )
+  end
+
   local settings = {}
   local base_dir = vim.fn.fnamemodify(path, ":h")
   for key, kind in pairs(KEYS) do
@@ -221,7 +243,7 @@ local function file_settings_from(path)
       end
     end
   end
-  return settings
+  return settings, nil
 end
 
 ---Whether every user on the machine can put files in the directory of `path`.
@@ -329,6 +351,7 @@ end
 ---@class AnsibleVaultCfg
 ---@field cfg_path string|nil Config file Ansible would read
 ---@field cfg_source string Where the config came from
+---@field error string|nil Why the config cannot be used; no setting of it applies
 ---@field ignored string|nil What to tell the user about a config passed over
 ---@field cwd string|nil Directory `ansible-vault` should run in
 ---@field settings table Merged settings, environment winning over the file
@@ -368,7 +391,10 @@ function M.resolve(file_path)
     ignored = nil
   end
 
-  local file_settings = cfg_path and file_settings_from(cfg_path) or {}
+  local file_settings, file_err = {}, nil
+  if cfg_path then
+    file_settings, file_err = file_settings_from(cfg_path)
+  end
 
   local env_settings = M.env_settings()
   local settings = vim.tbl_extend("force", file_settings, env_settings)
@@ -396,6 +422,7 @@ function M.resolve(file_path)
   return {
     cfg_path = cfg_path,
     cfg_source = cfg_source,
+    error = file_err,
     ignored = ignored and string.format("Ignoring %s: %s", ignored.path, ignored.reason) or nil,
     -- With no config, Ansible searches its cwd again. Keep that search in
     -- the directory we checked, even when Neovim is in another project.

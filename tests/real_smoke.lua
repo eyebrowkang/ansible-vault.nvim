@@ -1933,6 +1933,13 @@ check("ansible.cfg is read the way Ansible reads it", function()
     "[defaults]\nask_vault_pass = y\194\160; comment",
     "[defaults]\nvault_identity_list =\n\227\128\128dev@/a\227\128\128b\227\128\128; comment",
     "[defaults]\nask_vault_pass = y\227\128\128; comment",
+    "[DEFAULT]\nvault_password_file = /p\n[DEFAULT]\nask_vault_pass = y\n[defaults]",
+    -- Rejected by Ansible, so the plugin must not make its own guess either.
+    "vault_password_file = /p",
+    "[defaults]\nvault_password_file = /p\nVAULT_password_file = /q",
+    "[defaults]\nvault_password_file = /p\n[defaults]\nask_vault_pass = y",
+    "[defaults]\n<<<<<<< HEAD\nvault_password_file = /p\n=======\nask_vault_pass = y\n>>>>>>> other",
+    "[defaults]\nvault_password_file = /p\n= /q",
   }) do
     local dir = temp_dir()
     write_file(dir .. "/ansible.cfg", text .. "\n")
@@ -1949,18 +1956,18 @@ check("ansible.cfg is read the way Ansible reads it", function()
   reset({})
   for _, run in ipairs(runs) do
     local result = run.process:wait(60000)
-    assert_eq(result.code, 0, run.text .. "\n" .. tostring(result.stderr))
+    local resolved = require("ansible-vault.ansible_cfg").resolve(run.dir .. "/a.yml")
+    assert_eq(resolved.error ~= nil, result.code ~= 0, run.text .. "\n" .. tostring(result.stderr))
     local expected = {}
-    for _, entry in ipairs(vim.json.decode(result.stdout)) do
+    for _, entry in ipairs(result.code == 0 and vim.json.decode(result.stdout) or {}) do
       if KEYS[entry.name] then
         expected[KEYS[entry.name]] = entry.value
       end
     end
-    local settings = require("ansible-vault.ansible_cfg").resolve(run.dir .. "/a.yml").settings
     -- `--only-changed` leaves out a value that equals the default, and the plugin
     -- one the file does not set.
     expected.ask_vault_pass = expected.ask_vault_pass or false
-    settings = vim.tbl_extend("keep", settings, { ask_vault_pass = false })
+    local settings = vim.tbl_extend("keep", resolved.settings, { ask_vault_pass = false })
     assert_eq(settings, expected, run.text)
   end
   vim.env.AVN_TEST_DIR = nil

@@ -504,7 +504,7 @@ function M.plan(config, context)
 
   -- Validate the entire pool before asking for even the first password.
   -- A source can itself contain @, so only check the label before the first one.
-  local err = yaml.label_error(plan.default_identity) or yaml.label_error(wanted)
+  local err = cfg.error or yaml.label_error(plan.default_identity) or yaml.label_error(wanted)
   if not config.new_vault_id and not config.new_password_file then
     err = err or yaml.label_error(M.encrypt_label(config, plan, context))
   end
@@ -864,6 +864,7 @@ function M.describe(config, context)
     cwd = plan.cwd,
     cfg_path = plan.cfg.cfg_path,
     cfg_source = plan.cfg.cfg_source,
+    error = plan.cfg.error,
     ignored = plan.cfg.ignored,
     needs_disambiguation = plan.needs_disambiguation,
     encrypt_label = M.encrypt_label(config, plan, context),
