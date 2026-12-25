@@ -99,8 +99,13 @@ See |ansible-vault-keymaps| for visual mappings.
 An inline range must contain exactly one complete scalar or vault block.
 Truncated blocks, multiple values and neighbouring YAML entries are rejected
 without changing the buffer. If the value starts on the line below `key:`,
-start your selection there. An anchor after `key:` is fine. A tag such as
-`!!str` there prevents encryption because the value cannot also carry `!vault`.
+start your selection there. An anchor after `key:` is fine. Remove any tag
+such as `!!str` there before encrypting the value.
+
+Keep document markers (`---` and `...`) on separate lines outside the range.
+Use ordinary `key: value` entries or `- value` list items. |:VaultEncrypt|
+rejects explicit keys (`? key` and `: value`) and values inside flow
+collections (`{...}` and `[...]`). Rewrite the collection in block style first.
 
 For multiline plaintext, use a literal `|` block and select the line with `|`
 and the entire block body. >yaml
@@ -114,9 +119,16 @@ the blank lines at the end too. If you start inside a value, even on a line
 that looks like `key: value`, |:VaultEncrypt| reports where the value begins
 and leaves the buffer unchanged.
 
-Encryption keeps the key and replaces only the value. Quoted keys,
-indentation, list prefixes and value content are preserved, including
-meaningful whitespace and newlines.
+An indentation digit in `|2-` counts spaces from the parent key or list dash,
+even when the `|` is on its own line. A body of only blank lines without an
+indentation digit is rejected. Use a double-quoted value such as "\n\n" for
+two line breaks.
+
+Encryption keeps the original key, indentation, list prefix and value bytes,
+including spaces, newlines and escaped NUL bytes. Keys such as `-foo` and
+`"a # b"` are supported. A trailing comment on a value or literal block header
+stays on the encrypted header, as in `key: !vault | # note`. To keep a comment
+through |:VaultDecrypt|, put it on a separate line above the key.
 
 Scalar presentation may change. A multiline value is decrypted to a literal
 block, or to one double-quoted line where the blank lines or comments below it

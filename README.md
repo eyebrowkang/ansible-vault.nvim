@@ -127,8 +127,9 @@ password: !vault |
 
 Select exactly one complete scalar. Leave out its parent and neighbouring
 entries. If the value starts on the line below `key:`, start your selection
-there. An anchor after `key:` is fine. A tag such as `!!str` there prevents
-encryption because the value cannot also carry `!vault`.
+there. An anchor after `key:` is fine. Remove any tag such as `!!str` there
+before encrypting. For values inside `{...}` or `[...]`, rewrite the collection
+in block style first.
 
 For multiline plaintext, use a literal `|` block and select the line with `|`
 and the entire block body.
@@ -146,9 +147,10 @@ that looks like `key: value`, VaultEncrypt reports where the value begins and
 leaves the buffer unchanged.
 
 Quoted keys, indentation, list items and value content are preserved, including
-meaningful whitespace and newlines. Scalar formatting may change while keeping
-the same value. A multiline value can come back from Decrypt as one
-double-quoted line.
+meaningful whitespace and newlines. A trailing comment stays on the encrypted
+header, as in `key: !vault | # note`. To keep it through Decrypt, put it on a
+separate line above the key. A multiline value can come back from Decrypt as
+one double-quoted line.
 
 To View, Decrypt, Edit or Rekey a value, put the cursor anywhere inside its
 `!vault` block, or select the complete block. Keyless blocks, including list
