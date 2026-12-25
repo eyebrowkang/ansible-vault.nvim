@@ -161,6 +161,9 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
       return "secret"
     end)
     for _, case in ipairs({
+      { 1, { "password: |", " x" }, "literal" },
+      { "1,2", { "password: |+", "    " }, "literal" },
+      { "1,3", { "password: |", "    ", "  # outside" }, "literal" },
       { 3, { "password: |-", "  first", "  second" } },
       { 3, { "password: |+", "  first", "" } },
       { 2, { "conf: |", "  password: secret", "  more" } },

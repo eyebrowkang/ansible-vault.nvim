@@ -537,13 +537,19 @@ function M.parse_plaintext(lines, last_eol, parent_indent)
   local base = (parsed.key_raw or parsed.dash ~= "") and scalar_base(parsed) or parent_indent or 0
   local width = block.indent and base + block.indent or nil
   if not width then
+    -- Leading blank lines also set a lower bound on implicit indentation.
+    local widest = 0
     for i = 2, #lines do
-      if lines[i]:match("%S") then
-        width = M.indent_width(lines[i])
+      local col = lines[i]:find("[^ ]")
+      if col then
+        width = math.max(widest, col - 1)
         break
       end
+      widest = math.max(widest, #lines[i])
     end
-    width = width or base + 2
+    if not width then
+      return nil, "select the complete literal body or use a double-quoted value for blank lines"
+    end
   end
   if width <= base then
     return nil, "literal body must be indented under its value"
@@ -551,7 +557,7 @@ function M.parse_plaintext(lines, last_eol, parent_indent)
   local body = {}
   for i = 2, #lines do
     local line = lines[i]
-    if line:match("%S") and (M.indent_width(line) < width or line:sub(1, width):find("\t")) then
+    if line:sub(1, width):find("[^ ]") then
       return nil, "selection includes text outside the literal scalar"
     end
     body[#body + 1] = #line >= width and line:sub(width + 1) or ""
