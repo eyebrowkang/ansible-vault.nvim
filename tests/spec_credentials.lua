@@ -1193,6 +1193,18 @@ return function(H, tests)
     yes(described.source:find("ANSIBLE_* environment", 1, true) ~= nil, described.source)
   end
 
+  tests["a symlinked TMPDIR keeps test paths outside the project that owns the link"] = function()
+    local root = H.make_project({ "[defaults]", "vault_password_file = .vault_pass" })
+    local physical = H.temp_dir()
+    assert(vim.uv.fs_symlink(physical, root .. "/tmp"))
+    local script = [[source tests/test_env.sh && printf '%s\n' "$TMPDIR" "$HOME" "$XDG_RUNTIME_DIR"]]
+    local result = vim.system({ "bash", "-c", script }, { cwd = H.root, env = { TMPDIR = root .. "/tmp" } }):wait()
+    eq(result.code, 0, result.stderr)
+    for _, path in ipairs(vim.split(vim.trim(result.stdout), "\n")) do
+      yes(vim.startswith(path, physical .. "/"), "config search could reach the project from " .. path)
+    end
+  end
+
   tests["ansible.cfg is discovered upward and its relative paths resolve against it"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake, { password_files = false })
