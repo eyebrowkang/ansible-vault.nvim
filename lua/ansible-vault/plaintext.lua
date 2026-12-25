@@ -395,10 +395,28 @@ local function write_plaintext(session, path, bang)
 
   local own
   path, own = plaintext_target(buf, path)
+  local asked = vim.uv.fs_realpath(path)
+
+  -- Before the bytes are read, so an autocmd that reformats on save still
+  -- decides what gets written, exactly as it would for an ordinary buffer. And
+  -- before the file is checked, because it can change while a slow one runs.
+  if own then
+    local ready, hook_err = before_write(buf)
+    if not buffer.is_valid(buf) then
+      return false, "the buffer went away while it was being written"
+    end
+    if not ready then
+      return false, "nothing was written because a BufWritePre autocommand failed: " .. hook_err
+    end
+  end
 
   local current, target_err = fs.signature(path)
   if target_err then
     return false, target_err
+  end
+  -- Not even `!` was meant for a file the hooks made a link point to.
+  if asked and current and current.path ~= asked then
+    return false, path .. " leads to another file since the save began; check the link and retry"
   end
   -- A file that is gone is no conflict: saving overwrites nobody's work.
   if current and not bang then
@@ -411,18 +429,6 @@ local function write_plaintext(session, path, bang)
     end
     if not fs.unchanged(session.signature, current) then
       return false, path .. " changed on disk since it was decrypted; use :w! to overwrite it anyway"
-    end
-  end
-
-  -- Before the bytes are read, so an autocmd that reformats on save still
-  -- decides what gets written, exactly as it would for an ordinary buffer.
-  if own then
-    local ready, hook_err = before_write(buf)
-    if not buffer.is_valid(buf) then
-      return false, "the buffer went away while it was being written"
-    end
-    if not ready then
-      return false, "nothing was written because a BufWritePre autocommand failed: " .. hook_err
     end
   end
 

@@ -455,6 +455,28 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  tests["a save after Decrypt notices a change made while its write hooks ran"] = function()
+    H.reset_config(H.create_fake_vault())
+    local buf, path = H.new_file_buffer(H.temp_dir(), "vault.yml", H.envelope("plain: old\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: old"
+    end)
+    local outside = "someone: else\n"
+    H.sabotage("BufWritePre", {
+      buffer = buf,
+      callback = function()
+        outside = outside .. "again: 1\n"
+        H.write_file(path, outside)
+      end,
+    })
+    local message = H.write_fails()
+    yes(message:find("changed on disk since it was decrypted; use :w!", 1, true), message)
+    eq(H.read_file(path), outside)
+    vim.cmd("silent write!")
+    eq(H.read_file(path), "plain: old\n")
+  end
+
   tests["a decrypted file reopened later is an ordinary plaintext file"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)
