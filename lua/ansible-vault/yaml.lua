@@ -371,8 +371,31 @@ function M.value_above(buf, row, line)
   end
 end
 
+-- In a buffer with mixed line endings, Neovim leaves the CR on some
+-- lines. Block discovery and envelope parsing must see the same bytes.
+local function vault_line(line)
+  return (line:gsub("\r$", ""))
+end
+
+local function split_vault_lines(content)
+  local lines = vim.split(content, "\n", { plain = true })
+  if lines[#lines] == "" then
+    table.remove(lines)
+  end
+  for i, line in ipairs(lines) do
+    lines[i] = vault_line(line)
+  end
+  return lines
+end
+
 function M.is_block_opener(line)
-  return type(line) == "string" and M.parse_block_scalar(shape(line).rest) ~= nil
+  return type(line) == "string"
+    and line:find("!vault", 1, true) ~= nil
+    and M.parse_block_scalar(shape(vault_line(line)).rest) ~= nil
+end
+
+function M.is_payload(line)
+  return vault_line(line):match("^[ \t]*%x+$") ~= nil
 end
 
 ---Validate a complete vault envelope, ignoring trailing empty lines.
@@ -384,10 +407,7 @@ end
 ---@param content string
 ---@return string[]|nil
 function M.vault_lines(content)
-  local lines = vim.split(content, "\n", { plain = true })
-  for i, line in ipairs(lines) do
-    lines[i] = line:gsub("\r$", "")
-  end
+  local lines = split_vault_lines(content)
   while lines[#lines] == "" do
     table.remove(lines)
   end
@@ -410,13 +430,7 @@ function M.parse_block(content)
   if type(content) ~= "string" then
     return nil
   end
-  local lines = vim.split(content, "\n", { plain = true })
-  if lines[#lines] == "" then
-    table.remove(lines)
-  end
-  for i, line in ipairs(lines) do
-    lines[i] = line:gsub("\r$", "")
-  end
+  local lines = split_vault_lines(content)
   local parsed = shape(lines[1] or "")
   if not M.parse_block_scalar(parsed.rest) or #lines < 3 then
     return nil
@@ -460,11 +474,7 @@ function M.find_block(lines, cursor_row)
     if M.is_block_opener(lines[start]) then
       local width = M.indent_width(lines[start + 1] or "")
       local last = start + 1
-      while
-        lines[last + 1]
-        and M.indent_width(lines[last + 1]) == width
-        and lines[last + 1]:sub(width + 1):match("^%x+$")
-      do
+      while lines[last + 1] and M.indent_width(lines[last + 1]) == width and M.is_payload(lines[last + 1]) do
         last = last + 1
       end
       if cursor_row > last then

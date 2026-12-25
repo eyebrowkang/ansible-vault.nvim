@@ -160,6 +160,30 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     end
   end
 
+  tests["mixed line endings keep the last payload line inside the vault range"] = function()
+    local fake = H.create_fake_vault()
+    H.reset_config(fake, { password_files = false })
+    local header, payload = unpack(H.envelope("secret"))
+    local input =
+      { "other: keep", "key: !vault |", "  " .. header, "  " .. payload:sub(1, 4), "  " .. payload:sub(5) .. "\r" }
+    local source = H.new_file_buffer(fake.dir, "mixed.yml", input)
+    local prompts = 0
+    H.patch(vim.fn, "inputsecret", function()
+      prompts = prompts + 1
+      return "secret"
+    end)
+    H.command_fails("2,4VaultView")
+    eq(prompts, 0)
+    yes(H.notification_contains("lines 2-5"), H.notification_text())
+    vim.api.nvim_win_set_cursor(0, { 5, 0 })
+    for _, command in ipairs({ "2,5VaultView", "VaultView" }) do
+      local view = H.open_scratch(command, source)
+      eq(H.lines(view), { "secret" })
+      vim.cmd("close")
+    end
+    eq(H.lines(source), input)
+  end
+
   tests["range Encrypt refuses a selection that cuts a nested value in half"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

@@ -69,7 +69,7 @@ function M.block_at(buf, row)
   -- Most completion requests and plaintext ranges are outside a vault.
   -- Avoid copying the whole buffer for an unrelated YAML line.
   local line = vim.api.nvim_buf_get_lines(buf, cursor_row - 1, cursor_row, false)[1]
-  if not line or not (line:find("!vault", 1, true) or line:match("^%s*%$ANSIBLE_VAULT;") or line:match("^%s*%x+$")) then
+  if not line or not (line:find("!vault", 1, true) or line:match("^%s*%$ANSIBLE_VAULT;") or yaml.is_payload(line)) then
     return nil
   end
   local start_row, end_row, err = yaml.find_block(vim.api.nvim_buf_get_lines(buf, 0, -1, false), cursor_row)
