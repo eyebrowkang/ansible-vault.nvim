@@ -511,6 +511,81 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
     no(vim.bo[buf].modified)
   end
 
+  for _, name in ipairs({ "vault.yml", "./vault.yml" }) do
+    for _, change in ipairs({ "cd", "split | lcd" }) do
+      local title = ":write %s copies a decrypted buffer opened by that name into a new directory (%s)"
+      tests[title:format(name, change)] = function()
+        H.reset_config(H.create_fake_vault())
+        local source_dir, other_dir = H.temp_dir(), H.temp_dir()
+        local path = source_dir .. "/vault.yml"
+        H.write_file(path, table.concat(H.envelope("plain: old\n"), "\n") .. "\n")
+        local before = H.read_file(path)
+        vim.cmd("cd " .. vim.fn.fnameescape(source_dir))
+        vim.cmd("silent edit " .. name)
+        local buf = vim.api.nvim_get_current_buf()
+        vim.cmd("VaultDecrypt")
+        H.wait_until(function()
+          return H.lines(buf)[1] == "plain: old"
+        end)
+
+        vim.cmd(change .. " " .. vim.fn.fnameescape(other_dir))
+        eq(vim.fn.getcwd(), other_dir)
+        vim.cmd("silent write " .. name)
+        eq(H.read_file(other_dir .. "/vault.yml"), "plain: old\n")
+        eq(H.read_file(path), before, "the encrypted file must be left alone")
+        yes(vim.bo[buf].modified, "a copy does not save the buffer")
+
+        vim.cmd("silent write")
+        eq(H.read_file(path), "plain: old\n", "a bare :w still saves the buffer's own file")
+        vim.cmd(change:match("%a+$") .. " -")
+        eq(vim.fn.getcwd(), source_dir, ":cd - must still go to the directory the user came from")
+        eq(vim.fn.bufname(buf), "vault.yml")
+      end
+    end
+  end
+
+  tests["reloading a decrypted buffer in a directory that became inaccessible does not leave it"] = function()
+    H.reset_config(H.create_fake_vault())
+    local dir = H.temp_dir()
+    H.write_file(dir .. "/vault.yml", table.concat(H.envelope("plain: old\n"), "\n") .. "\n")
+    vim.cmd("cd " .. vim.fn.fnameescape(dir))
+    vim.cmd("silent edit ./vault.yml")
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(0)[1] == "plain: old"
+    end)
+    vim.fn.setfperm(dir, "---------")
+    -- Permissions do not stop root.
+    local denied = not vim.uv.fs_access(dir, "X")
+    pcall(vim.cmd, "silent! edit!")
+    vim.fn.setfperm(dir, "rwx------")
+    if denied then
+      eq(vim.fn.getcwd(), dir)
+    end
+  end
+
+  tests["a decrypted buffer is saved only under the name it has now"] = function()
+    H.reset_config(H.create_fake_vault())
+    local dir = H.temp_dir()
+    local buf, path = H.new_file_buffer(dir, "vault.yml", H.envelope("plain: old\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: old"
+    end)
+
+    vim.cmd("silent file " .. vim.fn.fnameescape(dir .. "/moved.yml"))
+    vim.cmd("silent write! " .. vim.fn.fnameescape(path))
+    yes(vim.bo[buf].modified, "the file the buffer is named after now is not written yet")
+    vim.cmd("silent write")
+    eq(H.read_file(dir .. "/moved.yml"), "plain: old\n")
+    no(vim.bo[buf].modified)
+
+    vim.cmd("silent 0file")
+    vim.cmd("silent write " .. vim.fn.fnameescape(dir .. "/named.yml"))
+    eq(vim.api.nvim_buf_get_name(buf), dir .. "/named.yml", "a buffer without a name takes the one it is saved under")
+    vim.cmd("silent write")
+  end
+
   tests["a relative :saveas after VaultDecrypt adopts the named target"] = function()
     local fake = H.create_fake_vault()
     H.reset_config(fake)

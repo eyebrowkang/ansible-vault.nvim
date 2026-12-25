@@ -161,11 +161,7 @@ function M.release(buf, restore)
 
   if restore ~= nil then
     -- `:edit!` reads by the short name, so it has to be right before the read.
-    local buftype = vim.bo[buf].buftype
-    vim.bo[buf].buftype = ""
     secure.refresh_name(buf)
-    vim.bo[buf].buftype = buftype
-
     restore_on_read(buf)
   end
 end
@@ -309,33 +305,39 @@ end
 
 ---Resolve a plaintext write target and whether it saves this buffer itself.
 ---
----For a named buffer, `event.file` is normally Neovim's short `b_fname` for an
----own-file write, even if the user spelled that file absolutely. That short name
----can survive `:cd` on an `acwrite` buffer, so expanding it against the current
----cwd can put plaintext in the wrong directory. The full buffer name is the
----authoritative destination in that case. The one ambiguous form after `:cd` is
----`:w {stale-short-name}`; favoring the self-save reading avoids an unintended
----plaintext copy, while `:w ./name` and absolute paths remain unambiguous.
----@param session AnsibleVaultSession
+---For a write to the buffer's own file, `event.file` is always the buffer's short
+---name, however the user spelled that file. A directory change would leave an
+---`acwrite` buffer with the old short name, which means another file by then;
+---`refresh_name` below keeps the two apart. After `:noautocmd cd` it cannot, and
+---then the full name is the safe reading: no plaintext copy nobody asked for.
+---@param buf integer
 ---@param path string
 ---@return string path
 ---@return boolean own
-local function plaintext_target(session, path)
-  local name = vim.api.nvim_buf_get_name(session.buf)
-  if name ~= "" then
-    if path == vim.fn.bufname(session.buf) then
-      return absolute_path(name), true
-    end
-
-    path = absolute_path(path)
-    return path, path == absolute_path(name) or path == session.target
+local function plaintext_target(buf, path)
+  local name = vim.api.nvim_buf_get_name(buf)
+  if name ~= "" and path == vim.fn.bufname(buf) then
+    return name, true
   end
-
-  path = absolute_path(path)
   -- An unnamed buffer has nothing for a write to be "other" than. `acwrite`
   -- needs to adopt the name itself because its handler owns the write.
-  return path, session.target == nil or path == session.target
+  return absolute_path(path), name == ""
 end
+
+-- Not for 'autochdir', whose event comes while Neovim is still changing directories.
+-- It always goes to the directory of the current file, where a short name is right.
+vim.api.nvim_create_autocmd("DirChanged", {
+  pattern = { "global", "tabpage", "window" },
+  group = vim.api.nvim_create_augroup("ansible_vault_directory", { clear = true }),
+  desc = "Keep the short names of decrypted buffers right, as Neovim does for ordinary ones",
+  callback = function()
+    for buf, session in pairs(sessions) do
+      if session.kind == "plaintext" then
+        secure.refresh_name(buf)
+      end
+    end
+  end,
+})
 
 ---Tell the rest of the editor that this buffer was written.
 ---
@@ -392,7 +394,7 @@ local function write_plaintext(session, path, bang)
   end
 
   local own
-  path, own = plaintext_target(session, path)
+  path, own = plaintext_target(buf, path)
 
   local current, target_err = fs.signature(path)
   if target_err then

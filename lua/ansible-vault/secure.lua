@@ -25,29 +25,32 @@ local function is_valid(buf)
   return type(buf) == "number" and vim.api.nvim_buf_is_valid(buf)
 end
 
----Correct a short name that a directory change left behind. Call after taking a
----buffer out of `acwrite`.
+---Correct a short name that a directory change left behind.
 ---
 ---Neovim keeps the relative name a buffer was opened by up to date across `:cd`,
----'autochdir' and the like, but skips `acwrite` buffers. Ordinary reads and
----writes use that name, so they would go to a file in the new directory.
+---'autochdir' and the like, but skips `acwrite` buffers. Reads and writes use that
+---name, so they would go to a file in the new directory.
 ---
 ---Only a directory change makes Neovim work the names out again. Going to the
 ---previous directory and back is one that leaves `:cd -` as it was; where there is
----none to go to, "changing" to the current directory has to do.
+---none to go to, "changing" to the current directory has to do. A directory that
+---cannot be entered is not left, as there would be no way back.
 ---@param buf integer
 function M.refresh_name(buf)
   local name = vim.api.nvim_buf_get_name(buf)
   local cwd = vim.fn.getcwd()
-  if name == "" or vim.fn.fnamemodify(vim.fn.bufname(buf), ":p") == name or vim.fn.isdirectory(cwd) == 0 then
+  if name == "" or vim.fn.bufname(buf) == vim.fn.fnamemodify(name, ":.") or not vim.uv.fs_access(cwd, "X") then
     return
   end
 
+  local buftype = vim.bo[buf].buftype
+  vim.bo[buf].buftype = ""
   if pcall(vim.cmd, "noautocmd call chdir('-')") then
     pcall(vim.cmd, "noautocmd call chdir('-')")
   else
     pcall(vim.cmd, "noautocmd call chdir(getcwd())")
   end
+  vim.bo[buf].buftype = buftype
 end
 
 ---Disable every buffer-local option that can persist buffer contents to disk.
