@@ -387,6 +387,42 @@ return function(H, tests)
     eq(H.lines(buf)[1], "plain: old", H.notification_text())
   end
 
+  tests["a program that cannot be started is reported with the reason"] = function()
+    local fake = H.create_fake_vault()
+    local script = fake.dir .. "/removes-the-program"
+    H.write_file(script, "#!/bin/sh\nrm '" .. fake.path .. "'\necho secret\n")
+    vim.fn.setfperm(script, "rwx------")
+    H.reset_config(fake, { password_files = script })
+    H.new_buffer(H.envelope("plain: old\n"))
+    H.command_fails("VaultDecrypt")
+    local text = H.notification_text()
+    yes(text:find("Failed to start " .. fake.path .. ": ENOENT", 1, true), text)
+  end
+
+  tests["a password file that Ansible skips is named in the warning"] = function()
+    local fake = H.create_fake_vault()
+    local wrapper = fake.dir .. "/warns"
+    H.write_file(
+      wrapper,
+      "#!/bin/sh\necho '[WARNING]: Error getting vault password file (dev): no' >&2\nexec '" .. fake.path .. '\' "$@"\n'
+    )
+    vim.fn.setfperm(wrapper, "rwx------")
+    local locked = fake.dir .. "/locked"
+    H.write_file(locked, table.concat(H.envelope("other\n", "unknown"), "\n") .. "\n")
+    local pass = H.make_password_file(fake.dir)
+    H.reset_config(fake, {
+      ansible_vault_path = wrapper,
+      password_files = false,
+      vault_ids = { "dev@" .. locked, "prod@" .. pass },
+    })
+    local buf = H.new_buffer(H.envelope("plain: old\n"))
+    vim.cmd("VaultDecrypt")
+    H.wait_until(function()
+      return H.lines(buf)[1] == "plain: old"
+    end)
+    yes(H.notification_contains("Could not load a vault password from " .. locked), H.notification_text())
+  end
+
   tests["a program that exits with 124 by itself is not reported as a timeout"] = function()
     local fake, source, path = whole_edit_fixture()
     local scratch = H.open_scratch("VaultEdit", source)
@@ -3239,6 +3275,7 @@ end
     local before = vim.api.nvim_get_current_buf()
     H.command_fails("VaultCreate new.yml")
     yes(H.notification_contains("ansible-vault executable not found"), H.notification_text())
+    yes(H.notification_contains("set ansible_vault_path"), "the message must say what to do")
     eq(vim.api.nvim_get_current_buf(), before, "a buffer that cannot be saved must not open")
   end
 

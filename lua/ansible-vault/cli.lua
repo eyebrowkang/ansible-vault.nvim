@@ -60,7 +60,11 @@ function M.executable(opts)
   local path = executable ~= "" and vim.fn.exepath(executable) or ""
   if path == "" then
     local name = executable ~= "" and executable or effective.ansible_vault_path
-    return nil, string.format("ansible-vault executable not found: %s", name)
+    return nil,
+      string.format(
+        "ansible-vault executable not found: %s. Install Ansible or set ansible_vault_path in setup()",
+        name
+      )
   end
   return path, nil
 end
@@ -224,14 +228,18 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
 
   -- Deliberately not `text = true`: that would normalize CRLF in the output,
   -- rewriting the line endings of whatever was decrypted.
-  local handle = start(argv, {
+  local handle, start_err = start(argv, {
     cwd = creds.cwd,
     env = vim.tbl_extend("force", inherited, env),
     clear_env = true,
     stdin = stdin,
   }, function(completed)
     if not completed then
-      return callback(false, string.format("ansible-vault %s timed out after %dms", action, M.timeout_ms), true)
+      return callback(
+        false,
+        string.format("ansible-vault %s timed out after %dms; retry the operation", action, M.timeout_ms),
+        true
+      )
     end
     -- Ansible skips a failed file or script when another secret loads.
     local stderr = completed.stderr or ""
@@ -250,7 +258,7 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
       -- A successful write with a pinned label can only have skipped
       -- another label. Reads (including the old side of rekey) still warn.
       if skipped and not creds.encrypt_label then
-        vim.notify("Ansible skipped a vault password; check the password file or script", vim.log.levels.WARN)
+        vim.notify(load_error(unopened_source(creds)), vim.log.levels.WARN)
       end
       callback(true, completed.stdout or "")
     else
@@ -258,7 +266,7 @@ local function spawn(action, args, opts, creds, stdin, file, callback)
     end
   end)
   if not handle then
-    callback(false, string.format("Failed to start %s", executable))
+    callback(false, string.format("Failed to start %s: %s", executable, start_err))
   end
   return handle
 end
