@@ -634,14 +634,19 @@ io.stdout:write('PUBLIC_OK\n'); io.stdout:flush()
   local shapes = {
     { "key", { "password: secret" }, "secret", "password: !vault |" },
     { "quoted-key-hash", { "'a # b': value" }, "value", "'a # b': !vault |" },
-    { "quoted-key-comment", { [['a: b': "sec#ret" # comment]] }, "sec#ret", "'a: b': !vault |" },
+    { "quoted-key-comment", { [['a: b': "sec#ret" # comment]] }, "sec#ret", "'a: b': !vault | # comment" },
     -- The apostrophe is data, so the trailing comment is still a comment and
     -- never part of the secret handed to ansible-vault.
-    { "apostrophe-comment", { [[password: don't # deployment password]] }, "don't", "password: !vault |" },
+    {
+      "apostrophe-comment",
+      { [[password: don't # deployment password]] },
+      "don't",
+      "password: !vault | # deployment password",
+    },
     { "nested-list-key", { "    - password: value" }, "value", "    - password: !vault |" },
     { "bare-list", { "    - value" }, "value", "    - !vault |" },
     { "scalar", { "plain-value" }, "plain-value", nil },
-    { "literal-strip", { "password: |-", "  first", "  second" }, "first\nsecond", "password: !vault |" },
+    { "literal-strip", { "password: |- # note", "  first", "  second" }, "first\nsecond", "password: !vault | # note" },
     { "literal-clip", { "password: |", "  first", "  second" }, "first\nsecond\n", "password: !vault |" },
     { "literal-keep", { "password: |+", "  first", "", "" }, "first\n\n\n", "password: !vault |" },
     {

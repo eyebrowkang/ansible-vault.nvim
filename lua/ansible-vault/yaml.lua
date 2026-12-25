@@ -120,7 +120,6 @@ local ESCAPES = {
 }
 
 local function scalar(value)
-  value = M.strip_comment(value):gsub("[ \t]+$", "")
   local quote = value:sub(1, 1)
   if quote ~= "'" and quote ~= '"' then
     if value:match("^[!&*%[%]{}|>@`%%]") or value:match(":%s") or value:match("^%-%f[%s%z]") then
@@ -166,7 +165,7 @@ local function scalar(value)
 end
 
 function M.unquote(value)
-  return scalar(value)
+  return scalar(M.strip_comment(value):gsub("[ \t]+$", ""))
 end
 
 ---Keep the raw key and list prefix, not Ansible's re-rendering of the key.
@@ -228,7 +227,6 @@ local function literal(rest, tagged)
       return nil
     end
   end
-  rest = M.strip_comment(rest):gsub("%s+$", "")
   local style, mods = rest:match("^([|>])([1-9%+%-]*)$")
   if not style or #mods > 2 then
     return nil
@@ -264,14 +262,20 @@ local function scalar_base(parsed)
 end
 
 local function shape(line)
-  local key = M.parse_key_line(line)
-  if key then
-    key.var_name = key.key
-    return key
+  local parsed = M.parse_key_line(line)
+  if parsed then
+    parsed.var_name = parsed.key
+  else
+    local indent, rest = line:match("^([ \t]*)(.*)$")
+    local dash, after = rest:match("^(%-[ \t]+)(.*)$")
+    parsed = { indent = indent, dash = dash or "", rest = after or rest }
   end
-  local indent, rest = line:match("^([ \t]*)(.*)$")
-  local dash, after = rest:match("^(%-[ \t]+)(.*)$")
-  return { indent = indent, dash = dash or "", rest = after or rest }
+  local text = M.strip_comment(parsed.rest)
+  if #text < #parsed.rest then
+    parsed.comment = " " .. parsed.rest:sub(#text + 1)
+  end
+  parsed.rest = text:gsub("[ \t]+$", "")
+  return parsed
 end
 
 local function skip_properties(line, col)
@@ -700,7 +704,7 @@ function M.format_vault(output, parsed, min_indent)
   if not envelope then
     return nil, "ansible-vault returned an invalid encrypted scalar"
   end
-  local lines = { prefix(parsed) .. "!vault |" }
+  local lines = { prefix(parsed) .. "!vault |" .. (parsed.comment or "") }
   local indent = parsed.vault_indent or (parsed.indent or "") .. string.rep(" ", #(parsed.dash or "") + 2)
   if min_indent and min_indent > #indent then
     indent = string.rep(" ", min_indent)
