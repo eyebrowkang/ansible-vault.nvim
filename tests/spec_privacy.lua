@@ -813,23 +813,22 @@ return function(H, tests)
     { "partial append", "1write >>" },
   }
 
-  local function managed_buffer(kind, dir, fake)
-    if kind == "decrypted" then
-      local buf = H.new_file_buffer(dir, "vault.yml", H.envelope("a: " .. SECRET .. "\nb: two\nc: three\n"))
-      vim.cmd("VaultDecrypt")
-      H.wait_until(function()
-        return H.text(buf):find(SECRET, 1, true) ~= nil
-      end)
+  local function managed_buffer(kind, dir)
+    if kind == "Create buffer" then
+      vim.cmd("VaultCreate " .. vim.fn.fnameescape(dir .. "/created.yml"))
+      local buf = vim.api.nvim_get_current_buf()
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "a: " .. SECRET, "b: two", "c: three" })
       return buf
     end
-    if kind == "Edit scratch" then
-      local source = H.new_file_buffer(dir, "vault.yml", H.envelope("a: " .. SECRET .. "\nb: two\nc: three\n"))
-      return H.open_scratch("VaultEdit", source)
+    local source = H.new_file_buffer(dir, "vault.yml", H.envelope("a: " .. SECRET .. "\nb: two\nc: three\n"))
+    if kind == "decrypted" then
+      vim.cmd("VaultDecrypt")
+      H.wait_until(function()
+        return H.text(source):find(SECRET, 1, true) ~= nil
+      end)
+      return source
     end
-    vim.cmd("VaultCreate " .. vim.fn.fnameescape(dir .. "/created.yml"))
-    local buf = vim.api.nvim_get_current_buf()
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "a: " .. SECRET, "b: two", "c: three" })
-    return buf
+    return H.open_scratch(kind == "View float" and "VaultView" or "VaultEdit", source)
   end
 
   for _, kind in ipairs({ "decrypted", "Edit scratch", "Create buffer", "View float" }) do
@@ -838,7 +837,11 @@ return function(H, tests)
         local fake = H.create_fake_vault()
         H.reset_config(fake)
         local dir = H.temp_dir()
-        local buf = managed_buffer(kind, dir, fake)
+        local buf = managed_buffer(kind, dir)
+        if kind == "View float" then
+          no(vim.bo[buf].modifiable, "precondition: View opened a read-only buffer")
+          yes(vim.api.nvim_win_get_config(0).relative ~= "", "precondition: View opened a float")
+        end
         yes(H.text(buf):find(SECRET, 1, true) ~= nil, "precondition: the buffer holds the plaintext")
 
         local target = dir .. "/escaped"
