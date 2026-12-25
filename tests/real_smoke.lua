@@ -790,6 +790,7 @@ check("whole Rekey 1.1 really changes the password", function()
   local old = password_file(dir, "old", "old-secret")
   local new = password_file(dir, "new", "new-secret")
   local path = make_vault_file(dir, "secret.yml", "token: original\n", nil, old)
+  write_file(path, read_file(path) .. "\n\n")
 
   reset({ password_files = old })
   open_file(path)

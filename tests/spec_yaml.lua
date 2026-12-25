@@ -44,6 +44,11 @@ return function(H, tests)
     eq(yaml.parse_block("password: !vault |"), nil, "a header with no ciphertext is not a block")
     eq(yaml.parse_block("password: !vault |\n          $ANSIBLE_VAULT;1.1;AES256"), nil, "no payload")
     eq(
+      yaml.parse_block("k: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162\n  "),
+      nil,
+      "a blank line after the ciphertext"
+    )
+    eq(
       yaml.parse_block("password: !vault |\n          $ANSIBLE_VAULT;1.1;AES256\n            6162"),
       nil,
       "an unevenly indented payload is not one block"

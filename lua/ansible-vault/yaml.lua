@@ -378,8 +378,7 @@ function M.is_block_opener(line)
   return type(line) == "string" and M.parse_block_scalar(shape(line).rest) ~= nil
 end
 
----Validate a complete vault envelope, returning its lines without the trailing
----blank one.
+---Validate a complete vault envelope, ignoring trailing empty lines.
 ---
 ---Used before a child process's output is allowed to replace data on disk or in a
 ---buffer: `ansible-vault` exiting 0 is not by itself proof that it produced
@@ -389,11 +388,11 @@ end
 ---@return string[]|nil
 function M.vault_lines(content)
   local lines = vim.split(content, "\n", { plain = true })
-  if lines[#lines] == "" then
-    table.remove(lines)
-  end
   for i, line in ipairs(lines) do
     lines[i] = line:gsub("\r$", "")
+  end
+  while lines[#lines] == "" do
+    table.remove(lines)
   end
   if #lines < 2 or not M.parse_header(lines[1]) then
     return nil
@@ -433,7 +432,8 @@ function M.parse_block(content)
   end
   local cipher = {}
   for i = 2, #lines do
-    if M.indent_width(lines[i]) ~= width then
+    -- A line of only indentation is a separator, not part of the ciphertext.
+    if M.indent_width(lines[i]) ~= width or #lines[i] == width then
       return nil
     end
     cipher[#cipher + 1] = lines[i]:sub(width + 1)
