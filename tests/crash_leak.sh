@@ -38,11 +38,12 @@ status=0
 
 # ---------------------------------------------------------------------------
 
-# Search a directory for a needle, reporting the files that matched.
+# Search a directory for a needle, reporting the files that matched. Sockets are
+# skipped: they hold no content, and grep on macOS fails on them.
 scan() {
   local label="$1" needle="$2" dir="$3"
   local hits
-  if hits=$(LC_ALL=C grep -rEl -- "$needle" "$dir"); then
+  if hits=$(LC_ALL=C grep -rEl -D skip -- "$needle" "$dir"); then
     echo "    LEAK $label:"
     echo "$hits" | sed 's/^/           /'
     status=1
