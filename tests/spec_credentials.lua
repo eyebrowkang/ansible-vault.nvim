@@ -417,6 +417,32 @@ return function(H, tests)
     yes(vim.tbl_contains(complete("VaultEncrypt --vault-password-file vault-pass --"), "--vault-password-file"))
   end
 
+  tests["Tab completes only the missing part of a password file at the cursor"] = function()
+    local dir = completion_dir()
+    for _, name in ipairs({ "prod.key", "d.key", "two words" }) do
+      H.write_file(dir .. "/" .. name, "test\n")
+    end
+    local prefix = "VaultEncrypt --vault-password-file "
+    for _, case in ipairs({
+      { "pro", " --encrypt-vault-id dev", "prod.key --encrypt-vault-id dev" },
+      { "'two w", "'", "'two words'" },
+      { '"pro', '"', '"prod.key"' },
+      { "pro", ".key", "prod.key" },
+      { "pro", "x", "prox" },
+      { "pro", "", "prod.key" },
+    }) do
+      local actual
+      vim.keymap.set("c", "<F5>", function()
+        actual = vim.fn.getcmdline()
+      end)
+      local line = prefix .. case[1] .. case[2]
+      local move = ("<Left>"):rep(#case[2])
+      vim.api.nvim_feedkeys(vim.keycode(":" .. line .. move .. "<Tab><F5><C-C>"), "xt", false)
+      vim.keymap.del("c", "<F5>")
+      eq(actual, prefix .. case[3], line)
+    end
+  end
+
   ---The end-to-end claim: a completed path with a space in it is one argument
   ---when the command is run, not two. Asserted by running what completion
   ---produced and checking the argv the child received.

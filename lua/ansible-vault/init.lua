@@ -505,20 +505,41 @@ local function candidates_for(given, lead, command, line)
   return candidates
 end
 
----Neovim replaces only ArgLead. A space inside quotes can leave part of
----the current argument, including its opening quote, outside that span.
+---ArgLead extends to the end of the line, but Tab replaces only the
+---part before the cursor. Quoted spaces can leave a prefix untouched too.
 local function complete_args(arg_lead, cmd_line, cursor_pos, command)
   -- nvim_parse_cmd splits nargs=* at quoted spaces and strips backslashes.
   -- Keep the original text after the command, including abbreviated names.
   local line = cmd_line:sub(1, cursor_pos)
   local args = line:match("Vault%a+!?%s+(.*)$") or ""
-  local given, _, lead = parse_command_args(args)
-  local _, quote, fixed = parse_command_args(args:sub(1, #args - #arg_lead))
-  fixed = fixed or ""
+  local right = cmd_line:sub(cursor_pos + 1)
+  local given, open, lead = parse_command_args(args)
+  local replacing = #arg_lead - #right
+  local _, left_quote, fixed = parse_command_args(args:sub(1, #args - replacing))
+  lead, fixed = lead or "", fixed or ""
+
+  -- Keep the rest of this argument, including any closing quote, in place.
+  local suffix, right_quote = "", nil
+  if right ~= "" and (open or right:match("^%S")) then
+    local all, unclosed, last = parse_command_args(args .. right)
+    local whole = all[#given + 1] or last
+    if not whole or not vim.startswith(whole, lead) then
+      return {}
+    end
+    suffix = whole:sub(#lead + 1)
+    if all[#given + 1] or not unclosed then
+      right_quote = open
+    end
+  end
+
   local results = {}
-  for _, value in ipairs(candidates_for(given, lead or "", command, line)) do
-    if vim.startswith(value, fixed) then
-      table.insert(results, escape_arg(value:sub(#fixed + 1)) .. (quote or ""))
+  for _, value in ipairs(candidates_for(given, lead, command, line)) do
+    if vim.startswith(value, fixed) and vim.endswith(value, suffix) and #value >= #lead + #suffix then
+      local text = escape_arg(value:sub(#fixed + 1, #value - #suffix))
+      if left_quote ~= right_quote then
+        text = (right_quote or "") .. text .. (left_quote or "")
+      end
+      table.insert(results, text)
     end
   end
   return results
