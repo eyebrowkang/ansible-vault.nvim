@@ -326,6 +326,17 @@ function M.remember_header(buf, content)
   end
 end
 
+---What a success message adds when the label is not the one the vault had before:
+---another label means another password.
+---@param output string The new ciphertext
+---@param context { header_label?: string }
+---@return string
+function M.label_note(output, context)
+  local header = M.parse_header(output)
+  local label = header and header.label or "default"
+  return label ~= (context.header_label or "default") and string.format(" with vault ID '%s'", label) or ""
+end
+
 ---A scratch name is a URI. Only the session knows which project it belongs to.
 ---@param buf integer
 ---@return string

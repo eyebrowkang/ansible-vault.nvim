@@ -1222,7 +1222,33 @@ return function(H, tests)
     },
     ["ansible.cfg"] = { demand = "prod", want = { "prod", "cfgsecret" } },
     ["ansible.cfg, for setup"] = { demand = "both", want = { "both", "ids" } },
-    ["ansible.cfg before the header"] = { demand = "prod", header = "dev", want = { "prod", "cfgsecret" } },
+    ["the header before ansible.cfg"] = { demand = "prod", header = "dev", want = { "dev", "ids" } },
+    ["the header before ansible.cfg, for the project"] = {
+      demand = "both",
+      header = "prod",
+      want = { "prod", "cfgsecret" },
+    },
+    ["the header before ansible.cfg, for nobody"] = { demand = "prod", header = "old", want = { "old", "mine" } },
+    ["the header before ansible.cfg, typed"] = {
+      demand = "prod",
+      header = "old",
+      flags = "--ask-vault-password",
+      want = { "old", "typed" },
+    },
+    -- Nothing can carry the old label, so it cannot be kept.
+    ["ansible.cfg, for a lost header"] = {
+      demand = "prod",
+      header = "old",
+      files = false,
+      want = { "prod", "cfgsecret" },
+    },
+    ["ansible.cfg, for a lost header without setup"] = {
+      demand = "prod",
+      header = "old",
+      files = false,
+      ids = false,
+      want = { "prod", "cfgsecret" },
+    },
     ["the environment"] = { demand = "dev", env = "prod", want = { "prod", "cfgsecret" } },
     ["the header, for setup"] = { header = "dev", want = { "dev", "ids" } },
     ["the header, for the project"] = { header = "prod", want = { "prod", "cfgsecret" } },
@@ -1278,6 +1304,9 @@ return function(H, tests)
       local root = H.make_project(cfg)
       H.write_file(root .. "/other", "other\n")
       local vault_ids = case.files == false and { "dev@" .. ids } or { "dev@" .. ids, "both@" .. ids }
+      if case.ids == false then
+        vault_ids = nil
+      end
       H.reset_config(
         fake,
         vim.tbl_extend(
@@ -1309,6 +1338,8 @@ return function(H, tests)
         return H.encrypted(buf)
       end)
       check(unpack(H.lines(buf)))
+      local note = (label or "default") ~= (case.header or "default")
+      eq(H.notification_contains("encrypted successfully with vault ID '" .. (label or "default") .. "'"), note)
 
       if not case.header then
         local path = root .. "/new.yml"
@@ -1327,13 +1358,19 @@ return function(H, tests)
     local cfg = "vault_encrypt_identity in " .. root .. "/ansible.cfg"
     local content = { "plain: value" }
     for _, case in ipairs({
-      { { password_files = false, vault_ids = { "dev@" .. pass, "test@" .. pass } }, cfg, "(dev, test)" },
+      {
+        { password_files = false, vault_ids = { "dev@" .. pass, "test@" .. pass } },
+        cfg,
+        "(dev, test)",
+        header = "old",
+      },
       { { password_files = pass }, cfg, "(default)" },
       { { password_files = pass }, "ANSIBLE_VAULT_ENCRYPT_IDENTITY", "(default)" },
     }) do
       H.reset_config(fake, case[1])
       vim.env.ANSIBLE_VAULT_ENCRYPT_IDENTITY = case[2] ~= cfg and "prod" or nil
       local buf = H.new_file_buffer(root, "vars.yml", content)
+      vim.b[buf].ansible_vault_label = case.header
       for _, command in ipairs({ "VaultEncrypt", "1VaultEncrypt", "VaultCreate " .. root .. "/new.yml" }) do
         H.command_fails(command)
         for _, text in ipairs({

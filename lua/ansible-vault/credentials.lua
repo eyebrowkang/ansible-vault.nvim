@@ -609,15 +609,23 @@ function M.choose(config, plan, context)
   -- `attach`: may go on a password file that has no label. The project cannot know
   -- which password that is. A typed one is asked for by its label, so it always may.
   -- `required`: no other label may be used instead.
+  --
+  -- The header comes before the project's default: a project that encrypts new files
+  -- for `dev` can hold `prod` files too, and who can open those must not change.
+  local demanded = cfg.settings.vault_encrypt_identity
   local wanted = {
     { label = config.encrypt_vault_id, attach = true, required = true },
     {
-      label = cfg.settings.vault_encrypt_identity,
+      label = context and context.header_label,
+      attach = true,
+      required = #vault_ids == 0 and not is_nonempty_string(demanded),
+    },
+    {
+      label = demanded,
       setting = cfg.env_settings.vault_encrypt_identity and "ANSIBLE_VAULT_ENCRYPT_IDENTITY"
         or string.format("vault_encrypt_identity in %s", cfg.cfg_path),
       required = not config.names_source,
     },
-    { label = context and context.header_label, attach = true, required = #vault_ids == 0 },
   }
   for _, want in ipairs(wanted) do
     if is_nonempty_string(want.label) then

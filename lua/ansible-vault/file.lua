@@ -43,7 +43,8 @@ function M.encrypt(target, opts)
       return
     end
 
-    if buffer.replace_lines(target, tick, output, "Buffer encrypted successfully") then
+    local message = "Buffer encrypted successfully" .. buffer.label_note(output, context)
+    if buffer.replace_lines(target, tick, output, message) then
       -- The whole buffer is ciphertext and the undo history that held the
       -- plaintext is gone, so normal write behaviour is safe again. Encrypting
       -- one value out of a file proves no such thing, which is why only this
