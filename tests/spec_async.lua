@@ -1495,6 +1495,52 @@ end
     yes(H.encrypted(source))
   end
 
+  ---Without 'hidden' Neovim unloads the source as soon as Edit takes its window,
+  ---and loads it again whenever the user looks at it.
+  for _, state in ipairs({ "unloaded", "looked at again", "closed with :bdelete" }) do
+    tests["whole Edit saves without 'hidden' when its source was " .. state] = function()
+      local fake, source, path = whole_edit_fixture()
+      vim.o.hidden = false
+      local scratch = H.open_scratch("VaultEdit", source)
+      no(vim.api.nvim_buf_is_loaded(source), "precondition: Neovim unloaded the source")
+      vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: new" })
+      if state == "looked at again" then
+        vim.cmd("sbuffer " .. source)
+        vim.cmd("close")
+      elseif state == "closed with :bdelete" then
+        vim.cmd("bdelete " .. source)
+      end
+
+      vim.cmd("silent write")
+      H.wait_until(function()
+        return not vim.api.nvim_buf_is_valid(scratch)
+      end, "a successful save should dispose its plaintext scratch")
+      eq(vim.api.nvim_get_current_buf(), source)
+      yes(vim.bo[source].buflisted)
+      eq(H.text(source) .. "\n", H.read_file(path), "the source must show the new ciphertext")
+      eq(H.calls(fake, "encrypt"), 1)
+      eq(H.lines(H.open_scratch("VaultEdit", source)), { "plain: new" })
+    end
+  end
+
+  tests["whole Edit can save after a change to its source was undone"] = function()
+    local _, source, path = whole_edit_fixture()
+    local scratch = H.open_scratch("VaultEdit", source)
+    vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "plain: new" })
+    local before = H.read_file(path)
+    vim.api.nvim_buf_call(source, function()
+      vim.cmd("silent 1delete")
+      H.assert_eq(vim.bo.modified, true)
+    end)
+    H.write_fails()
+    eq(H.read_file(path), before)
+    vim.api.nvim_buf_call(source, function()
+      vim.cmd("silent undo")
+    end)
+    vim.cmd("silent write")
+    no(H.read_file(path) == before)
+  end
+
   for _, disruption in ipairs({ "changed", "renamed", "gone" }) do
     tests["whole Edit refuses a source that was " .. disruption .. " after opening"] = function()
       local fake, source, path = whole_edit_fixture()
@@ -2436,9 +2482,11 @@ end
   ---The recovery the refusal points to, step by step.
   for _, kind in ipairs({ "whole", "inline" }) do
     tests["a " .. kind .. " session whose source changed can be opened again beside the old one"] = function()
-      local source, open = reopenable(kind)
+      local source, open, path = reopenable(kind)
       local scratch = open()
       vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "unsaved" })
+      local theirs = kind == "whole" and H.envelope("theirs") or H.inline("theirs")
+      H.write_file(path, table.concat(theirs, "\n") .. "\n")
       vim.api.nvim_buf_call(source, function()
         vim.cmd("silent edit!")
       end)
@@ -2449,7 +2497,7 @@ end
       vim.cmd("sbuffer " .. source)
       local reopened = H.open_scratch("VaultEdit", source)
       no(reopened == scratch)
-      eq(H.lines(reopened), { "old" })
+      eq(H.lines(reopened), { "theirs" })
       eq(H.lines(scratch), { "unsaved" }, "the old text must still be there to copy from")
       vim.api.nvim_buf_set_lines(reopened, 0, -1, false, { "reapplied" })
       vim.cmd("silent write")

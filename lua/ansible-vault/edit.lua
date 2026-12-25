@@ -98,7 +98,9 @@ local function check_file_source(session)
   if vim.api.nvim_buf_get_name(source) ~= session.source_name then
     return false, "the buffer this file came from was renamed; nothing was written. " .. RECOVERY
   end
-  if buffer.changedtick(source) ~= session.source_tick or vim.bo[source].modified then
+  -- Without 'hidden' Neovim unloads the source once Edit has its window. There is
+  -- nothing in it to lose then, and the file is compared before it is replaced.
+  if vim.api.nvim_buf_is_loaded(source) and buffer.content(source) ~= session.context.original then
     return false, "the buffer this file came from changed while it was open; nothing was written. " .. RECOVERY
   end
 
@@ -146,7 +148,10 @@ local function publish_file(session, output, bang)
   end
 
   if session.kind == "file" then
-    -- The source was snapshot-guarded above, so it can now be refreshed without
+    session.context.original = output:gsub("\n$", "")
+  end
+  if session.kind == "file" and vim.api.nvim_buf_is_loaded(source) then
+    -- The source was compared above, so it can now be refreshed without
     -- discarding a second set of edits. The write already landed if a hostile
     -- autocmd makes this reload fail; report that honestly and let teardown remove
     -- the plaintext scratch rather than offering a misleading retry.
@@ -157,7 +162,6 @@ local function publish_file(session, output, bang)
     if refreshed then
       -- This runs in an autocommand, where the reload raises no events of its own.
       buffer.remember_file(source, session.signature)
-      session.source_tick = buffer.changedtick(source)
       buffer.remember_header(source)
     else
       vim.notify(
@@ -1354,7 +1358,6 @@ function M.edit_file(source, opts)
         signature = signature,
         source_buf = source,
         source_name = file,
-        source_tick = tick,
         opts = opts,
         context = context,
       }, win, false)
