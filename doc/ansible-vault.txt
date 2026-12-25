@@ -466,9 +466,10 @@ Encrypt and Create ~
     Encrypt after Decrypt keeps the source that opened the vault if the
     label is still the one it had, or if nothing selects one. The source
     must still be configured and readable. If another one is used instead,
-    the Encrypt message names both. Typed passwords are asked for again.
+    the Encrypt message names both, or the new label if that changed too.
+    Typed passwords are asked for again.
 
-    When no source matches ~
+    When no source matches, and none is kept from Decrypt ~
 
     - A prompt requested by an ask setting or the absence of credentials
       can supply the password. For steps 1–3 a plugin or command password
@@ -499,11 +500,10 @@ Rekey ~
     `--encrypt-vault-id`.
 
 Encrypted password files ~
-    For the current password, Decrypt, View and Rekey pass ordinary
-    sources to Ansible before encrypted files. For Encrypt and Create put
-    the unlocking source earlier in the same list. Earlier prompts for
-    other labels are skipped. Edit needs the unlocking source first too.
-    Inline Rekey cannot use an encrypted file for the new password.
+    To open a vault, all commands try ordinary sources before encrypted
+    files. For Encrypt and Create put the unlocking source earlier in the
+    same list. Earlier prompts for other labels are skipped. Inline Rekey
+    cannot use an encrypted file for the new password.
 
 LABELS OF INLINE VALUES                           *ansible-vault-value-label*
 
